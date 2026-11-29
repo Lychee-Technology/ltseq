@@ -1047,7 +1047,12 @@ impl GuardedPhysical {
 
 impl fmt::Debug for GuardedPhysical {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "GuardedPhysical({}, {:?})", self.inner.name(), self.guard)
+        write!(
+            f,
+            "GuardedPhysical({}, {:?})",
+            self.inner.name(),
+            self.guard
+        )
     }
 }
 
@@ -2122,9 +2127,12 @@ mod tests {
         // The same within one expression: two occurrences stay two.
         let df = t
             .clone()
-            .select(vec![(datafusion::logical_expr::when(a.clone(), fallible())
-                .otherwise(lit(0_i64))
-                .unwrap()
+            .select(vec![(datafusion::logical_expr::when(
+                a.clone(),
+                fallible(),
+            )
+            .otherwise(lit(0_i64))
+            .unwrap()
                 + datafusion::logical_expr::when(
                     a.clone().or(a.clone().and(fallible().gt(lit(1_i64)))),
                     lit(1_i64),
@@ -2933,10 +2941,17 @@ mod tests {
             let position = format!("{}0", crate::ops::sort::POSITION_PREFIX);
             let t = table(
                 session,
-                &[("k", vec![1, 0, 1, 0]), ("i", vec![0, 1, 2, 3]), (&position, vec![0, 1, 2, 3])],
+                &[
+                    ("k", vec![1, 0, 1, 0]),
+                    ("i", vec![0, 1, 2, 3]),
+                    (&position, vec![0, 1, 2, 3]),
+                ],
             );
             let sorted = t
-                .sort(vec![col("k").sort(true, false), col(position.as_str()).sort(true, false)])
+                .sort(vec![
+                    col("k").sort(true, false),
+                    col(position.as_str()).sort(true, false),
+                ])
                 .unwrap()
                 .select(vec![col("k"), col("i")])
                 .unwrap();
@@ -2956,7 +2971,10 @@ mod tests {
         assert!(guarded.contains("StableOrderExec"), "{guarded}");
         assert!(guarded.contains("__ltseq_position_0@2 ASC"), "{guarded}");
         let coarsened = windowed(&SessionContext::new());
-        assert!(!coarsened.contains("__ltseq_position_0@2 ASC"), "{coarsened}");
+        assert!(
+            !coarsened.contains("__ltseq_position_0@2 ASC"),
+            "{coarsened}"
+        );
     }
 
     /// The rules LTSeq turns off by their flags leave the plans they would

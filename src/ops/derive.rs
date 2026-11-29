@@ -45,13 +45,13 @@ pub fn derive_impl(table: &LTSeqTable, derived_cols: &Bound<'_, PyDict>) -> PyRe
         crate::stack::Parsed::new(Vec::with_capacity(derived_cols.len()));
 
     for (col_name, expr_item) in derived_cols.iter() {
-        let col_name_str = col_name.extract::<String>().map_err(|_| {
-            LtseqError::Validation("Column name must be string".into())
-        })?;
+        let col_name_str = col_name
+            .extract::<String>()
+            .map_err(|_| LtseqError::Validation("Column name must be string".into()))?;
 
-        let expr_dict = expr_item.cast::<PyDict>().map_err(|_| {
-            LtseqError::Validation("Expression must be dict".into())
-        })?;
+        let expr_dict = expr_item
+            .cast::<PyDict>()
+            .map_err(|_| LtseqError::Validation("Expression must be dict".into()))?;
 
         parsed_cols.push((col_name_str, dict_to_py_expr(expr_dict)?));
     }
@@ -73,7 +73,10 @@ fn derive_parsed(
     // 3. Handle window functions — pass pre-parsed expressions to avoid re-deserialization
     if has_window_functions {
         return crate::ops::window::derive_with_window_functions_from_parsed(
-            table, schema, df, &parsed_cols,
+            table,
+            schema,
+            df,
+            &parsed_cols,
         );
     }
 

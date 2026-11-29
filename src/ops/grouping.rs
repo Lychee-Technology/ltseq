@@ -154,10 +154,10 @@ pub fn group_ordered_count_impl(
     // columns, under their default names.
     let filtered = (**df)
         .clone()
-        .filter(
-            column(&GroupColumns::default().rn)
-                .eq(Expr::Literal(datafusion::common::ScalarValue::Int64(Some(1)), None)),
-        )
+        .filter(column(&GroupColumns::default().rn).eq(Expr::Literal(
+            datafusion::common::ScalarValue::Int64(Some(1)),
+            None,
+        )))
         .map_err(|e| LtseqError::with_context("Failed to plan the group count", e))?;
     // A failed execution is the `LtseqError::collect` every terminal raises,
     // so this count and the materialized first rows raise one class.
@@ -202,9 +202,8 @@ pub fn group_id_impl(
         avoid,
     );
     let names = GroupColumns { id, count, rn };
-    let grouped = crate::stack::planned(|| {
-        group_id_parsed(table, df, schema, py_expr, &boundary, &names)
-    })?;
+    let grouped =
+        crate::stack::planned(|| group_id_parsed(table, df, schema, py_expr, &boundary, &names))?;
     Ok((grouped, names))
 }
 
@@ -283,9 +282,7 @@ fn group_id_parsed(
     // Each window function is staged under a name no input column has
     // (`select_windowed`, #346).
     let df_with_boundary = select_windowed((**df).clone(), select_exprs)
-        .map_err(|e| {
-            LtseqError::Runtime(format!("Failed to add __boundary__ column: {}", e))
-        })?;
+        .map_err(|e| LtseqError::Runtime(format!("Failed to add __boundary__ column: {}", e)))?;
 
     // ── Step 3: Native window expressions — no materialization ─────
     // From __boundary__ (boolean), build:
@@ -296,7 +293,9 @@ fn group_id_parsed(
     use datafusion::functions_aggregate::expr_fn::{count, sum};
     use datafusion::functions_window::expr_fn::row_number;
     use datafusion::logical_expr::expr::{Case, WindowFunction, WindowFunctionParams};
-    use datafusion::logical_expr::{WindowFrame, WindowFrameBound, WindowFrameUnits, WindowFunctionDefinition};
+    use datafusion::logical_expr::{
+        WindowFrame, WindowFrameBound, WindowFrameUnits, WindowFunctionDefinition,
+    };
     use datafusion::scalar::ScalarValue;
 
     // Build mask expression: CASE WHEN __boundary__ IS NULL THEN 1 WHEN __boundary__ THEN 1 ELSE 0 END
@@ -308,10 +307,7 @@ fn group_id_parsed(
                 Box::new(boundary_col.clone().is_null()),
                 Box::new(lit(1i64)),
             ),
-            (
-                Box::new(boundary_col),
-                Box::new(lit(1i64)),
-            ),
+            (Box::new(boundary_col), Box::new(lit(1i64))),
         ],
         else_expr: Some(Box::new(lit(0i64))),
     });
@@ -356,9 +352,7 @@ fn group_id_parsed(
     step3a_exprs.push(group_id_expr.alias(&names.id));
 
     let df_with_group_id = select_windowed(df_with_boundary, step3a_exprs)
-        .map_err(|e| {
-            LtseqError::Runtime(format!("Failed to add __group_id__ column: {}", e))
-        })?;
+        .map_err(|e| LtseqError::Runtime(format!("Failed to add __group_id__ column: {}", e)))?;
 
     // Build __group_count__: COUNT(*) OVER (PARTITION BY __group_id__)
     let group_id_col = column(&names.id);
@@ -405,16 +399,17 @@ fn group_id_parsed(
     final_exprs.push(column(&names.id));
     final_exprs.push(group_count_expr.alias(&names.count));
     // ROW_NUMBER is UInt64; the column is Int64, as the schema says.
-    final_exprs.push(
-        cast(rn_expr, datafusion::arrow::datatypes::DataType::Int64).alias(&names.rn),
-    );
+    final_exprs.push(cast(rn_expr, datafusion::arrow::datatypes::DataType::Int64).alias(&names.rn));
 
     // The windows partition by group, so their output can come back in any
     // order of groups; the sort by group and row number restores the
     // declared order (`with_plan_in_order` below), as the group window
     // operations end with.
     let windowed = select_windowed(df_with_group_id, final_exprs).map_err(|e| {
-        LtseqError::Runtime(format!("Failed to add __group_count__ and __rn__ columns: {}", e))
+        LtseqError::Runtime(format!(
+            "Failed to add __group_count__ and __rn__ columns: {}",
+            e
+        ))
     })?;
     // The cast back stays beneath the sort, which must be the plan's root
     // for `with_plan_in_order`.
@@ -486,7 +481,11 @@ fn without_views(
     df: &Arc<DataFrame>,
     schema: &ArrowSchema,
 ) -> Result<(Arc<DataFrame>, Option<ArrowSchema>), LtseqError> {
-    if !schema.fields().iter().any(|f| plain_type(f.data_type()).is_some()) {
+    if !schema
+        .fields()
+        .iter()
+        .any(|f| plain_type(f.data_type()).is_some())
+    {
         return Ok((Arc::clone(df), None));
     }
     let exprs = schema

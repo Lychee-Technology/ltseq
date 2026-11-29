@@ -169,7 +169,10 @@ mod tests {
         let dict: ArrayRef = Arc::new(
             DictionaryArray::try_new(
                 Int8Array::from(vec![0, 1, 0]),
-                Arc::new(Float64Array::from(vec![-0.0, f64::from_bits(0xfff8_0000_0000_0000)])),
+                Arc::new(Float64Array::from(vec![
+                    -0.0,
+                    f64::from_bits(0xfff8_0000_0000_0000),
+                ])),
             )
             .unwrap(),
         );

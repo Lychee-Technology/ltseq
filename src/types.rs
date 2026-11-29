@@ -126,7 +126,9 @@ impl fmt::Display for LiteralValue {
         let dtype = self.dtype();
         match self {
             LiteralValue::Null => write!(f, "a Null literal"),
-            LiteralValue::Boolean(v) => write!(f, "a {dtype} literal {}", if *v { "True" } else { "False" }),
+            LiteralValue::Boolean(v) => {
+                write!(f, "a {dtype} literal {}", if *v { "True" } else { "False" })
+            }
             LiteralValue::Int64(v) => write!(f, "an {dtype} literal {v}"),
             LiteralValue::Float64(v) => write!(f, "a {dtype} literal {v:?}"),
             LiteralValue::String(v) => write!(f, "a {dtype} literal '{v}'"),
@@ -854,7 +856,11 @@ mod tests {
             (i128::MAX, 0, "170141183460469231731687303715884105727"),
         ];
         for (value, scale, expected) in table {
-            assert_eq!(decimal_text(value, scale), expected, "{value} scale {scale}");
+            assert_eq!(
+                decimal_text(value, scale),
+                expected,
+                "{value} scale {scale}"
+            );
         }
     }
 
@@ -869,21 +875,37 @@ mod tests {
         assert_eq!(msg(decimal(30, 2, 1).require_i64("k")), Ok(3));
         assert_eq!(msg(decimal(-300, 3, 2).require_i64("k")), Ok(-3));
         let table = [
-            (decimal(15, 2, 1), "k must be an integer, got a Decimal128 literal 1.5"),
+            (
+                decimal(15, 2, 1),
+                "k must be an integer, got a Decimal128 literal 1.5",
+            ),
             (
                 decimal(i128::from(i64::MAX) + 1, 19, 0),
                 "k must be an integer, got a Decimal128 literal 9223372036854775808",
             ),
-            (LiteralValue::Float64(2.0), "k must be an integer, got a Float64 literal 2.0"),
+            (
+                LiteralValue::Float64(2.0),
+                "k must be an integer, got a Float64 literal 2.0",
+            ),
             (
                 LiteralValue::String("1".to_string()),
                 "k must be an integer, got a String literal '1'",
             ),
-            (LiteralValue::Boolean(true), "k must be an integer, got a Boolean literal True"),
-            (LiteralValue::Null, "k must be an integer, got a Null literal"),
+            (
+                LiteralValue::Boolean(true),
+                "k must be an integer, got a Boolean literal True",
+            ),
+            (
+                LiteralValue::Null,
+                "k must be an integer, got a Null literal",
+            ),
         ];
         for (value, expected) in table {
-            assert_eq!(msg(value.require_i64("k")), Err(expected.to_string()), "{value:?}");
+            assert_eq!(
+                msg(value.require_i64("k")),
+                Err(expected.to_string()),
+                "{value:?}"
+            );
         }
     }
 
@@ -906,7 +928,10 @@ mod tests {
 
     #[test]
     fn require_str_takes_only_strings() {
-        assert_eq!(msg(LiteralValue::String("day".to_string()).require_str("unit")), Ok("day"));
+        assert_eq!(
+            msg(LiteralValue::String("day".to_string()).require_str("unit")),
+            Ok("day")
+        );
         assert_eq!(
             msg(LiteralValue::Int64(5).require_str("unit")),
             Err("unit must be a string, got an Int64 literal 5".to_string())
@@ -919,7 +944,10 @@ mod tests {
             PyExpr::Literal(LiteralValue::Int64(1)),
             PyExpr::Column("x".to_string()),
         ];
-        assert!(matches!(arg(&args, 0), Arg::Literal(LiteralValue::Int64(1))));
+        assert!(matches!(
+            arg(&args, 0),
+            Arg::Literal(LiteralValue::Int64(1))
+        ));
         assert!(matches!(arg(&args, 1), Arg::Expr(PyExpr::Column(_))));
         assert!(matches!(arg(&args, 2), Arg::Absent));
     }
@@ -945,12 +973,19 @@ mod tests {
     #[test]
     fn time_units_and_zones() {
         assert_eq!(parse_time_unit("ns"), Ok(TimeUnit::Nanosecond));
-        assert!(parse_time_unit("min").unwrap_err().contains("must be one of s, ms, us, ns"));
+        assert!(parse_time_unit("min")
+            .unwrap_err()
+            .contains("must be one of s, ms, us, ns"));
         for good in ["UTC", "+02:00", "-03:30", "America/New_York", "Asia/Tokyo"] {
             assert_eq!(parse_time_zone(good).as_deref(), Ok(good), "{good}");
         }
         for bad in ["", "Not/AZone", "UTC+02:00"] {
-            assert!(parse_time_zone(bad).unwrap_err().contains("is not a valid time zone"), "{bad}");
+            assert!(
+                parse_time_zone(bad)
+                    .unwrap_err()
+                    .contains("is not a valid time zone"),
+                "{bad}"
+            );
         }
     }
 }

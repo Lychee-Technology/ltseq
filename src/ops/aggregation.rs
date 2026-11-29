@@ -101,8 +101,7 @@ fn pyexpr_to_agg_plan(
             // that is not a number in [0, 1] is an error, never the median.
             let p = match arg(args, 0) {
                 Arg::Absent => 0.5,
-                Arg::Literal(value) => value
-                    .require_f64("percentile() p")?,
+                Arg::Literal(value) => value.require_f64("percentile() p")?,
                 Arg::Expr(_) => {
                     return Err(validation_error!("percentile() p must be a literal number"))
                 }
@@ -113,7 +112,11 @@ fn pyexpr_to_agg_plan(
                 ));
             }
             let sort = datafusion::logical_expr::SortExpr::new(col_expr, true, false);
-            Ok(AggPlan::Plain(agg_fn::approx_percentile_cont(sort, lit(p), None)))
+            Ok(AggPlan::Plain(agg_fn::approx_percentile_cont(
+                sort,
+                lit(p),
+                None,
+            )))
         }
         // Conditional aggregations
         "count_if" => {
@@ -248,8 +251,7 @@ fn pyexpr_to_agg_plan(
             // that is not a positive integer is an error, never 10.
             let k = match arg(args, 0) {
                 Arg::Absent => 10,
-                Arg::Literal(value) => value
-                    .require_i64("top_k() k")?,
+                Arg::Literal(value) => value.require_i64("top_k() k")?,
                 Arg::Expr(_) => {
                     return Err(validation_error!("top_k() k must be a literal integer"))
                 }
@@ -303,12 +305,17 @@ fn pyexpr_to_agg_plan(
                     vec![SortExpr::new(user_column(name, schema)?, true, false)]
                 }
                 None if !table_order.is_empty() => table_order.to_vec(),
-                None => return Err(validation_error!("{}() requires a declared row order", func)),
-                Some(_) => {
+                None => {
                     return Err(validation_error!(
-                        "{}() takes no arguments in agg(); it reads each group's rows in table order",
+                        "{}() requires a declared row order",
                         func
                     ))
+                }
+                Some(_) => {
+                    return Err(validation_error!(
+                    "{}() takes no arguments in agg(); it reads each group's rows in table order",
+                    func
+                ))
                 }
             };
             let order = if func == "first" {
@@ -354,7 +361,10 @@ fn pyexpr_to_agg_plan(
             let parts = vec![
                 (m1_name.clone(), agg_fn::avg(x.clone())),
                 (m2_name.clone(), agg_fn::avg(x.clone() * x.clone())),
-                (m3_name.clone(), agg_fn::avg(x.clone() * x.clone() * x.clone())),
+                (
+                    m3_name.clone(),
+                    agg_fn::avg(x.clone() * x.clone() * x.clone()),
+                ),
                 (sd_name.clone(), agg_fn::stddev_pop(x)),
             ];
 
@@ -364,8 +374,7 @@ fn pyexpr_to_agg_plan(
             let sd = Expr::Column(Column::new_unqualified(&sd_name));
 
             use datafusion::functions::expr_fn::{nullif, power};
-            let numerator =
-                m3 - lit(3.0) * m2 * m1.clone() + lit(2.0) * power(m1, lit(3.0));
+            let numerator = m3 - lit(3.0) * m2 * m1.clone() + lit(2.0) * power(m1, lit(3.0));
             let post = numerator / nullif(power(sd, lit(3.0)), lit(0.0));
             Ok(AggPlan::Staged { parts, post })
         }
@@ -520,9 +529,9 @@ fn agg_parsed(
             }
         }
 
-        agg_df
-            .select(select_exprs)
-            .map_err(|e| LtseqError::Runtime(format!("Post-aggregation projection failed: {}", e)))?
+        agg_df.select(select_exprs).map_err(|e| {
+            LtseqError::Runtime(format!("Post-aggregation projection failed: {}", e))
+        })?
     } else {
         agg_df
     };
@@ -540,9 +549,9 @@ fn agg_parsed(
 /// it sits in the tree.
 fn strip_table_qualifiers(expr: Expr) -> datafusion::error::Result<Expr> {
     expr.transform(|e| match e {
-        Expr::Column(c) if c.relation.is_some() => {
-            Ok(Transformed::yes(Expr::Column(Column::new_unqualified(c.name))))
-        }
+        Expr::Column(c) if c.relation.is_some() => Ok(Transformed::yes(Expr::Column(
+            Column::new_unqualified(c.name),
+        ))),
         other => Ok(Transformed::no(other)),
     })
     .data()
@@ -554,10 +563,7 @@ fn strip_table_qualifiers(expr: Expr) -> datafusion::error::Result<Expr> {
 /// expression, then applies it via DataFrame::filter() to preserve laziness.
 /// It clones a plan that may hold deep expressions, so `lib.rs` runs it
 /// through `stack::planned` (#335).
-pub fn filter_where_impl(
-    table: &LTSeqTable,
-    where_clause: &str,
-) -> Result<LTSeqTable, LtseqError> {
+pub fn filter_where_impl(table: &LTSeqTable, where_clause: &str) -> Result<LTSeqTable, LtseqError> {
     let (df, schema) = table.require_df_and_schema()?;
 
     let filter_expr =
@@ -593,11 +599,11 @@ fn parse_where_clause(
         let _ = session.deregister_table(temp_name);
 
         // Register an empty table with the same schema for parsing
-        let empty_batch = datafusion::arrow::record_batch::RecordBatch::new_empty(Arc::clone(schema));
-        let mem_table = datafusion::datasource::MemTable::try_new(
-            Arc::clone(schema),
-            vec![vec![empty_batch]],
-        ).map_err(|e| format!("Failed to create parse table: {}", e))?;
+        let empty_batch =
+            datafusion::arrow::record_batch::RecordBatch::new_empty(Arc::clone(schema));
+        let mem_table =
+            datafusion::datasource::MemTable::try_new(Arc::clone(schema), vec![vec![empty_batch]])
+                .map_err(|e| format!("Failed to create parse table: {}", e))?;
 
         session
             .register_table(temp_name, Arc::new(mem_table))
@@ -605,7 +611,10 @@ fn parse_where_clause(
 
         // Parse the full SELECT to get the filter expression in context
         let parsed_df = session
-            .sql(&format!("SELECT * FROM \"{}\" WHERE {}", temp_name, where_clause))
+            .sql(&format!(
+                "SELECT * FROM \"{}\" WHERE {}",
+                temp_name, where_clause
+            ))
             .await
             .map_err(|e| format!("Failed to parse WHERE clause: {}", e))?;
 
@@ -837,14 +846,17 @@ mod tests {
         }
         // No row has x = 0, so none evaluates the failing cast.
         let conditional = "CASE WHEN x = 0 THEN CAST('abc' AS INTEGER) ELSE x END > 0";
-        assert_eq!(rows(conditional, vec![1, 2]).expect("no row demands the cast"), 2);
+        assert_eq!(
+            rows(conditional, vec![1, 2]).expect("no row demands the cast"),
+            2
+        );
         assert!(rows(conditional, vec![0, 2]).is_err());
         // 2**40 does not fit an INTEGER: the comparison raises.
         assert!(rows("CAST(x AS INTEGER) > 5", vec![1 << 40]).is_err());
         assert_eq!(rows("CAST(x AS INTEGER) > 5", vec![6, 1]).expect("fits"), 1);
         // A cast that keeps every value stays a cast.
-        let widening = parse_where_clause(&session, &schema, "CAST(x AS DECIMAL(20, 0)) > 1")
-            .expect("parse");
+        let widening =
+            parse_where_clause(&session, &schema, "CAST(x AS DECIMAL(20, 0)) > 1").expect("parse");
         assert!(!widening.to_string().contains("opaque_cast"), "{widening}");
     }
 

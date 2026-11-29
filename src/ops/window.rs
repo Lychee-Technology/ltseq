@@ -34,15 +34,9 @@ pub fn derive_with_window_functions_impl(
     table: &LTSeqTable,
     derived_cols: &Bound<'_, PyDict>,
 ) -> PyResult<LTSeqTable> {
-    let schema = table
-        .schema
-        .as_ref()
-        .ok_or(LtseqError::NoSchema)?;
+    let schema = table.schema.as_ref().ok_or(LtseqError::NoSchema)?;
 
-    let df = table
-        .dataframe
-        .as_ref()
-        .ok_or(LtseqError::NoData)?;
+    let df = table.dataframe.as_ref().ok_or(LtseqError::NoData)?;
 
     // Deserialize all expressions once
     let parsed_cols = parse_derived_cols(derived_cols)?;
@@ -96,22 +90,23 @@ fn nested_window_hint(err: LtseqError) -> LtseqError {
 }
 
 /// Deserialize derived column expressions from a Python dict into Vec<(String, PyExpr)>.
-pub(crate) fn parse_derived_cols(derived_cols: &Bound<'_, PyDict>) -> PyResult<Vec<(String, PyExpr)>> {
+pub(crate) fn parse_derived_cols(
+    derived_cols: &Bound<'_, PyDict>,
+) -> PyResult<Vec<(String, PyExpr)>> {
     // A later failure drops the expressions already parsed on a guarded stack.
     let mut parsed = crate::stack::Parsed::new(Vec::with_capacity(derived_cols.len()));
     for (col_name, expr_item) in derived_cols.iter() {
-        let col_name_str = col_name.extract::<String>().map_err(|_| {
-            LtseqError::Validation("Column name must be string".into())
-        })?;
-        let expr_dict = expr_item.cast::<PyDict>().map_err(|_| {
-            LtseqError::Validation("Expression must be dict".into())
-        })?;
+        let col_name_str = col_name
+            .extract::<String>()
+            .map_err(|_| LtseqError::Validation("Column name must be string".into()))?;
+        let expr_dict = expr_item
+            .cast::<PyDict>()
+            .map_err(|_| LtseqError::Validation("Expression must be dict".into()))?;
         let py_expr = dict_to_py_expr(expr_dict)?;
         parsed.push((col_name_str, py_expr));
     }
     Ok(parsed.into_inner())
 }
-
 
 /// A derive request split into two lazy projections (issue #101).
 ///
@@ -138,31 +133,39 @@ fn hoist_window_input(input: PyExpr, hoist: &mut dyn FnMut(PyExpr) -> PyExpr) ->
 /// window-bearing input via `hoist`, recursing through plain combinators.
 /// Ranking (`PyExpr::Window`) nodes are deliberately not entered — nesting
 /// inside them stays out of scope and falls to `nested_window_hint`.
-fn rewrite_nested(
-    expr: PyExpr,
-    hoist: &mut dyn FnMut(PyExpr) -> PyExpr,
-) -> PyExpr {
+fn rewrite_nested(expr: PyExpr, hoist: &mut dyn FnMut(PyExpr) -> PyExpr) -> PyExpr {
     match expr {
-        PyExpr::Call { func, on, args, kwargs } => {
+        PyExpr::Call {
+            func,
+            on,
+            args,
+            kwargs,
+        } => {
             if crate::transpiler::is_window_call(&func, on.as_deref()) {
                 // The window's input: for rolling aggregates the input
                 // lives one level down (agg → rolling → input).
                 let new_on = on.map(|on| match *on {
                     // agg over rolling: dig into the rolling call's input
-                    PyExpr::Call { func: rfunc, on: rin, args: rargs, kwargs: rkwargs }
-                        if func != "rolling" && rfunc == "rolling" =>
-                    {
-                        Box::new(PyExpr::Call {
-                            func: rfunc,
-                            on: rin.map(|rin| hoist_window_input(*rin, hoist)),
-                            args: rargs,
-                            kwargs: rkwargs,
-                        })
-                    }
+                    PyExpr::Call {
+                        func: rfunc,
+                        on: rin,
+                        args: rargs,
+                        kwargs: rkwargs,
+                    } if func != "rolling" && rfunc == "rolling" => Box::new(PyExpr::Call {
+                        func: rfunc,
+                        on: rin.map(|rin| hoist_window_input(*rin, hoist)),
+                        args: rargs,
+                        kwargs: rkwargs,
+                    }),
                     // shift/diff/cum_sum/rolling: input is `on`
                     input => hoist_window_input(input, hoist),
                 });
-                return PyExpr::Call { func, on: new_on, args, kwargs };
+                return PyExpr::Call {
+                    func,
+                    on: new_on,
+                    args,
+                    kwargs,
+                };
             }
             // Plain call: recurse into on and args
             PyExpr::Call {
@@ -199,15 +202,9 @@ fn rewrite_nested(
 /// expressions) and replaced by a column reference. `PyExpr::Window`
 /// (ranking) nodes are deliberately left untouched: nesting inside them
 /// still falls through to the nested_window_hint error.
-fn build_staged_plan(
-    schema: &ArrowSchema,
-    parsed_cols: &[(String, PyExpr)],
-) -> StagedWindowPlan {
-    let mut used_names: std::collections::HashSet<String> = schema
-        .fields()
-        .iter()
-        .map(|f| f.name().clone())
-        .collect();
+fn build_staged_plan(schema: &ArrowSchema, parsed_cols: &[(String, PyExpr)]) -> StagedWindowPlan {
+    let mut used_names: std::collections::HashSet<String> =
+        schema.fields().iter().map(|f| f.name().clone()).collect();
     for (name, _) in parsed_cols {
         used_names.insert(name.clone());
     }
@@ -238,7 +235,10 @@ fn build_staged_plan(
         .map(|(name, expr)| (name.clone(), rewrite_nested(expr.clone(), &mut hoist)))
         .collect();
 
-    StagedWindowPlan { stage_cols, final_cols }
+    StagedWindowPlan {
+        stage_cols,
+        final_cols,
+    }
 }
 
 /// Native window derive: convert PyExpr window calls to DataFusion Expr and use df.select()
@@ -299,8 +299,7 @@ fn native_window_derive(
     let stage_schema = LTSeqTable::schema_from_df(stage_df.schema());
     let mut derived: Vec<(String, Expr)> = Vec::with_capacity(plan.final_cols.len());
     for (col_name_str, py_expr) in plan.final_cols.iter() {
-        let window_expr =
-            pyexpr_to_window_expr(py_expr.clone(), &stage_schema, &table.sort_specs)?;
+        let window_expr = pyexpr_to_window_expr(py_expr.clone(), &stage_schema, &table.sort_specs)?;
         derived.push((col_name_str.clone(), window_expr.alias(col_name_str)));
     }
     let stage2 = crate::ops::common::merge_derived_columns(schema, derived);
@@ -337,9 +336,9 @@ pub fn cum_sum_impl(table: &LTSeqTable, cum_exprs: Vec<Bound<'_, PyDict>>) -> Py
 
     let (df, schema) = table.require_df_and_schema()?;
     let cum_exprs = crate::stack::parse_each(&cum_exprs, |expr_item| -> PyResult<_> {
-        let expr_dict = expr_item.cast::<PyDict>().map_err(|_| {
-            LtseqError::Validation("Expression must be dict".into())
-        })?;
+        let expr_dict = expr_item
+            .cast::<PyDict>()
+            .map_err(|_| LtseqError::Validation("Expression must be dict".into()))?;
         Ok(dict_to_py_expr(expr_dict)?)
     })?;
     crate::stack::planned(|| native_cum_sum(table, schema, df, cum_exprs))
@@ -430,9 +429,7 @@ fn native_cum_sum(
     // Stays lazy. The windows are staged under free names, so two sums
     // whose inputs differ only by a cast do not collide (#318).
     let result_df = crate::ops::common::select_windowed((**df).clone(), all_exprs)
-        .map_err(|e| {
-            LtseqError::Runtime(format!("Native cum_sum derive failed: {}", e))
-        })?;
+        .map_err(|e| LtseqError::Runtime(format!("Native cum_sum derive failed: {}", e)))?;
 
     Ok(LTSeqTable::from_df(
         Arc::clone(&table.session),

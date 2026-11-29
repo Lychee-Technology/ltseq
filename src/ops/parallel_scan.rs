@@ -22,8 +22,7 @@ use crate::ops::pattern_match::{
 use crate::types::PyExpr;
 use crate::LTSeqTable;
 use datafusion::arrow::array::{
-    Array, ArrayRef, BooleanArray, Int32Array, Int64Array, RecordBatch, UInt32Array,
-    UInt64Array,
+    Array, ArrayRef, BooleanArray, Int32Array, Int64Array, RecordBatch, UInt32Array, UInt64Array,
 };
 use datafusion::arrow::compute::concat_batches;
 use datafusion::arrow::datatypes::DataType;
@@ -73,9 +72,7 @@ impl Miss {
 /// own `collect::<Result<..>>` keeps whichever error it meets first, so
 /// the workers' outcomes are gathered here, short-circuiting on a failure
 /// only.
-fn gather<T: Send>(
-    workers: impl ParallelIterator<Item = Result<T, Miss>>,
-) -> Result<Vec<T>, Miss> {
+fn gather<T: Send>(workers: impl ParallelIterator<Item = Result<T, Miss>>) -> Result<Vec<T>, Miss> {
     let outcomes = workers
         .map(|outcome| match outcome {
             Ok(value) => Ok(Some(value)),
@@ -151,7 +148,10 @@ fn process_chunk_session_count(
     let file = File::open(parquet_path)
         .map_err(|e| Miss::io(format!("Failed to open Parquet '{parquet_path}'"), e))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| {
-        Miss::io(format!("Failed to read Parquet metadata of '{parquet_path}'"), e)
+        Miss::io(
+            format!("Failed to read Parquet metadata of '{parquet_path}'"),
+            e,
+        )
     })?;
     let row_groups: Vec<usize> = (start_rg..end_rg).collect();
     let reader = builder
@@ -160,7 +160,10 @@ fn process_chunk_session_count(
         .with_batch_size(batch_rows)
         .build()
         .map_err(|e| {
-            Miss::io(format!("Failed to build Parquet reader for '{parquet_path}'"), e)
+            Miss::io(
+                format!("Failed to build Parquet reader for '{parquet_path}'"),
+                e,
+            )
         })?;
 
     let mut count = 0usize;
@@ -169,7 +172,10 @@ fn process_chunk_session_count(
 
     for batch_result in reader {
         let batch = batch_result.map_err(|e| {
-            Miss::io(format!("Failed to read Parquet batch of '{parquet_path}'"), e)
+            Miss::io(
+                format!("Failed to read Parquet batch of '{parquet_path}'"),
+                e,
+            )
         })?;
         let n = batch.num_rows();
         if n == 0 {
@@ -187,7 +193,11 @@ fn process_chunk_session_count(
         } else {
             0
         };
-        count += flags.iter().skip(skip).filter(|&&is_boundary| is_boundary).count();
+        count += flags
+            .iter()
+            .skip(skip)
+            .filter(|&&is_boundary| is_boundary)
+            .count();
 
         last_row = Some(batch.slice(n - 1, 1));
     }
@@ -273,7 +283,10 @@ fn chunked_group_count(
     let file = File::open(parquet_path)
         .map_err(|e| Miss::io(format!("Failed to open Parquet '{parquet_path}'"), e))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| {
-        Miss::io(format!("Failed to read Parquet metadata of '{parquet_path}'"), e)
+        Miss::io(
+            format!("Failed to read Parquet metadata of '{parquet_path}'"),
+            e,
+        )
     })?;
 
     let parquet_schema = builder.schema().clone();
@@ -457,7 +470,10 @@ fn pattern_match_count(
         .map_err(|e| Miss::io(format!("Failed to open Parquet '{parquet_path}'"), e))?;
 
     let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| {
-        Miss::io(format!("Failed to read Parquet metadata of '{parquet_path}'"), e)
+        Miss::io(
+            format!("Failed to read Parquet metadata of '{parquet_path}'"),
+            e,
+        )
     })?;
 
     let parquet_schema = builder.schema().clone();
@@ -580,7 +596,10 @@ fn read_match_and_extract_boundary(
         name_to_idx,
     } = *scan;
     let fail = |what: &str, e: parquet::errors::ParquetError| {
-        Miss::io(format!("{what} row group {row_group_idx} of '{parquet_path}'"), e)
+        Miss::io(
+            format!("{what} row group {row_group_idx} of '{parquet_path}'"),
+            e,
+        )
     };
     let file = File::open(parquet_path).map_err(|e| {
         Miss::io(
@@ -961,8 +980,7 @@ fn count_patterns_in_rg_batch(
 
     // Pattern match: skip matches that span partition boundaries
     let max_start = n.saturating_sub(num_steps - 1);
-    let same_partition =
-        |i: usize| (1..num_steps).all(|offset| !partition_boundaries[i + offset]);
+    let same_partition = |i: usize| (1..num_steps).all(|offset| !partition_boundaries[i + offset]);
 
     // Fast path: all predicates are starts_with on the same string column.
     // If the column's array type is unsupported, fall through to the general
@@ -1138,10 +1156,17 @@ mod tests {
             session,
             df,
             schema,
-            vec![SortSpec::new("i".to_string(), false, true, &datafusion::arrow::datatypes::DataType::Int64)],
+            vec![SortSpec::new(
+                "i".to_string(),
+                false,
+                true,
+                &datafusion::arrow::datatypes::DataType::Int64,
+            )],
             // The one file the reader lists, as `read_files` records it.
             Some(crate::source::ParquetSource {
-                file: std::path::Path::new(path).is_file().then(|| path.to_string()),
+                file: std::path::Path::new(path)
+                    .is_file()
+                    .then(|| path.to_string()),
             }),
         )
     }
@@ -1154,7 +1179,12 @@ mod tests {
             create_session_context(),
             vec![batch.clone()],
             batch.schema(),
-            vec![SortSpec::new("i".to_string(), false, true, &datafusion::arrow::datatypes::DataType::Int64)],
+            vec![SortSpec::new(
+                "i".to_string(),
+                false,
+                true,
+                &datafusion::arrow::datatypes::DataType::Int64,
+            )],
         )
         .expect("in-memory table");
         group_ordered_count_impl(&table, expr)
@@ -1348,7 +1378,10 @@ mod tests {
             .expect_err("an unreadable source is an error, not a fallback");
         let _ = std::fs::remove_file(&path);
         assert!(matches!(err, LtseqError::Io { .. }), "{err:?}");
-        assert!(err.to_string().contains("Failed to read Parquet metadata"), "{err}");
+        assert!(
+            err.to_string().contains("Failed to read Parquet metadata"),
+            "{err}"
+        );
     }
 
     /// A Parquet directory is not one file, which the direct reader opens:
@@ -1435,7 +1468,12 @@ mod tests {
                 create_session_context(),
                 vec![batch.clone()],
                 batch.schema(),
-                vec![SortSpec::new("i".to_string(), false, true, &datafusion::arrow::datatypes::DataType::Int64)],
+                vec![SortSpec::new(
+                    "i".to_string(),
+                    false,
+                    true,
+                    &datafusion::arrow::datatypes::DataType::Int64,
+                )],
             )
             .expect("in-memory table");
             // Hand counts: the partitions hold 3, 3, 3, 1, 2, 2 and 2 rows.
@@ -1527,7 +1565,12 @@ mod tests {
                     create_session_context(),
                     vec![batch.clone()],
                     batch.schema(),
-                    vec![SortSpec::new("i".to_string(), false, true, &datafusion::arrow::datatypes::DataType::Int64)],
+                    vec![SortSpec::new(
+                        "i".to_string(),
+                        false,
+                        true,
+                        &datafusion::arrow::datatypes::DataType::Int64,
+                    )],
                 )
                 .expect("in-memory table");
                 let expected = search_pattern_count_impl(&memory, &steps, Some("k".to_string()))

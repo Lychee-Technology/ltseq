@@ -160,7 +160,12 @@ fn local_file(url: &ListingTableUrl) -> Option<String> {
     if url.scheme() != "file" {
         return None;
     }
-    url.get_url().to_file_path().ok()?.into_os_string().into_string().ok()
+    url.get_url()
+        .to_file_path()
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()
 }
 
 /// The URLs of what `path` names now (contract §4.1), each a file or a

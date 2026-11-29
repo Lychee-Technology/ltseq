@@ -27,12 +27,12 @@ pub(crate) mod gil; // GIL release boundary for heavy execution (issue #142)
 #[cfg(feature = "m0")]
 pub(crate) mod m0; // Prototypes priced by the #251 measurements (feature `m0`)
 pub(crate) mod metadata; // SortSpec and sort-metadata helpers
-pub(crate) mod order_key; // The value a float sorts by in §9.4's order (#268)
 pub(crate) mod ops; // Table operations grouped by category
+pub(crate) mod order_key; // The value a float sorts by in §9.4's order (#268)
+pub(crate) mod python_glob; // Python's glob.glob, for a reader's glob (issue #261)
+pub(crate) mod rewrite_guard; // Guards of the rewrites rated Restricted (issue #273)
 #[cfg(all(test, not(feature = "m0")))]
 mod rule_inventory; // Every optimizer rule a session runs is rated (issue #273)
-pub(crate) mod rewrite_guard; // Guards of the rewrites rated Restricted (issue #273)
-pub(crate) mod python_glob; // Python's glob.glob, for a reader's glob (issue #261)
 pub(crate) mod source; // File sources listed at the call (issue #262)
 pub(crate) mod stack; // Stack for planning deep expressions (issue #335)
 pub(crate) mod stored_zones; // Zones of Parquet timestamps stored in another unit (issue #362)
@@ -40,12 +40,12 @@ pub(crate) mod transpiler; // PyExpr to DataFusion transpilation
 mod types; // PyExpr deserialization
 
 // Re-exports for internal use
-pub(crate) use error::LtseqError;
-pub(crate) use format::format_table;
-pub(crate) use metadata::SortSpec;
 use crate::engine::{create_session_context, RUNTIME};
 use crate::gil::detached;
 use crate::types::{dict_to_py_expr, PyExpr};
+pub(crate) use error::LtseqError;
+pub(crate) use format::format_table;
+pub(crate) use metadata::SortSpec;
 
 /// Deserialize a list of serialized expression dicts under the GIL, so the
 /// resulting pure-Rust `PyExpr`s can be handed to a detached execution.
@@ -508,10 +508,10 @@ impl LTSeqTable {
     ///     Returns empty dict if no schema is available.
     fn get_schema_dict(&self) -> PyResult<Py<PyDict>> {
         use pyo3::Python;
-        
+
         Python::attach(|py| {
             let dict = PyDict::new(py);
-            
+
             if let Some(schema) = &self.schema {
                 for field in schema.fields() {
                     let type_str = datatype_to_schema_string(field.data_type());
@@ -568,7 +568,10 @@ impl LTSeqTable {
     ///
     /// Args:
     ///     mapping: Dict of {old_name: new_name}
-    fn rename_columns(&self, mapping: std::collections::HashMap<String, String>) -> PyResult<LTSeqTable> {
+    fn rename_columns(
+        &self,
+        mapping: std::collections::HashMap<String, String>,
+    ) -> PyResult<LTSeqTable> {
         stack::planned(|| crate::ops::basic::rename_columns_impl(self, &mapping))
     }
 
@@ -1319,7 +1322,9 @@ impl LTSeqTable {
         path: String,
         compression: Option<String>,
     ) -> PyResult<()> {
-        detached(py, || crate::ops::io::write_parquet_impl(self, path, compression))
+        detached(py, || {
+            crate::ops::io::write_parquet_impl(self, path, compression)
+        })
     }
 
     /// Build a table from any Arrow-compatible Python object.
@@ -1422,17 +1427,20 @@ impl LTSeqTable {
     }
 }
 
-
 /// Convert Arrow DataType to normalized lowercase schema type string.
 /// This matches the Python-layer convention for schema representation.
 fn datatype_to_schema_string(data_type: &datafusion::arrow::datatypes::DataType) -> String {
     use datafusion::arrow::datatypes::DataType;
     match data_type {
         // Integer types → int64
-        DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
-        | DataType::UInt8 | DataType::UInt16 | DataType::UInt32 | DataType::UInt64 => {
-            "int64".to_string()
-        }
+        DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::UInt64 => "int64".to_string(),
         // Float types → float64
         DataType::Float16 | DataType::Float32 | DataType::Float64 => "float64".to_string(),
         // String types → string

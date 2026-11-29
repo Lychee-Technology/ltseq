@@ -104,12 +104,13 @@ pub fn pivot_impl(
                 .select(vec![ident(&pivot_col)])
                 .map_err(|e| LtseqError::Runtime(format!("Failed to select pivot column: {}", e)))?
                 .distinct()
-                .map_err(|e| LtseqError::Runtime(format!("Failed to get distinct values: {}", e)))?;
+                .map_err(|e| {
+                    LtseqError::Runtime(format!("Failed to get distinct values: {}", e))
+                })?;
 
-            let batches = distinct_df
-                .collect()
-                .await
-                .map_err(|e| LtseqError::Runtime(format!("Failed to collect distinct pivot values: {}", e)))?;
+            let batches = distinct_df.collect().await.map_err(|e| {
+                LtseqError::Runtime(format!("Failed to collect distinct pivot values: {}", e))
+            })?;
 
             let mut columns = PivotColumns::new();
             for batch in &batches {

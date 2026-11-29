@@ -163,20 +163,15 @@ pub fn asof_join_impl(
     // 3. Collect both DataFrames to batches, in table order: the search
     // relies on each side's sort by its time column.
     let (left_ordered, right_ordered) = (table.ordered_df()?, other.ordered_df()?);
-    let (left_batches, right_batches) = RUNTIME
-        .block_on(async {
-            let left_future = left_ordered.collect();
-            let right_future = right_ordered.collect();
+    let (left_batches, right_batches) = RUNTIME.block_on(async {
+        let left_future = left_ordered.collect();
+        let right_future = right_ordered.collect();
 
-            let left_result = left_future
-                .await
-                .map_err(LtseqError::collect)?;
-            let right_result = right_future
-                .await
-                .map_err(LtseqError::collect)?;
+        let left_result = left_future.await.map_err(LtseqError::collect)?;
+        let right_result = right_future.await.map_err(LtseqError::collect)?;
 
-            Ok::<_, LtseqError>((left_result, right_result))
-        })?;
+        Ok::<_, LtseqError>((left_result, right_result))
+    })?;
 
     // 4. Get actual schemas from batches
     let left_schema = left_batches
@@ -309,13 +304,8 @@ pub fn asof_join_impl(
 
         for col_idx in 0..right_schema.fields().len() {
             let col = right_batch.column(col_idx);
-            let result =
-                datafusion::arrow::compute::take(col, &indices_array, None).map_err(|e| {
-                    LtseqError::Runtime(format!(
-                        "Failed to take right values: {}",
-                        e
-                    ))
-                })?;
+            let result = datafusion::arrow::compute::take(col, &indices_array, None)
+                .map_err(|e| LtseqError::Runtime(format!("Failed to take right values: {}", e)))?;
             result_columns.push(result);
         }
     } else {
@@ -332,12 +322,7 @@ pub fn asof_join_impl(
         Arc::clone(&result_schema),
         result_columns,
     )
-    .map_err(|e| {
-        LtseqError::Runtime(format!(
-            "Failed to create result batch: {}",
-            e
-        ))
-    })?;
+    .map_err(|e| LtseqError::Runtime(format!("Failed to create result batch: {}", e)))?;
 
     // 11. Create result LTSeqTable
     LTSeqTable::from_batches(

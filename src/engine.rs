@@ -689,7 +689,8 @@ mod tests {
         let session = session_context_with(LayoutOverrides::default());
         register_t2(&session);
         RUNTIME.block_on(async {
-            let plan = physical_plan_text(&session, "SELECT k FROM t2 WHERE x IN (1, 2, 3, 4)").await;
+            let plan =
+                physical_plan_text(&session, "SELECT k FROM t2 WHERE x IN (1, 2, 3, 4)").await;
             let filter_line = plan_line(&plan, "FilterExec:");
             assert!(
                 filter_line.contains("IN (SET)"),

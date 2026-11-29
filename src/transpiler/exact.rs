@@ -1894,7 +1894,11 @@ mod tests {
             ),
         ];
         for (ticks, unit, to, expected) in table {
-            assert_eq!(hold_instant(ticks, unit, &to), expected, "{ticks} {unit:?} at {to}");
+            assert_eq!(
+                hold_instant(ticks, unit, &to),
+                expected,
+                "{ticks} {unit:?} at {to}"
+            );
         }
     }
 
@@ -2009,8 +2013,16 @@ mod tests {
                 T::Date32,
                 exactly(S::Date32(Some(i32::MAX))),
             ),
-            (ts(Millisecond, LAST_DATE32_MS + 1), T::Date32, beyond(Greater)),
-            (ts(Millisecond, FIRST_DATE32_MS - 1), T::Date32, beyond(Less)),
+            (
+                ts(Millisecond, LAST_DATE32_MS + 1),
+                T::Date32,
+                beyond(Greater),
+            ),
+            (
+                ts(Millisecond, FIRST_DATE32_MS - 1),
+                T::Date32,
+                beyond(Less),
+            ),
             (
                 ts(Millisecond, FIRST_DATE32_MS),
                 T::Date32,
@@ -2031,9 +2043,17 @@ mod tests {
                 T::Date64,
                 exactly(S::Date64(Some(LAST_DATE64_MS))),
             ),
-            (ts(Millisecond, LAST_DATE64_MS + 1), T::Date64, beyond(Greater)),
+            (
+                ts(Millisecond, LAST_DATE64_MS + 1),
+                T::Date64,
+                beyond(Greater),
+            ),
             (ts(Millisecond, i64::MAX), T::Date64, beyond(Greater)),
-            (ts(Millisecond, FIRST_DATE64_MS - 1), T::Date64, beyond(Less)),
+            (
+                ts(Millisecond, FIRST_DATE64_MS - 1),
+                T::Date64,
+                beyond(Less),
+            ),
             (
                 ts(Millisecond, FIRST_DATE64_MS),
                 T::Date64,

@@ -21,7 +21,9 @@ static LTSEQ_EXCEPTIONS: PyOnceLock<Option<Py<pyo3::types::PyModule>>> = PyOnceL
 /// Fetch a custom exception class from `ltseq.exceptions` by name, if importable.
 fn ltseq_exc<'py>(py: Python<'py>, name: &str) -> Option<Bound<'py, PyType>> {
     let module = LTSEQ_EXCEPTIONS
-        .get_or_init(py, || py.import("ltseq.exceptions").map(|m| m.unbind()).ok())
+        .get_or_init(py, || {
+            py.import("ltseq.exceptions").map(|m| m.unbind()).ok()
+        })
         .as_ref()?;
     module
         .bind(py)
