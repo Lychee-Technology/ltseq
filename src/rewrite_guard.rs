@@ -428,14 +428,20 @@ fn raw_atoms(expr: &Expr, schema: &DFSchema, out: &mut Demand) {
 
 /// Whether `expr` holds a bitwise operator (R3-F1 of #273).
 ///
-/// The simplifier's bitwise identities are wrong in value: `-A & A`, `-A |
-/// A` and `-A ^ A` become 0, -1 and -1 (`-2 & 2` is 2), `-(A & B)` becomes
-/// `-A | -B`, and `A ^ A` and `A ^ B ^ A` drop `A` with no nullability
-/// gate, so a NULL `A` gives 0 or `B`. No LTSeq path writes a bitwise
-/// operator since the SQL WHERE-clause parser was removed (#348); the
-/// guard stays so that a path which writes one cannot meet these
-/// identities. The guarded simplifier keeps every bitwise operation, and
-/// simplifies its operands on their own.
+/// Historically, in DataFusion 55, the simplifier's bitwise identities were
+/// wrong in value: `-A & A`, `-A | A` and `-A ^ A` became 0, -1 and -1
+/// (`-2 & 2` is 2), `-(A & B)` became `-A | -B`, and `A ^ A` and
+/// `A ^ B ^ A` dropped `A` with no nullability gate, so a NULL `A` gave 0
+/// or `B`. DataFusion 56 removed those negation rewrites and gates XOR
+/// cancellation on a non-nullable operand.
+///
+/// The guard is kept for a separate reason: the rule inventory rates
+/// `bitwise_identities` disabled, and no remaining identity has been
+/// reviewed as value-preserving for LTSeq. No LTSeq path writes a bitwise
+/// operator since the SQL WHERE-clause parser was removed (#348), so the
+/// guard costs nothing today and keeps a path that writes one later from
+/// meeting an unreviewed rewrite. The guarded simplifier keeps every
+/// bitwise operation, and simplifies its operands on their own.
 fn has_bitwise(expr: &Expr) -> bool {
     expr.exists(|e| {
         Ok(matches!(
@@ -2148,12 +2154,15 @@ mod tests {
         assert!(logical(&df).contains("Int64(0) AS v"), "{}", logical(&df));
     }
 
-    /// R3-F1: the simplifier's bitwise identities are wrong in value
-    /// (`-2 & 2` is 2, not 0), so the guarded simplifier keeps every
-    /// bitwise operation. No LTSeq path writes one since the SQL
-    /// WHERE-clause parser was removed (#348); this test holds the guard on
-    /// a DataFrame plan.
-    /// Unguarded, `-x & x = 0` became TRUE and the filter was removed.
+    /// R3-F1: in DataFusion 55 the simplifier's bitwise identities were
+    /// wrong in value (`-2 & 2` is 2, not 0); unguarded, `-x & x = 0`
+    /// became TRUE and the filter was removed. DataFusion 56 dropped those
+    /// negation rewrites and gates XOR cancellation on nullability, so
+    /// these cases are historical regressions. The guarded simplifier still
+    /// keeps every bitwise operation because `bitwise_identities` stays
+    /// rated disabled (see `has_bitwise`). No LTSeq path writes one since
+    /// the SQL WHERE-clause parser was removed (#348); this test holds the
+    /// guard on a DataFrame plan.
     #[test]
     fn plan_guard_bitwise_identities() {
         use datafusion::logical_expr::binary_expr;
