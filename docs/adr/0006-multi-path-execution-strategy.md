@@ -22,7 +22,7 @@ Sort metadata feeds the strategy choice: `LTSeqTable` carries an optional source
 
 ### Evolution: the retired SQL-fallback path
 
-Earlier, a third strategy existed: generated SQL plus temporary tables (`transpiler/sql_gen.rs`) as "a compatibility and implementation convenience layer" for grouped/window-style transformations awkward to express natively. That path has been removed, precisely because SQL round-trips (`collect → MemTable → session.sql() → collect`) were a materialization sink; `src/transpiler/` today contains only native lowering (`mod.rs`, `window_native.rs`) and its type and literal helpers, and `test_no_materialization_rule.py` now guards against reintroducing the pattern. `ARCHITECTURE.md`/`DESIGN_SUMMARY.md` still describe the three-path version and are stale on this point.
+Earlier, a third strategy existed: generated SQL plus temporary tables (`transpiler/sql_gen.rs`) as "a compatibility and implementation convenience layer" for grouped/window-style transformations awkward to express natively. That path has been removed, precisely because SQL round-trips (`collect → MemTable → session.sql() → collect`) were a materialization sink; `src/transpiler/` today contains only native lowering (`mod.rs`, `window_native.rs`) and its type and literal helpers, and `test_no_materialization_rule.py` now guards against reintroducing the pattern. `ARCHITECTURE.md` and `DESIGN_SUMMARY.md` once described the three-path version; both now present the SQL-fallback path as retired and the WHERE-clause helper as removed (#348).
 
 ## Consequences
 
@@ -32,7 +32,7 @@ Earlier, a third strategy existed: generated SQL plus temporary tables (`transpi
 
 ## Sources
 
-- `docs/ARCHITECTURE.md`: Multi-Path Execution Strategy (stale: still describes the SQL-fallback path), Design Goals #5
+- `docs/ARCHITECTURE.md`: Multi-Path Execution Strategy (the SQL-fallback path described as retired), Design Goals #5
 - `docs/DESIGN_SUMMARY.md`: §5.1–5.3, §7.3
 - `docs/MODULE_GUIDE.md`: `src/ops/*` tour
 - Code: `src/transpiler/`, `src/ops/basic.rs` (`search_first`), `py-ltseq/tests/test_no_materialization_rule.py`
