@@ -31,7 +31,15 @@ the functions here (#319):
 
   A line of the block that starts with that text matches any printed line
   that starts with it. The marker must name a line of its block, so a stale
-  one fails the check.
+  one fails the check. Only a comment on a line of its own, outside the block
+  quote and any fence, is a marker: the same text inside a fence or within a
+  line of prose is content.
+- Fences are read by their delimiters, as CommonMark reads them: a fence
+  closes only on a line of at least as many of the same backticks or tildes
+  and nothing else, so an output line such as ```` ```example ```` is part of
+  the expected output.
+- Every code cell with source must run, and none may raise: a
+  ``skip-execution`` or ``raises-exception`` tag does not excuse a cell.
 
 The functions take plain notebook JSON (dicts) and run without the LTSeq
 extension or a kernel; ``test_notebook_check.py`` tests them.
@@ -44,7 +52,8 @@ import re
 from dataclasses import dataclass, field
 
 HEADERS = ("> **Expected output**", "> **预期输出**")
-VARIES = re.compile(r"<!--\s*varies:(.*?)-->", re.DOTALL)
+VARIES = re.compile(r"<!--\s*varies:((?:(?!-->).)*)-->")
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 VARIES_MASK = "<varies>"
 
 
@@ -58,6 +67,15 @@ class Expected:
 
     lines: list[str]
     varies: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Fenced:
+    """A fenced block of a Markdown cell: its info string and body."""
+
+    info: str
+    lines: list[str] = field(default_factory=list)
+    closed: bool = False
 
 
 @dataclass
@@ -100,26 +118,91 @@ def is_expected_block(markdown: str) -> bool:
     return first in HEADERS
 
 
+def _fence(line: str) -> tuple[str, str] | None:
+    """The delimiter and info string of a fence line, or None.
+
+    A fence is at most three spaces of indentation and a run of at least three
+    backticks or tildes, as CommonMark has it; an info string after a backtick
+    run may not hold a backtick.
+    """
+    m = FENCE.match(line)
+    if m is None:
+        return None
+    delimiter, info = m.group(1), m.group(2)
+    if delimiter[0] == "`" and "`" in info:
+        return None
+    return delimiter, info.strip()
+
+
+def _closes(line: str, opening: str) -> bool:
+    """Whether ``line`` closes a fence opened by the delimiter ``opening``."""
+    fence = _fence(line)
+    return (
+        fence is not None
+        and fence[0][0] == opening[0]
+        and len(fence[0]) >= len(opening)
+        and not fence[1]
+    )
+
+
+def _scan(markdown: str) -> tuple[list[Fenced], list[str]]:
+    """The fenced blocks of a Markdown cell and the lines outside them.
+
+    A line in a block quote is read without its ``>``. A fence opened inside a
+    block quote ends, unclosed, where the quote ends; lines outside a fence
+    are those outside any block quote too.
+    """
+    fences: list[Fenced] = []
+    outside: list[str] = []
+    opening: tuple[str, bool] | None = None  # delimiter and quoting of the open fence
+    for raw in markdown.splitlines():
+        quoted = raw.startswith(">")
+        line = _unquote(raw)
+        if opening is not None and opening[1] and not quoted:
+            opening = None  # the quote, and the fence in it, ended unclosed
+        if opening is not None:
+            if _closes(line, opening[0]):
+                fences[-1].closed = True
+                opening = None
+            else:
+                fences[-1].lines.append(line)
+            continue
+        fence = _fence(line)
+        if fence is not None:
+            opening = (fence[0], quoted)
+            fences.append(Fenced(fence[1]))
+        elif not quoted:
+            outside.append(raw)
+    return fences, outside
+
+
+def varies_markers(markdown: str) -> list[str]:
+    """The ``<!-- varies: ... -->`` markers a Markdown cell declares.
+
+    A marker is an HTML comment standing on a line of its own, outside any
+    fence and any block quote. The same text inside a fence or within a line
+    of prose (say, in a code span) is content, not a marker.
+    """
+    _, outside = _scan(markdown)
+    found = []
+    for line in outside:
+        m = VARIES.fullmatch(line.strip())
+        if m is not None:
+            found.append(m.group(1).strip())
+    return found
+
+
 def parse_expected(markdown: str) -> Expected:
     """The expected output written in an expected-output Markdown cell."""
-    body, inside, closed = [], False, False
-    for raw in markdown.splitlines():
-        line = _unquote(raw)
-        if not inside:
-            if line.strip().startswith("```text"):
-                inside = True
-            continue
-        if line.strip().startswith("```"):
-            closed = True
-            break
-        body.append(line)
-    if not inside:
+    fences, _ = _scan(markdown)
+    text = next((f for f in fences if f.info.split(maxsplit=1)[:1] == ["text"]), None)
+    if text is None:
         raise NotebookFormatError("expected-output block has no ```text fence")
-    if not closed:
+    if not text.closed:
         raise NotebookFormatError("expected-output block's ```text fence is not closed")
 
-    lines = normalize("\n".join(body))
-    varies = [m.strip() for m in VARIES.findall(markdown)]
+    lines = normalize("\n".join(text.lines))
+    varies = varies_markers(markdown)
     for prefix in varies:
         if not prefix:
             raise NotebookFormatError("<!-- varies: --> marker names no line")
@@ -193,9 +276,28 @@ def expectations(cells: list[dict]) -> dict[int, Expected]:
         elif cell["cell_type"] == "markdown":
             if is_expected_block(source) and (i == 0 or cells[i - 1]["cell_type"] != "code"):
                 raise NotebookFormatError(f"cell {i}: expected-output block follows no code cell")
-            if VARIES.search(source) and not is_expected_block(source):
+            if varies_markers(source) and not is_expected_block(source):
                 raise NotebookFormatError(f"cell {i}: <!-- varies: --> marker outside an expected-output block")
     return result
+
+
+def not_run(cells: list[dict]) -> list[int]:
+    """The code cells an executed notebook did not run to completion.
+
+    A code cell with any source must have an execution count and no error
+    output. nbclient skips a cell tagged ``skip-execution`` and lets one
+    tagged ``raises-exception`` raise, so the runner checks the result rather
+    than trust the cells' metadata.
+    """
+    found = []
+    for i, cell in enumerate(cells):
+        if cell["cell_type"] != "code" or not _text(cell["source"]).strip():
+            continue
+        if cell.get("execution_count") is None or any(
+            out["output_type"] == "error" for out in cell.get("outputs", [])
+        ):
+            found.append(i)
+    return found
 
 
 def mismatches(cells: list[dict], expected: dict[int, Expected]) -> list[Mismatch]:

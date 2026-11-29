@@ -16,8 +16,10 @@ from notebook_check import (
     compare,
     expectations,
     mismatches,
+    not_run,
     parse_expected,
     printed_output,
+    varies_markers,
 )
 
 HERE = Path(__file__).parent
@@ -118,6 +120,76 @@ def test_block_without_a_text_fence_is_refused():
         parse_expected("> **Expected output**\n>\n> nothing fenced\n")
     with pytest.raises(NotebookFormatError, match="not closed"):
         parse_expected("> **Expected output**\n>\n> ```text\n> 1\n")
+
+
+def test_an_output_line_starting_with_backticks_does_not_close_the_fence():
+    # R1-F1: only a line of backticks alone closes the fence.
+    want = parse_expected(block("first", "```example", "last"))
+    assert want.lines == ["first", "```example", "last"]
+    assert compare(want, [stdout("first\n")]) is not None
+    assert compare(want, [stdout("first\n```example\nlast\n")]) is None
+    want = parse_expected(block("first", "``` example", "last", header="> **预期输出**"))
+    assert compare(want, [stdout("first\n")]) is not None
+
+
+def test_a_longer_fence_holds_a_line_of_three_backticks():
+    want = parse_expected("> **Expected output**\n>\n> ````text\n> a\n> ```\n> b\n> ````\n")
+    assert want.lines == ["a", "```", "b"]
+
+
+def test_a_malformed_closing_fence_leaves_the_block_unclosed():
+    with pytest.raises(NotebookFormatError, match="not closed"):
+        parse_expected("> **Expected output**\n>\n> ```text\n> 1\n> ```x\n")
+    with pytest.raises(NotebookFormatError, match="not closed"):
+        parse_expected("> **Expected output**\n>\n> ````text\n> 1\n> ```\n")
+    with pytest.raises(NotebookFormatError, match="not closed"):
+        parse_expected("> **Expected output**\n>\n> ```text\n> 1\n> ~~~\n")
+    # The fence ends with the block quote that holds it.
+    with pytest.raises(NotebookFormatError, match="not closed"):
+        parse_expected("> **Expected output**\n>\n> ```text\n> 1\n\n```\n")
+
+
+def test_the_fence_must_be_a_text_fence():
+    with pytest.raises(NotebookFormatError, match="no ```text fence"):
+        parse_expected("> **Expected output**\n>\n> ```textual\n> 1\n> ```\n")
+
+
+def test_literal_marker_text_is_not_a_marker():
+    # R1-F2: marker text in the fenced output, in a code span or in another
+    # fence is content; it cannot change which lines are compared.
+    literal = block("count: 123", "<!-- varies: count: -->")
+    want = parse_expected(literal)
+    assert want.varies == []
+    assert compare(want, [stdout("count: 456\n<!-- varies: count: -->\n")]) is not None
+    assert compare(want, [stdout("count: 123\n<!-- varies: count: -->\n")]) is None
+
+    prose = block("count: 123", after="\nMark it with `<!-- varies: count: -->`.\n")
+    assert parse_expected(prose).varies == []
+    assert compare(parse_expected(prose), [stdout("count: 456\n")]) is not None
+
+    fenced = block("count: 123", after="\n```markdown\n<!-- varies: count: -->\n```\n")
+    assert parse_expected(fenced).varies == []
+    assert compare(parse_expected(fenced), [stdout("count: 456\n")]) is not None
+
+    quoted = block("count: 123") + "> <!-- varies: count: -->\n"
+    assert parse_expected(quoted).varies == []
+
+
+def test_literal_marker_text_outside_a_block_is_not_refused():
+    cells = [code("pass"), markdown("Write `<!-- varies: x -->` after the block.\n")]
+    assert expectations(cells) == {0: Expected([])}
+    assert varies_markers("<!-- varies: x -->\n") == ["x"]
+
+
+def test_a_cell_that_did_not_run_or_raised_is_reported():
+    # R1-F3: what nbclient left in the cells, whatever their tags.
+    ran = dict(code("x = 1"), execution_count=1)
+    skipped = dict(code("raise ValueError", ()), execution_count=None, metadata={"tags": ["skip-execution"]})
+    error = {"output_type": "error", "ename": "ValueError", "evalue": "bad", "traceback": []}
+    raised = dict(code("raise ValueError", [error]), execution_count=2, metadata={"tags": ["raises-exception"]})
+    blank = dict(code("  \n"), execution_count=None)
+    assert not_run([ran, blank, markdown("text")]) == []
+    assert not_run([ran, skipped, raised, blank]) == [1, 2]
 
 
 def test_a_cell_without_a_block_must_print_nothing():
