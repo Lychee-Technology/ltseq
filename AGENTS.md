@@ -29,6 +29,9 @@ python tutorials/render_markdown.py
 # Check Rust code compiles
 cargo check
 
+# Check Rust formatting (CI runs this; `cargo fmt` applies it)
+cargo fmt --check
+
 # Run Rust tests (if any)
 cargo test
 ```
