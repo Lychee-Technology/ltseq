@@ -16,7 +16,7 @@ LTSeq 不是 DataFusion 的纯包装。有些操作能干净地映射到原生�
 1. **DataFusion 原生优先（默认）**：原生逻辑计划与表达式，含原生窗口构建（`transpiler/window_native.rs`）。
 2. **专用序列路径**：自定义算法胜过通用规划的场景用专用 Rust 实现：线性扫描（`src/ops/linear_scan.rs`）、并行扫描（`src/ops/parallel_scan.rs`）、as-of join 匹配（`src/ops/asof_join.rs`）、连续行模式/漏斗匹配（`src/ops/pattern_match.rs`）。这些路径需要 collect 输入才能运行，因此属于 [ADR 0005](0005-no-materialization-rule.cn.md) 中已记录的 eager 边界。专用路径拥有的是算法，而不是表达式语义：它经共享 lowering 求值谓词，或拒绝并转到通用路径，不保留自己的表达式解释器（[ADR 0020](0020-shared-expression-execution-for-sequence-operations.cn.md)）。
 
-SQL 的使用只留下一处有意的残余：`filter_where`（`src/ops/aggregation.rs`）对**空表**调用 `session.sql()`，纯粹当 WHERE 子句解析器用，然后把解析出的原生表达式应用到惰性的 `DataFrame::filter()`。这是把解析器当库用的 helper，不是数据执行 fallback。
+Rust 内核已不再使用 SQL。最后一处是 `src/ops/aggregation.rs` 中的一个内部方法：它对**空表**调用 `session.sql()`，纯粹当 WHERE 子句解析器用，再把解析出的原生表达式应用到惰性的 `DataFrame::filter()`。它在库中唯一的调用方 `SQLPartitionedTable.__getitem__` 把分区键格式化成 SQL 文本，日期会被误读，时间戳、二进制和 NaN 键也无从书写（#258）；该调用方改为按带类型的键值取分区（#347）后，这个方法被移除（#348），新的调用方也就无法再把值格式化进 SQL。
 
 排序元数据参与策略选择：`LTSeqTable` 携带可选的源 Parquet 路径，使已排序的 Parquet 输入可以走直接扫描快速路径而非完整规划（[ADR 0008](0008-explicit-sort-metadata.cn.md)）。
 
@@ -35,4 +35,4 @@ SQL 的使用只留下一处有意的残余：`filter_where`（`src/ops/aggregat
 - `docs/ARCHITECTURE.md`: Multi-Path Execution Strategy（已过时：仍在描述 SQL fallback 路径）、设计目标 #5
 - `docs/DESIGN_SUMMARY.cn.md`: §5.1–5.3、§7.3
 - `docs/MODULE_GUIDE.md`: `src/ops/*` 导览
-- 代码：`src/transpiler/`、`src/ops/aggregation.rs`（`filter_where`）、`src/ops/basic.rs`（`search_first`）、`py-ltseq/tests/test_no_materialization_rule.py`
+- 代码：`src/transpiler/`、`src/ops/basic.rs`（`search_first`）、`py-ltseq/tests/test_no_materialization_rule.py`

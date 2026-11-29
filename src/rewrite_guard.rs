@@ -51,12 +51,11 @@
 //!
 //! Whether an expression can fail is [`fallible_node`]'s conservative
 //! reading of DataFusion 55's kernels: a `cast()` that can fail (an
-//! [`OpaqueCast`], from a lambda or `filter_where`'s SQL; a `Cast` is the
-//! engine's), a division or remainder other than of floats or of an
-//! integer by a safe integer constant (a decimal division scales its
-//! numerator first, which can overflow), `+`, `-`, `*` or a negation other than of
-//! integers or of floats (arrow checks temporal, interval and decimal
-//! arithmetic), a function not known to be total, a pattern match whose
+//! [`OpaqueCast`]; a `Cast` is the engine's), a division or remainder
+//! other than of floats or of an integer by a safe integer constant (a
+//! decimal division scales its numerator first, which can overflow), `+`,
+//! `-`, `*` or a negation other than of integers or of floats (arrow checks
+//! temporal, interval and decimal arithmetic), a function not known to be total, a pattern match whose
 //! pattern is not a literal. A constant is fallible only if evaluating it
 //! fails. Checked integer arithmetic (M5) makes more operations fallible,
 //! and extends it.
@@ -170,8 +169,7 @@ pub(crate) fn fallible_node(expr: &Expr, schema: &DFSchema) -> bool {
         },
         // A `Cast` is the engine's: coercion inserts it, and so does LTSeq's
         // lowering, to compare or combine two types. A cast the program
-        // writes that can fail is an `OpaqueCast` (#260, X1), whether
-        // `cast()` or `filter_where`'s SQL writes it (R2-F3). Where an
+        // writes that can fail is an `OpaqueCast` (#260, X1, R2-F3). Where an
         // engine cast next to a literal could fail, as `µs` to `ns` can,
         // the comparison the contract defines is the exact one, which
         // `unwrap_cast` gives by removing the cast; its error is no value
@@ -433,9 +431,11 @@ fn raw_atoms(expr: &Expr, schema: &DFSchema, out: &mut Demand) {
 /// The simplifier's bitwise identities are wrong in value: `-A & A`, `-A |
 /// A` and `-A ^ A` become 0, -1 and -1 (`-2 & 2` is 2), `-(A & B)` becomes
 /// `-A | -B`, and `A ^ A` and `A ^ B ^ A` drop `A` with no nullability
-/// gate, so a NULL `A` gives 0 or `B`. LTSeq's lambdas lower no bitwise
-/// operator, but `filter_where`'s SQL writes them. The guarded simplifier
-/// keeps every bitwise operation, and simplifies its operands on their own.
+/// gate, so a NULL `A` gives 0 or `B`. No LTSeq path writes a bitwise
+/// operator since the SQL WHERE-clause parser was removed (#348); the
+/// guard stays so that a path which writes one cannot meet these
+/// identities. The guarded simplifier keeps every bitwise operation, and
+/// simplifies its operands on their own.
 fn has_bitwise(expr: &Expr) -> bool {
     expr.exists(|e| {
         Ok(matches!(
@@ -2149,8 +2149,10 @@ mod tests {
     }
 
     /// R3-F1: the simplifier's bitwise identities are wrong in value
-    /// (`-2 & 2` is 2, not 0), and `filter_where`'s SQL writes bitwise
-    /// operators, so the guarded simplifier keeps every bitwise operation.
+    /// (`-2 & 2` is 2, not 0), so the guarded simplifier keeps every
+    /// bitwise operation. No LTSeq path writes one since the SQL
+    /// WHERE-clause parser was removed (#348); this test holds the guard on
+    /// a DataFrame plan.
     /// Unguarded, `-x & x = 0` became TRUE and the filter was removed.
     #[test]
     fn plan_guard_bitwise_identities() {

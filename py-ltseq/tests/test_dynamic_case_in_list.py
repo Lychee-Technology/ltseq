@@ -5,7 +5,11 @@ lists (`try_evaluate_constant_list`), so a row-dependent `CASE` could return a
 scalar on zero rows and be frozen into a static `IN (SET)` filter. DataFusion
 56.0.0 requires every leaf of every item to be a `Literal` before building a
 static filter (apache/datafusion#26083). PR #385 also closed the original
-public `is_in()` entry path by refusing non-literal items at capture.
+public `is_in()` entry path by refusing non-literal items at capture, and
+#348 removed the internal SQL WHERE-clause parser, which could still write
+such a list. No LTSeq path builds a dynamic IN list now: the DSL writes the
+same predicate as a disjunction of equalities (T3), and the Rust tests in
+`src/engine.rs` hold the upstream repros (T1, T2) at the DataFusion level.
 """
 
 from __future__ import annotations
@@ -48,34 +52,6 @@ def _t2_table() -> LTSeq:
             }
         )
     )
-
-
-def test_t1_dynamic_case_in_list_via_filter_where():
-    """T1: upstream #26082 repro through LTSeq's internal filter_where path."""
-    t = _t1_table()
-    kept = LTSeq._from_inner(
-        t._inner.filter_where("n IN (2, 100, 101, CASE WHEN d > 5 THEN 1 ELSE d END * 5)")
-    )
-    assert sorted(kept.to_arrow().column("n").to_pylist()) == [2, 10]
-    filters = _plan_lines(kept, "FilterExec:")
-    assert filters
-    assert any("IN ([" in line and "CASE WHEN" in line for line in filters), filters
-    assert all("IN (SET)" not in line for line in filters), filters
-
-
-def test_t2_null_producing_dynamic_case_via_filter_where():
-    """T2: NULL-producing dynamic CASE in IN list preserves SQL three-valued logic."""
-    t = _t2_table()
-    clause = "x IN (CASE WHEN y = 0 THEN 1 ELSE y END, 20, 21, 22)"
-    kept = LTSeq._from_inner(t._inner.filter_where(clause))
-    assert sorted(kept.to_arrow().column("k").to_pylist()) == [0, 1]
-    filters = _plan_lines(kept, "FilterExec:")
-    assert filters
-    assert any("IN ([" in line and "CASE WHEN" in line for line in filters), filters
-    assert all("IN (SET)" not in line for line in filters), filters
-
-    null_rows = LTSeq._from_inner(t._inner.filter_where(f"({clause}) IS NULL"))
-    assert sorted(null_rows.to_arrow().column("k").to_pylist()) == [2, 3]
 
 
 @pytest.mark.parametrize("sorted_input", [False, True], ids=["unsorted", "sorted"])

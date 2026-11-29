@@ -38,7 +38,7 @@ PyO3 0.29 的两个事实决定了修法：
 - 一个线程上的重查询不再让解释器对其他线程停摆。`py-ltseq/tests/test_gil_release.py` 用心跳线程对每条 detach 路径做度量。
 - 新增执行路径意味着：用 `Result<_, LtseqError>` 写它的纯 Rust 半段并用 `detached` 包裹；新增只建计划的变换则完全不需要 `block_on`。
 - `format_table` 不再可失败，返回 `String`。Arrow 边界路径（`to_arrow_reader`、`from_arrow`、`__arrow_c_stream__`、cursor 的 `next_batch`）沿用同一形态：执行或流的拉取在 detach 下运行，只有交给 pyarrow 的一步持 GIL（[ADR 0017](0017-arrow-c-data-interface-boundary.cn.md) 取代了本 ADR 最初列出的 IPC 编码）。
-- 未改动：`filter_where` await `session.sql()` 只为解析 WHERE 子句（纯计划，无执行），留在 GIL 下；`get_schema_dict`/`preview_join_schema` 在已 attach 的 pymethod 内调用 `Python::attach`，无害。
+- 未改动：`get_schema_dict`/`preview_join_schema` 在已 attach 的 pymethod 内调用 `Python::attach`，无害。（当时同样未改动的、只为解析 WHERE 子句而在 GIL 下 await `session.sql()` 的内部方法，已在 #348 中移除。）
 
 ## 来源
 

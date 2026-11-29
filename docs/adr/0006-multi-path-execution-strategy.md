@@ -16,7 +16,7 @@ Maintain **two coexisting execution strategies**, chosen per problem. The hybrid
 1. **DataFusion-first (default)**: native logical plans and expressions, including native window construction (`transpiler/window_native.rs`).
 2. **Specialized sequence paths**: dedicated Rust implementations where custom algorithms beat generic planning: linear scans (`src/ops/linear_scan.rs`), parallel scans (`src/ops/parallel_scan.rs`), as-of join matching (`src/ops/asof_join.rs`), and consecutive-row pattern/funnel matching (`src/ops/pattern_match.rs`). These paths collect their inputs to run, so they are among the documented eager boundaries in [ADR 0005](0005-no-materialization-rule.md). A specialized path owns its algorithm, not its expression semantics: it evaluates predicates through the shared lowering or declines to the general path, and it does not keep an expression interpreter of its own ([ADR 0020](0020-shared-expression-execution-for-sequence-operations.md)).
 
-One deliberate remnant of SQL usage exists: `filter_where` (`src/ops/aggregation.rs`) uses `session.sql()` against an **empty** table purely as a WHERE-clause parser, then applies the resulting native expression to the lazy `DataFrame::filter()`. It is a parser-as-library helper, not a data-execution fallback.
+The Rust core no longer uses SQL. Its last use was an internal method in `src/ops/aggregation.rs` that called `session.sql()` against an **empty** table purely as a WHERE-clause parser and applied the resulting native expression to the lazy `DataFrame::filter()`. Its one library caller, `SQLPartitionedTable.__getitem__`, formatted partition keys into SQL text, which misread dates and had no notation for timestamp, binary and NaN keys (#258); once that caller fetched partitions by typed key values (#347), the method was removed (#348), so a new caller cannot format values into SQL again.
 
 Sort metadata feeds the strategy choice: `LTSeqTable` carries an optional source Parquet path so sorted-Parquet inputs can use direct-scan fast paths instead of full planning ([ADR 0008](0008-explicit-sort-metadata.md)).
 
@@ -35,4 +35,4 @@ Earlier, a third strategy existed: generated SQL plus temporary tables (`transpi
 - `docs/ARCHITECTURE.md`: Multi-Path Execution Strategy (stale: still describes the SQL-fallback path), Design Goals #5
 - `docs/DESIGN_SUMMARY.md`: §5.1–5.3, §7.3
 - `docs/MODULE_GUIDE.md`: `src/ops/*` tour
-- Code: `src/transpiler/`, `src/ops/aggregation.rs` (`filter_where`), `src/ops/basic.rs` (`search_first`), `py-ltseq/tests/test_no_materialization_rule.py`
+- Code: `src/transpiler/`, `src/ops/basic.rs` (`search_first`), `py-ltseq/tests/test_no_materialization_rule.py`
