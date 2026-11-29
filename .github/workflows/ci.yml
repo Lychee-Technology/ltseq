@@ -103,8 +103,12 @@ jobs:
       - name: Check the tutorial Markdown matches the notebooks
         run: uv run python tutorials/render_markdown.py --check
 
-      - name: Run tutorial notebooks
-        run: uv run pytest --nbmake tutorials/ -v
+      # tutorials/conftest.py executes each notebook once, in a temporary
+      # directory of its own, and fails when a code cell prints something
+      # other than its expected-output block (#319). The same run collects
+      # the tests in tutorials/.
+      - name: Run tutorial notebooks and check their expected output
+        run: uv run pytest tutorials/ -v
 
   macos:
     # macOS is supported alongside Linux, and its file semantics differ:

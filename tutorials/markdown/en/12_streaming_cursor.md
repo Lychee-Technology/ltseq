@@ -76,6 +76,8 @@ print("first 3 batch sizes:", batch_sizes)
 > first 3 batch sizes: [16384, 16384, 16384]
 > ```
 
+<!-- varies: first 3 batch sizes: -->
+
 The batch sizes depend on the machine: the scan is split into one partition
 per CPU core by default, each partition cuts its share of the file into
 batches of at most 16,384 rows, and the partitions race, so even on one
@@ -118,6 +120,8 @@ print("first batch:", first.num_rows, "/ remaining:", len(rest))
 > total rows: 200000
 > first batch: 16384 / remaining: 183616
 > ```
+
+<!-- varies: first batch: -->
 
 Both numbers depend on the machine, for the same reason as the batch sizes
 above.
