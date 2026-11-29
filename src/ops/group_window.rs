@@ -54,11 +54,28 @@ enum Quant {
 /// One node of the serialized group dialect.
 enum GroupNode {
     Count,
-    Agg { func: String, column: String, arg: Option<f64> },
-    RowColumn { row: RowPick, column: String },
-    Quantifier { quant: Quant, pred: PyExpr },
-    BinOp { op: String, left: Box<GroupNode>, right: Box<GroupNode> },
-    UnaryOp { op: String, operand: Box<GroupNode> },
+    Agg {
+        func: String,
+        column: String,
+        arg: Option<f64>,
+    },
+    RowColumn {
+        row: RowPick,
+        column: String,
+    },
+    Quantifier {
+        quant: Quant,
+        pred: PyExpr,
+    },
+    BinOp {
+        op: String,
+        left: Box<GroupNode>,
+        right: Box<GroupNode>,
+    },
+    UnaryOp {
+        op: String,
+        operand: Box<GroupNode>,
+    },
     Literal(PyExpr),
 }
 
@@ -230,9 +247,7 @@ fn read_group_node<'py>(dict: &Bound<'py, PyDict>, levels: usize) -> PyResult<Gr
         "GroupAgg" => GroupNode::Agg {
             func: get_str("func")?,
             column: get_str("column")?,
-            arg: dict
-                .get_item("arg")?
-                .and_then(|v| v.extract::<f64>().ok()),
+            arg: dict.get_item("arg")?.and_then(|v| v.extract::<f64>().ok()),
         },
         "GroupRowColumn" => GroupNode::RowColumn {
             row: match get_str("row")?.as_str() {

@@ -117,9 +117,8 @@ fn eval_expr(
                         .as_any()
                         .downcast_ref::<BooleanArray>()
                         .ok_or("NOT requires boolean operand")?;
-                    let result =
-                        datafusion::arrow::compute::kernels::boolean::not(bool_arr)
-                            .map_err(|e| format!("NOT failed: {}", e))?;
+                    let result = datafusion::arrow::compute::kernels::boolean::not(bool_arr)
+                        .map_err(|e| format!("NOT failed: {}", e))?;
                     Ok(Arc::new(result))
                 }
                 _ => Err(format!("Unsupported unary op: {}", op)),
@@ -523,7 +522,13 @@ pub(crate) fn same_string_column_starts_with_plan(
     let mut prefixes = Vec::with_capacity(step_predicates.len());
 
     for expr in step_predicates {
-        let PyExpr::Call { func, args, on, kwargs } = expr else {
+        let PyExpr::Call {
+            func,
+            args,
+            on,
+            kwargs,
+        } = expr
+        else {
             return None;
         };
         if !kwargs.is_empty() || args.len() != 1 {
@@ -571,9 +576,21 @@ pub(crate) fn count_prefix_matches_on(
 ) -> Option<usize> {
     let any = col.as_any();
     if let Some(arr) = any.downcast_ref::<StringViewArray>() {
-        Some(count_prefix_matches(arr, step1_mask, prefixes, max_start, same_partition))
+        Some(count_prefix_matches(
+            arr,
+            step1_mask,
+            prefixes,
+            max_start,
+            same_partition,
+        ))
     } else if let Some(arr) = any.downcast_ref::<StringArray>() {
-        Some(count_prefix_matches(arr, step1_mask, prefixes, max_start, same_partition))
+        Some(count_prefix_matches(
+            arr,
+            step1_mask,
+            prefixes,
+            max_start,
+            same_partition,
+        ))
     } else {
         any.downcast_ref::<LargeStringArray>()
             .map(|arr| count_prefix_matches(arr, step1_mask, prefixes, max_start, same_partition))
@@ -654,9 +671,7 @@ fn eval_string_predicate(
 /// Float keys are equal as the contract's §18 says partitions compare them:
 /// `-0.0` equals `0.0`, and every NaN equals every other NaN (#289). Arrow's
 /// `eq` compares floats bit for bit, so they are made one value first.
-fn compute_partition_boundaries(
-    partition_col: &ArrayRef,
-) -> Result<BooleanArray, String> {
+fn compute_partition_boundaries(partition_col: &ArrayRef) -> Result<BooleanArray, String> {
     let partition_col = &crate::ops::common::equal_floats_as_one(Arc::clone(partition_col));
     let n = partition_col.len();
     if n == 0 {
@@ -718,15 +733,14 @@ fn compute_partition_boundaries(
                     // This is slower but handles any data type
                     let slice_cur = partition_col.slice(i, 1);
                     let slice_prev = partition_col.slice(i - 1, 1);
-                    let eq_result = datafusion::arrow::compute::kernels::cmp::eq(
-                        &slice_cur, &slice_prev,
-                    )
-                    .map_err(|e| {
-                        format!(
+                    let eq_result =
+                        datafusion::arrow::compute::kernels::cmp::eq(&slice_cur, &slice_prev)
+                            .map_err(|e| {
+                                format!(
                             "Failed to compare partition values at row {}: {} (dtype: {:?})",
                             i, e, dt
                         )
-                    })?;
+                            })?;
                     if !eq_result.value(0) {
                         *boundary = true;
                     }
@@ -839,14 +853,10 @@ pub fn search_pattern_impl(
     //    joined across batches
     let partition_ids = if let Some(ref part_col) = partition_by {
         let idx = *name_to_idx.get(part_col).ok_or_else(|| {
-            LtseqError::Validation(format!(
-                "partition_by column '{}' not found",
-                part_col
-            ))
+            LtseqError::Validation(format!("partition_by column '{}' not found", part_col))
         })?;
         let column = concat_column(&batches, idx)?;
-        let boundaries =
-            compute_partition_boundaries(&column).map_err(LtseqError::Runtime)?;
+        let boundaries = compute_partition_boundaries(&column).map_err(LtseqError::Runtime)?;
         Some(build_partition_ids(&boundaries))
     } else {
         None
@@ -931,8 +941,8 @@ fn step_mask(
         return Ok(masks.into_iter().next().expect("one mask"));
     }
     let parts: Vec<&dyn Array> = masks.iter().map(|m| m as &dyn Array).collect();
-    let joined = concat(&parts)
-        .map_err(|e| LtseqError::Runtime(format!("concat failed: {}", e)))?;
+    let joined =
+        concat(&parts).map_err(|e| LtseqError::Runtime(format!("concat failed: {}", e)))?;
     Ok(joined
         .as_any()
         .downcast_ref::<BooleanArray>()
@@ -996,7 +1006,10 @@ pub fn search_pattern_count_impl(
     // directory, a glob or a URL, a `file` URL included, lists none and is
     // counted by the general path below, which reads with the planned schema
     // (R6-F1, R6-F2 and R7-F2 of #422's review).
-    let file = table.source_parquet_path.as_ref().and_then(|s| s.file.as_deref());
+    let file = table
+        .source_parquet_path
+        .as_ref()
+        .and_then(|s| s.file.as_deref());
     if let (Some(file), Some(part_col)) = (file, &partition_by) {
         if !table.sort_specs.is_empty() {
             // No count means the input is outside the fast path: fall
@@ -1031,9 +1044,8 @@ pub fn search_pattern_count_impl(
     }
 
     let batch_schema = batches[0].schema();
-    let combined = concat_batches(&batch_schema, &batches).map_err(|e| {
-        LtseqError::Runtime(format!("concat_batches failed: {}", e))
-    })?;
+    let combined = concat_batches(&batch_schema, &batches)
+        .map_err(|e| LtseqError::Runtime(format!("concat_batches failed: {}", e)))?;
 
     let n = combined.num_rows();
     if n < num_steps {
@@ -1049,21 +1061,18 @@ pub fn search_pattern_count_impl(
     // 6. Compute partition boundaries if needed
     let partition_ids = if let Some(ref part_col) = partition_by {
         let idx = name_to_idx.get(part_col).ok_or_else(|| {
-            LtseqError::Validation(format!(
-                "partition_by column '{}' not found",
-                part_col
-            ))
+            LtseqError::Validation(format!("partition_by column '{}' not found", part_col))
         })?;
-        let boundaries = compute_partition_boundaries(combined.column(*idx))
-            .map_err(LtseqError::Runtime)?;
+        let boundaries =
+            compute_partition_boundaries(combined.column(*idx)).map_err(LtseqError::Runtime)?;
         Some(build_partition_ids(&boundaries))
     } else {
         None
     };
 
     // 7. Evaluate step 1 predicate vectorized (fast rejection filter)
-    let step1_mask = eval_predicate(&py_exprs[0], &combined, &name_to_idx)
-        .map_err(LtseqError::Runtime)?;
+    let step1_mask =
+        eval_predicate(&py_exprs[0], &combined, &name_to_idx).map_err(LtseqError::Runtime)?;
 
     // 8. Single-pass scan — count only, with lazy per-row evaluation for steps 2..N
     let max_start = n.saturating_sub(num_steps - 1);
@@ -1108,8 +1117,7 @@ pub fn search_pattern_count_impl(
             let step_masks: Vec<BooleanArray> = py_exprs
                 .iter()
                 .map(|expr| {
-                    eval_predicate(expr, &combined, &name_to_idx)
-                        .map_err(LtseqError::Runtime)
+                    eval_predicate(expr, &combined, &name_to_idx).map_err(LtseqError::Runtime)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
 
@@ -1167,15 +1175,12 @@ fn collect_projected_sorted(
     let proj = (**df)
         .clone()
         .select(select_exprs)
-        .map_err(|e| {
-            LtseqError::Runtime(format!("Projection failed: {}", e))
-        })?;
+        .map_err(|e| LtseqError::Runtime(format!("Projection failed: {}", e)))?;
 
     let projected_df = if !sort_keys.is_empty() {
         let sort_exprs = build_sort_exprs(sort_keys);
-        proj.sort(sort_exprs).map_err(|e| {
-            LtseqError::Runtime(format!("Sort failed: {}", e))
-        })?
+        proj.sort(sort_exprs)
+            .map_err(|e| LtseqError::Runtime(format!("Sort failed: {}", e)))?
     } else {
         proj
     };
@@ -1208,8 +1213,14 @@ mod tests {
         let ints: ArrayRef = Arc::new(Int64Array::from(vec![Some(7), Some(-7), None]));
         let divisors: ArrayRef = Arc::new(UInt64Array::from(vec![Some(2), Some(2), Some(0)]));
         let result = eval_binop("Div", &ints, &divisors).unwrap();
-        let result = result.as_any().downcast_ref::<Float64Array>().expect("Float64");
-        assert_eq!(result.iter().collect::<Vec<_>>(), [Some(3.5), Some(-3.5), None]);
+        let result = result
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .expect("Float64");
+        assert_eq!(
+            result.iter().collect::<Vec<_>>(),
+            [Some(3.5), Some(-3.5), None]
+        );
 
         let zeros: ArrayRef = Arc::new(Int64Array::from(vec![1, 0, 1]));
         let err = eval_binop("Div", &ints, &zeros).unwrap_err();
@@ -1235,8 +1246,15 @@ mod tests {
             } else {
                 (column(), boundary())
             };
-            let expr = PyExpr::BinOp { op: op.to_string(), left, right };
-            eval_predicate(&expr, &batch, &idx).unwrap().iter().collect::<Vec<_>>()
+            let expr = PyExpr::BinOp {
+                op: op.to_string(),
+                left,
+                right,
+            };
+            eval_predicate(&expr, &batch, &idx)
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>()
         };
         assert_eq!(mask("Gt", false), [Some(false), Some(true), None]);
         assert_eq!(mask("Eq", false), [Some(true), Some(false), None]);
@@ -1496,7 +1514,9 @@ mod tests {
             Some(-0.0),
             Some(1.5),
         ];
-        let expected = vec![true, false, false, true, false, false, true, false, true, true];
+        let expected = vec![
+            true, false, false, true, false, false, true, false, true, true,
+        ];
         let boundaries = |col: ArrayRef| {
             let b = compute_partition_boundaries(&col).expect("boundaries");
             (0..b.len()).map(|i| b.value(i)).collect::<Vec<_>>()
@@ -1731,13 +1751,13 @@ mod tests {
             &[row(3), row(8), row(1), row(6)],
             &[row(2), row(7), row(4)],
         ];
-        for (partition_by, expected) in
-            [(None, vec![100, 103, 105, 108]), (Some("p"), vec![100, 105, 108])]
-        {
+        for (partition_by, expected) in [
+            (None, vec![100, 103, 105, 108]),
+            (Some("p"), vec![100, 105, 108]),
+        ] {
             let (table, executions) = counting_table(&shuffled, true);
-            let result =
-                search_pattern_impl(&table, &steps, partition_by.map(String::from))
-                    .expect("search_pattern");
+            let result = search_pattern_impl(&table, &steps, partition_by.map(String::from))
+                .expect("search_pattern");
             assert_eq!(executions.load(std::sync::atomic::Ordering::SeqCst), 1);
             assert_eq!(column_values(&result, "id"), expected, "{partition_by:?}");
             assert_eq!(column_values(&result, "flag"), vec![1; expected.len()]);

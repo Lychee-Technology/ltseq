@@ -21,16 +21,16 @@ use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::common::Column;
 use datafusion::dataframe::DataFrame;
 use datafusion::datasource::MemTable;
+use datafusion::datasource::TableType;
 use datafusion::execution::session_state::SessionState;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
-use datafusion::datasource::TableType;
 use datafusion::logical_expr::{
     Expr, LogicalPlan, Projection, SortExpr, TableProviderFilterPushDown,
 };
-use datafusion::physical_plan::streaming::StreamingTableExec;
-use datafusion::physical_plan::{execute_stream_partitioned, ExecutionPlan};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::streaming::PartitionStream;
+use datafusion::physical_plan::streaming::StreamingTableExec;
+use datafusion::physical_plan::{execute_stream_partitioned, ExecutionPlan};
 use futures_util::lock::Mutex;
 use futures_util::{stream, StreamExt, TryStreamExt};
 use pyo3::prelude::*;
@@ -126,7 +126,11 @@ fn hoist_stable_sort(
     };
     if path.is_empty()
         || sort.expr.len() < want.len()
-        || !sort.expr.iter().zip(&want).all(|(have, want)| same_key(have, want))
+        || !sort
+            .expr
+            .iter()
+            .zip(&want)
+            .all(|(have, want)| same_key(have, want))
     {
         return Ok(None);
     }
@@ -214,9 +218,9 @@ fn hoist_stable_sort(
                     Ok(match e {
                         Expr::Column(column) if passed => {
                             match columns.iter().position(|c| *c == column) {
-                                Some(i) => Transformed::yes(Expr::Column(
-                                    Column::new_unqualified(&hidden[i]),
-                                )),
+                                Some(i) => Transformed::yes(Expr::Column(Column::new_unqualified(
+                                    &hidden[i],
+                                ))),
                                 None => Transformed::no(Expr::Column(column)),
                             }
                         }
@@ -230,7 +234,12 @@ fn hoist_stable_sort(
             })
         })
         .collect::<datafusion::error::Result<Vec<_>>>()?;
-    let outputs: Vec<Expr> = plan.schema().columns().into_iter().map(Expr::Column).collect();
+    let outputs: Vec<Expr> = plan
+        .schema()
+        .columns()
+        .into_iter()
+        .map(Expr::Column)
+        .collect();
     // The sort is built as a node, not by `LogicalPlanBuilder::sort`: that
     // rewrites a key in terms of the projection below it by name, and an
     // opaque cast is named as its argument is, so `cast(s)` became the
@@ -271,7 +280,11 @@ fn keys_through(projection: &Projection, order: &[SortExpr]) -> Option<Vec<SortE
             }
             let source = Expr::Column(source.clone());
             Some(SortExpr {
-                expr: if float { float_order_key(source) } else { source },
+                expr: if float {
+                    float_order_key(source)
+                } else {
+                    source
+                },
                 ..want.clone()
             })
         })
@@ -339,7 +352,11 @@ fn through_projection(projection: &Projection, order: &[SortExpr]) -> Option<Vec
             }
             let source = Expr::Column(source.clone());
             Some(SortExpr {
-                expr: if float { float_order_key(source) } else { source },
+                expr: if float {
+                    float_order_key(source)
+                } else {
+                    source
+                },
                 ..want.clone()
             })
         })
@@ -449,7 +466,12 @@ fn sort_parsed(
     }
 
     // SAFETY: require_schema() validated schema above
-    let schema = Arc::clone(table.schema.as_ref().expect("schema validated by require_schema"));
+    let schema = Arc::clone(
+        table
+            .schema
+            .as_ref()
+            .expect("schema validated by require_schema"),
+    );
 
     // Rows in table order that already satisfy every key stay where they
     // are: their table order is the stable sort's result. This keeps a sort
@@ -933,25 +955,14 @@ pub fn assume_sorted_impl(
     } else {
         vec![batches]
     };
-    let mem_table =
-        MemTable::try_new(Arc::clone(&batch_schema), partitions)
-            .map_err(|e| {
-                LtseqError::Runtime(format!(
-                    "Failed to create MemTable: {}",
-                    e
-                ))
-            })?
-            .with_sort_order(sort_order);
+    let mem_table = MemTable::try_new(Arc::clone(&batch_schema), partitions)
+        .map_err(|e| LtseqError::Runtime(format!("Failed to create MemTable: {}", e)))?
+        .with_sort_order(sort_order);
 
     let result_df = table
         .session
         .read_table(Arc::new(mem_table))
-        .map_err(|e| {
-            LtseqError::Runtime(format!(
-                "Failed to read sorted MemTable: {}",
-                e
-            ))
-        })?;
+        .map_err(|e| LtseqError::Runtime(format!("Failed to read sorted MemTable: {}", e)))?;
 
     Ok(LTSeqTable::from_df_with_schema(
         Arc::clone(&table.session),

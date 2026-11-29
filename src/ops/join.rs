@@ -41,7 +41,10 @@ use std::sync::Arc;
 
 /// True if `dt` is any Arrow string type.
 fn is_string_type(dt: &DataType) -> bool {
-    matches!(dt, DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View)
+    matches!(
+        dt,
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+    )
 }
 
 /// Extract join key column names from either a Column or And-expression
@@ -190,7 +193,10 @@ fn key_types(
         .iter()
         .zip(right_cols)
         .map(|(left, right)| {
-            Ok((type_of(left_schema, left, "Left")?, type_of(right_schema, right, "Right")?))
+            Ok((
+                type_of(left_schema, left, "Left")?,
+                type_of(right_schema, right, "Right")?,
+            ))
         })
         .collect()
 }
@@ -214,13 +220,18 @@ pub(crate) fn widened_key_equalities(
     keys: Vec<(Expr, Expr)>,
     key_types: &[(DataType, DataType)],
 ) -> Option<Vec<Expr>> {
-    if !key_types.iter().any(|(l, r)| narrow_decimals::widens([l, r])) {
+    if !key_types
+        .iter()
+        .any(|(l, r)| narrow_decimals::widens([l, r]))
+    {
         return None;
     }
     let equalities = keys
         .into_iter()
         .zip(key_types)
-        .map(|((left, right), (left_type, right_type))| key_equality(left, left_type, right, right_type))
+        .map(|((left, right), (left_type, right_type))| {
+            key_equality(left, left_type, right, right_type)
+        })
         .collect();
     Some(equalities)
 }
@@ -239,7 +250,12 @@ fn join_on_keys(
     let keys = left_cols
         .iter()
         .zip(right_cols)
-        .map(|(l, r)| (Expr::Column(Column::new_unqualified(l)), Expr::Column(Column::new_unqualified(r))))
+        .map(|(l, r)| {
+            (
+                Expr::Column(Column::new_unqualified(l)),
+                Expr::Column(Column::new_unqualified(r)),
+            )
+        })
         .collect();
     match widened_key_equalities(keys, key_types) {
         Some(on) => left.join_on(right, join_type, on),
@@ -346,9 +362,8 @@ pub fn join_impl(
     // The checks that read no expression come first, as they did.
     table.require_df_and_schema()?;
     other.require_df_and_schema()?;
-    JoinType::from_str(join_type_str).ok_or_else(|| {
-        LtseqError::Validation(format!("Unknown join type: {}", join_type_str))
-    })?;
+    JoinType::from_str(join_type_str)
+        .ok_or_else(|| LtseqError::Validation(format!("Unknown join type: {}", join_type_str)))?;
     let keys = parse_join_keys(left_key_expr_dict, right_key_expr_dict)?;
     // Cloning, joining and dropping a plan recurse through its expressions,
     // which may be deep (#335).
@@ -367,9 +382,8 @@ fn join_parsed(
     let (df_right, stored_schema_right) = other.require_df_and_schema()?;
 
     // Parse join type
-    let join_type = JoinType::from_str(join_type_str).ok_or_else(|| {
-        LtseqError::Validation(format!("Unknown join type: {}", join_type_str))
-    })?;
+    let join_type = JoinType::from_str(join_type_str)
+        .ok_or_else(|| LtseqError::Validation(format!("Unknown join type: {}", join_type_str)))?;
 
     // Validate join keys
     let (left_col_names, right_col_names) = validate_join_keys(
@@ -402,7 +416,12 @@ fn join_parsed(
 
     // Build the native join plan (nothing executes here). The renamed right
     // keys name no left column.
-    let types = key_types(stored_schema_left, &left_col_names, stored_schema_right, &right_col_names)?;
+    let types = key_types(
+        stored_schema_left,
+        &left_col_names,
+        stored_schema_right,
+        &right_col_names,
+    )?;
     let joined_df = join_on_keys(
         (**df_left).clone(),
         renamed_right_df,
@@ -437,12 +456,8 @@ fn join_parsed(
         .select(proj)
         .map_err(|e| LtseqError::Runtime(format!("Failed to project join result: {}", e)))?;
 
-    let expected_schema = build_suffixed_join_schema(
-        stored_schema_left,
-        stored_schema_right,
-        suffix,
-        &drop_right,
-    )?;
+    let expected_schema =
+        build_suffixed_join_schema(stored_schema_left, stored_schema_right, suffix, &drop_right)?;
 
     build_result_table_from_df(&table.session, result_df, expected_schema, Vec::new())
 }
@@ -464,9 +479,8 @@ pub fn join_prefixed_impl(
     // The checks that read no expression come first, as they did.
     table.require_df_and_schema()?;
     other.require_df_and_schema()?;
-    JoinType::from_str(join_type_str).ok_or_else(|| {
-        LtseqError::Validation(format!("Unknown join type: {}", join_type_str))
-    })?;
+    JoinType::from_str(join_type_str)
+        .ok_or_else(|| LtseqError::Validation(format!("Unknown join type: {}", join_type_str)))?;
     let (left_key_expr, right_key_expr) = parse_join_keys(left_key_expr_dict, right_key_expr_dict)?;
     crate::stack::planned(|| {
         let (_, stored_schema_left) = table.require_df_and_schema()?;
@@ -539,7 +553,12 @@ pub(crate) fn prefixed_join(
         .map_err(|e| LtseqError::Runtime(format!("Failed to rename right columns: {}", e)))?;
 
     // Plan building only; nothing executes here.
-    let types = key_types(stored_schema_left, left_col_names, stored_schema_right, right_col_names)?;
+    let types = key_types(
+        stored_schema_left,
+        left_col_names,
+        stored_schema_right,
+        right_col_names,
+    )?;
     let result_df = join_on_keys(
         (**df_left).clone(),
         renamed_right_df,

@@ -1037,9 +1037,9 @@ pub(crate) fn is_window_in_row_context(err: &LtseqError) -> bool {
     let LtseqError::Transpile(msg) = err else {
         return false;
     };
-    WINDOW_CALLS.iter().any(|func| {
-        matches!(window_in_row_context(func), LtseqError::Transpile(own) if own == *msg)
-    })
+    WINDOW_CALLS.iter().any(
+        |func| matches!(window_in_row_context(func), LtseqError::Transpile(own) if own == *msg),
+    )
 }
 
 /// Parse a function call into a DataFusion expression.
@@ -1976,8 +1976,8 @@ mod tests {
     #[test]
     fn only_the_refusal_itself_is_a_window_in_row_context() {
         let schema = test_schema();
-        let err = pyexpr_to_datafusion(col_expr("x requires DataFrame context"), &schema)
-            .unwrap_err();
+        let err =
+            pyexpr_to_datafusion(col_expr("x requires DataFrame context"), &schema).unwrap_err();
         assert!(matches!(err, LtseqError::ColumnNotFound(_)), "{err:?}");
         assert!(!is_window_in_row_context(&err));
         assert!(!is_window_in_row_context(&LtseqError::Transpile(

@@ -35,8 +35,8 @@ use crate::error::LtseqError;
 use crate::types::{LiteralValue, PyExpr};
 use crate::LTSeqTable;
 use datafusion::arrow::array::{
-    Array, ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array, StringArray,
-    UInt32Array, UInt64Array,
+    Array, ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array, StringArray, UInt32Array,
+    UInt64Array,
 };
 use datafusion::arrow::compute::concat_batches;
 use datafusion::arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
@@ -110,7 +110,10 @@ fn kernel_type(expr: &PyExpr, schema: &ArrowSchema, fused: bool) -> Option<DataT
         PyExpr::Column(name) => {
             let t = schema.field_with_name(name).ok()?.data_type().clone();
             let supported = exact_integer(&t)
-                || matches!(t, T::UInt64 | T::Float64 | T::Boolean | T::Utf8 | T::Timestamp(..));
+                || matches!(
+                    t,
+                    T::UInt64 | T::Float64 | T::Boolean | T::Utf8 | T::Timestamp(..)
+                );
             supported.then_some(t)
         }
         PyExpr::Literal(value) => match value {
@@ -326,7 +329,9 @@ fn literal_to_value(value: &LiteralValue) -> Option<Value> {
         LiteralValue::Int64(v) => Some(Value::Int64(*v)),
         LiteralValue::Float64(v) => Some(Value::Float64(*v)),
         LiteralValue::String(v) => Some(Value::Str(v.clone())),
-        LiteralValue::Decimal128 { .. } | LiteralValue::Date32(_) | LiteralValue::Timestamp { .. } => None,
+        LiteralValue::Decimal128 { .. }
+        | LiteralValue::Date32(_)
+        | LiteralValue::Timestamp { .. } => None,
     }
 }
 
@@ -467,9 +472,9 @@ fn fuse_eval(
         }
         // Pattern: Column != Column.shift(1)
         PyExpr::BinOp { op, left, right } if op == "Ne" => match shifted_column(left, right) {
-            Some(name) => fuse_shifted_compare(name, batch, name_to_idx, prev, out, |cur, prev| {
-                cur != prev
-            }),
+            Some(name) => {
+                fuse_shifted_compare(name, batch, name_to_idx, prev, out, |cur, prev| cur != prev)
+            }
             None => false,
         },
         // Pattern: (Column - Column.shift(1)) > Literal
@@ -482,7 +487,11 @@ fn fuse_eval(
             else {
                 return false;
             };
-            match (sub_op == "Sub", shifted_column(sub_left, sub_right), get_literal_i64(right)) {
+            match (
+                sub_op == "Sub",
+                shifted_column(sub_left, sub_right),
+                get_literal_i64(right),
+            ) {
                 (true, Some(name), Some(threshold)) => {
                     fuse_shifted_compare(name, batch, name_to_idx, prev, out, |cur, prev| {
                         cur.wrapping_sub(prev) > threshold
@@ -610,13 +619,15 @@ fn vectorized_eval_expr(
     name_to_idx: &HashMap<String, usize>,
 ) -> Result<ArrayRef, String> {
     use datafusion::arrow::array::new_null_array;
-    
+
     match expr {
         PyExpr::Column(name) => {
-            let idx = name_to_idx.get(name).ok_or_else(|| format!("Column '{}' not found", name))?;
+            let idx = name_to_idx
+                .get(name)
+                .ok_or_else(|| format!("Column '{}' not found", name))?;
             Ok(Arc::clone(batch.column(*idx)))
         }
-        
+
         PyExpr::Literal(value) => {
             let n = batch.num_rows();
             let val = literal_to_value(value)
@@ -629,7 +640,7 @@ fn vectorized_eval_expr(
                 Value::Null => Ok(new_null_array(&DataType::Int64, n)),
             }
         }
-        
+
         PyExpr::Call { func, on, .. } => {
             let on = crate::transpiler::require_on(on.as_deref(), func)?;
             match func.as_str() {
@@ -651,13 +662,13 @@ fn vectorized_eval_expr(
                 _ => Err(format!("Unsupported function: {}", func)),
             }
         }
-        
+
         PyExpr::BinOp { op, left, right } => {
             let left_arr = vectorized_eval_expr(left, batch, name_to_idx)?;
             let right_arr = vectorized_eval_expr(right, batch, name_to_idx)?;
             vectorized_binop(op, &left_arr, &right_arr)
         }
-        
+
         PyExpr::UnaryOp { op, operand } => {
             if op == "Not" {
                 let source = vectorized_eval_expr(operand, batch, name_to_idx)?;
@@ -671,8 +682,10 @@ fn vectorized_eval_expr(
                 Err(format!("Unsupported unary op: {}", op))
             }
         }
-        
-        PyExpr::Window { .. } => Err("Window expressions not supported in vectorized eval".to_string()),
+
+        PyExpr::Window { .. } => {
+            Err("Window expressions not supported in vectorized eval".to_string())
+        }
         PyExpr::Alias { expr, .. } => vectorized_eval_expr(expr, batch, name_to_idx),
     }
 }
@@ -725,15 +738,21 @@ fn coerce_to_i64(arr: &ArrayRef) -> Option<Int64Array> {
         DataType::Int64 => arr.as_any().downcast_ref::<Int64Array>().cloned(),
         DataType::UInt64 => {
             let src = arr.as_any().downcast_ref::<UInt64Array>()?;
-            Some(Int64Array::from_iter(src.iter().map(|v| v.map(|x| x as i64))))
+            Some(Int64Array::from_iter(
+                src.iter().map(|v| v.map(|x| x as i64)),
+            ))
         }
         DataType::Int32 => {
             let src = arr.as_any().downcast_ref::<Int32Array>()?;
-            Some(Int64Array::from_iter(src.iter().map(|v| v.map(|x| x as i64))))
+            Some(Int64Array::from_iter(
+                src.iter().map(|v| v.map(|x| x as i64)),
+            ))
         }
         DataType::UInt32 => {
             let src = arr.as_any().downcast_ref::<UInt32Array>()?;
-            Some(Int64Array::from_iter(src.iter().map(|v| v.map(|x| x as i64))))
+            Some(Int64Array::from_iter(
+                src.iter().map(|v| v.map(|x| x as i64)),
+            ))
         }
         DataType::Timestamp(unit, _) => {
             use datafusion::arrow::array::AsArray;
@@ -760,24 +779,32 @@ fn coerce_to_i64(arr: &ArrayRef) -> Option<Int64Array> {
 /// NULL where either operand is, and `&`/`|` are Kleene. Floats compare as
 /// on the DataFusion path ([`compare_floats`]).
 fn vectorized_binop(op: &str, left: &ArrayRef, right: &ArrayRef) -> Result<ArrayRef, String> {
-    use datafusion::arrow::compute::kernels::cmp;
     use datafusion::arrow::compute::kernels::boolean;
+    use datafusion::arrow::compute::kernels::cmp;
     use datafusion::arrow::compute::kernels::numeric;
-    
+
     match op {
         // Kleene: `NULL AND FALSE` is false and `NULL OR TRUE` is true, as in
         // DataFusion; `boolean::and`/`or` would make both NULL.
         "Or" => {
-            let l = left.as_any().downcast_ref::<BooleanArray>()
+            let l = left
+                .as_any()
+                .downcast_ref::<BooleanArray>()
                 .ok_or("OR requires boolean arrays")?;
-            let r = right.as_any().downcast_ref::<BooleanArray>()
+            let r = right
+                .as_any()
+                .downcast_ref::<BooleanArray>()
                 .ok_or("OR requires boolean arrays")?;
             Ok(Arc::new(boolean::or_kleene(l, r).map_err(|e| e.to_string())?) as ArrayRef)
         }
         "And" => {
-            let l = left.as_any().downcast_ref::<BooleanArray>()
+            let l = left
+                .as_any()
+                .downcast_ref::<BooleanArray>()
                 .ok_or("AND requires boolean arrays")?;
-            let r = right.as_any().downcast_ref::<BooleanArray>()
+            let r = right
+                .as_any()
+                .downcast_ref::<BooleanArray>()
                 .ok_or("AND requires boolean arrays")?;
             Ok(Arc::new(boolean::and_kleene(l, r).map_err(|e| e.to_string())?) as ArrayRef)
         }
@@ -797,7 +824,11 @@ fn vectorized_binop(op: &str, left: &ArrayRef, right: &ArrayRef) -> Result<Array
                 let result = cmp::neq(l, r).map_err(|e| e.to_string())?;
                 return Ok(Arc::new(result) as ArrayRef);
             }
-            Err(format!("Ne: unsupported types {:?} and {:?}", left.data_type(), right.data_type()))
+            Err(format!(
+                "Ne: unsupported types {:?} and {:?}",
+                left.data_type(),
+                right.data_type()
+            ))
         }
         "Eq" => {
             if let (Some(l), Some(r)) = (coerce_to_i64(left), coerce_to_i64(right)) {
@@ -807,7 +838,11 @@ fn vectorized_binop(op: &str, left: &ArrayRef, right: &ArrayRef) -> Result<Array
             if both_float64(left, right) {
                 return compare_floats(Operator::Eq, left, right);
             }
-            Err(format!("Eq: unsupported types {:?} and {:?}", left.data_type(), right.data_type()))
+            Err(format!(
+                "Eq: unsupported types {:?} and {:?}",
+                left.data_type(),
+                right.data_type()
+            ))
         }
         "Gt" => {
             if let (Some(l), Some(r)) = (coerce_to_i64(left), coerce_to_i64(right)) {
@@ -816,25 +851,41 @@ fn vectorized_binop(op: &str, left: &ArrayRef, right: &ArrayRef) -> Result<Array
             if both_float64(left, right) {
                 return compare_floats(Operator::Gt, left, right);
             }
-            Err(format!("Gt: unsupported types {:?} and {:?}", left.data_type(), right.data_type()))
+            Err(format!(
+                "Gt: unsupported types {:?} and {:?}",
+                left.data_type(),
+                right.data_type()
+            ))
         }
         "Lt" => {
             if let (Some(l), Some(r)) = (coerce_to_i64(left), coerce_to_i64(right)) {
                 return Ok(Arc::new(cmp::lt(&l, &r).map_err(|e| e.to_string())?) as ArrayRef);
             }
-            Err(format!("Lt: unsupported types {:?} and {:?}", left.data_type(), right.data_type()))
+            Err(format!(
+                "Lt: unsupported types {:?} and {:?}",
+                left.data_type(),
+                right.data_type()
+            ))
         }
         "Ge" => {
             if let (Some(l), Some(r)) = (coerce_to_i64(left), coerce_to_i64(right)) {
                 return Ok(Arc::new(cmp::gt_eq(&l, &r).map_err(|e| e.to_string())?) as ArrayRef);
             }
-            Err(format!("Ge: unsupported types {:?} and {:?}", left.data_type(), right.data_type()))
+            Err(format!(
+                "Ge: unsupported types {:?} and {:?}",
+                left.data_type(),
+                right.data_type()
+            ))
         }
         "Le" => {
             if let (Some(l), Some(r)) = (coerce_to_i64(left), coerce_to_i64(right)) {
                 return Ok(Arc::new(cmp::lt_eq(&l, &r).map_err(|e| e.to_string())?) as ArrayRef);
             }
-            Err(format!("Le: unsupported types {:?} and {:?}", left.data_type(), right.data_type()))
+            Err(format!(
+                "Le: unsupported types {:?} and {:?}",
+                left.data_type(),
+                right.data_type()
+            ))
         }
         "Sub" => {
             if let (Some(l), Some(r)) = (coerce_to_i64(left), coerce_to_i64(right)) {
@@ -875,7 +926,11 @@ fn vectorized_binop(op: &str, left: &ArrayRef, right: &ArrayRef) -> Result<Array
             ) {
                 return Ok(Arc::new(numeric::sub(l, r).map_err(|e| e.to_string())?) as ArrayRef);
             }
-            Err(format!("Sub: unsupported types {:?} and {:?}", left.data_type(), right.data_type()))
+            Err(format!(
+                "Sub: unsupported types {:?} and {:?}",
+                left.data_type(),
+                right.data_type()
+            ))
         }
         // `Int64` addition and multiplication wrap, as DataFusion's
         // `BinaryExpr` computes them (`add_wrapping`, `mul_wrapping`): the
@@ -884,15 +939,27 @@ fn vectorized_binop(op: &str, left: &ArrayRef, right: &ArrayRef) -> Result<Array
         // integer arithmetic.
         "Add" => {
             if let (Some(l), Some(r)) = (coerce_to_i64(left), coerce_to_i64(right)) {
-                return Ok(Arc::new(numeric::add_wrapping(&l, &r).map_err(|e| e.to_string())?) as ArrayRef);
+                return Ok(
+                    Arc::new(numeric::add_wrapping(&l, &r).map_err(|e| e.to_string())?) as ArrayRef,
+                );
             }
-            Err(format!("Add: unsupported types {:?} and {:?}", left.data_type(), right.data_type()))
+            Err(format!(
+                "Add: unsupported types {:?} and {:?}",
+                left.data_type(),
+                right.data_type()
+            ))
         }
         "Mul" => {
             if let (Some(l), Some(r)) = (coerce_to_i64(left), coerce_to_i64(right)) {
-                return Ok(Arc::new(numeric::mul_wrapping(&l, &r).map_err(|e| e.to_string())?) as ArrayRef);
+                return Ok(
+                    Arc::new(numeric::mul_wrapping(&l, &r).map_err(|e| e.to_string())?) as ArrayRef,
+                );
             }
-            Err(format!("Mul: unsupported types {:?} and {:?}", left.data_type(), right.data_type()))
+            Err(format!(
+                "Mul: unsupported types {:?} and {:?}",
+                left.data_type(),
+                right.data_type()
+            ))
         }
         // Integer true division, as the DataFusion path computes it (#218).
         "Div" => {
@@ -900,7 +967,11 @@ fn vectorized_binop(op: &str, left: &ArrayRef, right: &ArrayRef) -> Result<Array
                 return crate::transpiler::true_div::true_div_arrays(left, right)
                     .map_err(|e| e.to_string());
             }
-            Err(format!("Div: unsupported types {:?} and {:?}", left.data_type(), right.data_type()))
+            Err(format!(
+                "Div: unsupported types {:?} and {:?}",
+                left.data_type(),
+                right.data_type()
+            ))
         }
         _ => Err(format!("Unsupported binary op: {}", op)),
     }
@@ -947,11 +1018,11 @@ pub(crate) fn build_sort_exprs(sort_specs: &[crate::SortSpec]) -> Vec<SortExpr> 
 /// whole path for every other input. Runs with the GIL released (reached
 /// only from `group_ordered_count_impl` inside `gil::detached`), so it takes
 /// only plain Rust values.
-pub fn linear_scan_group_id(table: &LTSeqTable, predicate: &PyExpr) -> Result<LTSeqTable, LtseqError> {
-    let df = table
-        .dataframe
-        .as_ref()
-        .ok_or(LtseqError::NoData)?;
+pub fn linear_scan_group_id(
+    table: &LTSeqTable,
+    predicate: &PyExpr,
+) -> Result<LTSeqTable, LtseqError> {
+    let df = table.dataframe.as_ref().ok_or(LtseqError::NoData)?;
 
     let sorted_projected = build_boundary_scan_df(df, &table.sort_specs, predicate)?;
 
@@ -969,10 +1040,7 @@ pub fn linear_scan_group_id(table: &LTSeqTable, predicate: &PyExpr) -> Result<LT
 
     let schema = proj_batches[0].schema();
     let concat_batch = concat_batches(&schema, &proj_batches).map_err(|e| {
-        LtseqError::Runtime(format!(
-            "Failed to concatenate projected batches: {}",
-            e
-        ))
+        LtseqError::Runtime(format!("Failed to concatenate projected batches: {}", e))
     })?;
 
     let mut name_to_idx: HashMap<String, usize> = HashMap::new();
@@ -1034,22 +1102,16 @@ fn build_boundary_scan_df(
         df.clone()
     } else {
         df.clone().select(col_exprs).map_err(|e| {
-            LtseqError::Runtime(format!(
-                "Failed to project columns for linear scan: {}",
-                e
-            ))
+            LtseqError::Runtime(format!("Failed to project columns for linear scan: {}", e))
         })?
     };
 
     if sort_exprs.is_empty() {
         Ok(projected_df)
     } else {
-        projected_df.sort(sort_exprs).map_err(|e| {
-            LtseqError::Runtime(format!(
-                "Failed to sort projected data: {}",
-                e
-            ))
-        })
+        projected_df
+            .sort(sort_exprs)
+            .map_err(|e| LtseqError::Runtime(format!("Failed to sort projected data: {}", e)))
     }
 }
 
@@ -1119,12 +1181,7 @@ fn build_metadata_table(
         Arc::clone(&meta_schema),
         vec![group_id_array, group_count_array, rn_array],
     )
-    .map_err(|e| {
-        LtseqError::Runtime(format!(
-            "Failed to create group metadata batch: {}",
-            e
-        ))
-    })?;
+    .map_err(|e| LtseqError::Runtime(format!("Failed to create group metadata batch: {}", e)))?;
 
     // Return as LTSeqTable from the metadata batch
     LTSeqTable::from_batches(
@@ -1168,7 +1225,10 @@ mod tests {
         let ints: ArrayRef = Arc::new(Int64Array::from(vec![7, -7, 7, -7]));
         let divisors: ArrayRef = Arc::new(Int32Array::from(vec![2, 2, -2, -2]));
         let result = vectorized_binop("Div", &ints, &divisors).unwrap();
-        let result = result.as_any().downcast_ref::<Float64Array>().expect("Float64");
+        let result = result
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .expect("Float64");
         assert_eq!(result.values().to_vec(), vec![3.5, -3.5, -3.5, 3.5]);
         let zeros: ArrayRef = Arc::new(Int64Array::from(vec![1, 0, 1, 1]));
         assert!(vectorized_binop("Div", &ints, &zeros).is_err());
@@ -1279,21 +1339,29 @@ mod tests {
     /// linear-scan path collects.
     fn physical_plan_string(declare_order: bool) -> String {
         let specs = vec![
-            SortSpec::new("userid".to_string(), false, true, &datafusion::arrow::datatypes::DataType::Int64),
-            SortSpec::new("eventtime".to_string(), false, true, &datafusion::arrow::datatypes::DataType::Int64),
+            SortSpec::new(
+                "userid".to_string(),
+                false,
+                true,
+                &datafusion::arrow::datatypes::DataType::Int64,
+            ),
+            SortSpec::new(
+                "eventtime".to_string(),
+                false,
+                true,
+                &datafusion::arrow::datatypes::DataType::Int64,
+            ),
         ];
 
         let batch = sample_batch();
-        let mut mem_table = MemTable::try_new(batch.schema(), vec![vec![batch]])
-            .expect("valid MemTable");
+        let mut mem_table =
+            MemTable::try_new(batch.schema(), vec![vec![batch]]).expect("valid MemTable");
         if declare_order {
             mem_table = mem_table.with_sort_order(sort_specs_to_file_sort_order(&specs));
         }
 
         let ctx = SessionContext::new();
-        let df = ctx
-            .read_table(Arc::new(mem_table))
-            .expect("read MemTable");
+        let df = ctx.read_table(Arc::new(mem_table)).expect("read MemTable");
 
         let scan_df = build_boundary_scan_df(&df, &specs, &secondary_key_predicate())
             .expect("build boundary scan plan");
@@ -1333,8 +1401,18 @@ mod tests {
 
     fn declared_specs() -> Vec<SortSpec> {
         vec![
-            SortSpec::new("userid".to_string(), false, true, &datafusion::arrow::datatypes::DataType::Int64),
-            SortSpec::new("eventtime".to_string(), false, true, &datafusion::arrow::datatypes::DataType::Int64),
+            SortSpec::new(
+                "userid".to_string(),
+                false,
+                true,
+                &datafusion::arrow::datatypes::DataType::Int64,
+            ),
+            SortSpec::new(
+                "eventtime".to_string(),
+                false,
+                true,
+                &datafusion::arrow::datatypes::DataType::Int64,
+            ),
         ]
     }
 
@@ -1503,11 +1581,7 @@ mod tests {
         let schema = Arc::new(ArrowSchema::new(vec![
             Field::new("u", DataType::Int64, true),
             Field::new("t", DataType::Int32, true),
-            Field::new(
-                "ts",
-                DataType::Timestamp(TimeUnit::Microsecond, None),
-                true,
-            ),
+            Field::new("ts", DataType::Timestamp(TimeUnit::Microsecond, None), true),
         ]));
         RecordBatch::try_new(schema, vec![Arc::new(u), Arc::new(t), Arc::new(ts)])
             .expect("valid boundary batch")
@@ -1535,8 +1609,7 @@ mod tests {
         for w in starts.windows(2) {
             let piece = batch.slice(w[0], w[1] - w[0]);
             flags.extend(
-                fused_boundaries(expr, &piece, &idx, prev.as_ref())
-                    .expect("fusable predicate"),
+                fused_boundaries(expr, &piece, &idx, prev.as_ref()).expect("fusable predicate"),
             );
             prev = Some(piece.slice(piece.num_rows() - 1, 1));
         }
@@ -1615,7 +1688,10 @@ mod tests {
         let idx = name_index(&batch);
         for expr in fusable_predicates() {
             assert!(has_fused_form(&expr, &batch.schema()), "expr={expr:?}");
-            assert!(fused_boundaries(&expr, &batch, &idx, None).is_some(), "expr={expr:?}");
+            assert!(
+                fused_boundaries(&expr, &batch, &idx, None).is_some(),
+                "expr={expr:?}"
+            );
         }
     }
 
@@ -1624,7 +1700,12 @@ mod tests {
         let mut batch = boundary_batch(false);
         let idx_cols = batch.num_columns();
         let strings = datafusion::arrow::array::StringArray::from(vec!["a"; batch.num_rows()]);
-        let mut fields: Vec<Field> = batch.schema().fields().iter().map(|f| (**f).clone()).collect();
+        let mut fields: Vec<Field> = batch
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| (**f).clone())
+            .collect();
         fields.push(Field::new("s", DataType::Utf8, false));
         let mut columns = batch.columns().to_vec();
         columns.push(Arc::new(strings));
@@ -1635,17 +1716,29 @@ mod tests {
         let prev = batch.slice(0, 1);
 
         let unsupported = [
-            binop("Ne", shift1("u"), col("u")),                  // swapped operands
-            binop("Ne", col("u"), shift1("t")),                  // different columns
-            changes("s"),                                        // not i64-coercible
-            binop("Gt", binop("Sub", col("t"), shift1("t")), lit(LiteralValue::Float64(1.5))),
-            binop("Ge", binop("Sub", col("t"), shift1("t")), lit(LiteralValue::Int64(4))),
+            binop("Ne", shift1("u"), col("u")), // swapped operands
+            binop("Ne", col("u"), shift1("t")), // different columns
+            changes("s"),                       // not i64-coercible
+            binop(
+                "Gt",
+                binop("Sub", col("t"), shift1("t")),
+                lit(LiteralValue::Float64(1.5)),
+            ),
+            binop(
+                "Ge",
+                binop("Sub", col("t"), shift1("t")),
+                lit(LiteralValue::Int64(4)),
+            ),
             binop("Gt", col("u"), lit(LiteralValue::Float64(2.0))), // not a gap
-            binop("Or", changes("u"), changes("s")),             // one leaf unsupported
+            binop("Or", changes("u"), changes("s")),                // one leaf unsupported
         ];
         for expr in unsupported {
             assert!(!has_fused_form(&expr, &batch.schema()), "expr={expr:?}");
-            assert_eq!(fused_boundaries(&expr, &batch, &idx, None), None, "expr={expr:?}");
+            assert_eq!(
+                fused_boundaries(&expr, &batch, &idx, None),
+                None,
+                "expr={expr:?}"
+            );
             assert_eq!(
                 fused_boundaries(&expr, &batch, &idx, Some(&prev)),
                 None,
@@ -1660,17 +1753,28 @@ mod tests {
     #[test]
     fn decimal_literals_are_not_linear_scan_values() {
         let two = |scale: i8| {
-            lit(LiteralValue::Decimal128 { value: 2 * 10i128.pow(scale as u32), precision: 2, scale })
+            lit(LiteralValue::Decimal128 {
+                value: 2 * 10i128.pow(scale as u32),
+                precision: 2,
+                scale,
+            })
         };
         let schema = ArrowSchema::new(vec![Field::new("x", DataType::Int64, true)]);
         for scale in [0, 1] {
-            let halves = binop("Gt", binop("Div", col("x"), two(scale)), binop("Div", shift1("x"), two(scale)));
+            let halves = binop(
+                "Gt",
+                binop("Div", col("x"), two(scale)),
+                binop("Div", shift1("x"), two(scale)),
+            );
             assert!(!can_linear_scan(&halves, &schema), "scale {scale}");
             let gap = binop("Gt", binop("Sub", col("x"), shift1("x")), two(scale));
             assert!(!can_linear_scan(&gap, &schema), "scale {scale}");
         }
         let half = |e: PyExpr| binop("Div", e, lit(LiteralValue::Int64(2)));
-        assert!(can_linear_scan(&binop("Gt", half(col("x")), half(shift1("x"))), &schema));
+        assert!(can_linear_scan(
+            &binop("Gt", half(col("x")), half(shift1("x"))),
+            &schema
+        ));
     }
 
     /// The kernel takes a predicate only where it computes what DataFusion
@@ -1696,7 +1800,10 @@ mod tests {
             ("d", DataType::Date32),
         ];
         let schema = ArrowSchema::new(
-            types.iter().map(|(name, t)| Field::new(*name, t.clone(), true)).collect::<Vec<_>>(),
+            types
+                .iter()
+                .map(|(name, t)| Field::new(*name, t.clone(), true))
+                .collect::<Vec<_>>(),
         );
         let table: Vec<(PyExpr, bool)> = vec![
             // Comparisons of a column with its previous value.
@@ -1718,23 +1825,74 @@ mod tests {
             (gap("u32", 4), false),
             (gap("u64", 4), false),
             (gap("ts", 1800), false),
-            (binop("Gt", binop("Sub", col("i32"), int(1)), shift1("i32")), true),
-            (binop("Gt", binop("Sub", col("f64"), shift1("f64")), float(0.5)), true),
-            (binop("Gt", binop("Add", col("f64"), shift1("f64")), float(0.5)), false),
+            (
+                binop("Gt", binop("Sub", col("i32"), int(1)), shift1("i32")),
+                true,
+            ),
+            (
+                binop("Gt", binop("Sub", col("f64"), shift1("f64")), float(0.5)),
+                true,
+            ),
+            (
+                binop("Gt", binop("Add", col("f64"), shift1("f64")), float(0.5)),
+                false,
+            ),
             // Integer `/` is Float64 true division on both paths (#218), so
             // it compares with a Float64 and nothing else.
-            (binop("Gt", binop("Div", col("i64"), shift1("i64")), float(1.5)), true),
-            (binop("Gt", binop("Div", col("i32"), shift1("i32")), float(1.5)), true),
-            (binop("Gt", binop("Div", col("u64"), shift1("u64")), float(1.5)), false),
-            (binop("Gt", binop("Div", col("u32"), int(2)), binop("Div", shift1("u32"), int(2))), true),
-            (binop("Gt", binop("Div", col("i64"), int(2)), shift1("i64")), false),
-            (binop("Gt", binop("Div", col("i64"), shift1("i64")), int(1)), false),
-            (binop("Gt", binop("Div", col("f64"), shift1("f64")), float(1.5)), false),
-            (binop("Gt", binop("Div", col("ts"), shift1("ts")), float(1.5)), false),
+            (
+                binop("Gt", binop("Div", col("i64"), shift1("i64")), float(1.5)),
+                true,
+            ),
+            (
+                binop("Gt", binop("Div", col("i32"), shift1("i32")), float(1.5)),
+                true,
+            ),
+            (
+                binop("Gt", binop("Div", col("u64"), shift1("u64")), float(1.5)),
+                false,
+            ),
+            (
+                binop(
+                    "Gt",
+                    binop("Div", col("u32"), int(2)),
+                    binop("Div", shift1("u32"), int(2)),
+                ),
+                true,
+            ),
+            (
+                binop("Gt", binop("Div", col("i64"), int(2)), shift1("i64")),
+                false,
+            ),
+            (
+                binop("Gt", binop("Div", col("i64"), shift1("i64")), int(1)),
+                false,
+            ),
+            (
+                binop("Gt", binop("Div", col("f64"), shift1("f64")), float(1.5)),
+                false,
+            ),
+            (
+                binop("Gt", binop("Div", col("ts"), shift1("ts")), float(1.5)),
+                false,
+            ),
             // A division beneath `&` or `|` is one DataFusion may not
             // evaluate, so the kernel declines it (R8-F1 of #422's review).
-            (binop("Or", changes("i64"), binop("Gt", binop("Div", col("i64"), col("i32")), float(0.0))), false),
-            (binop("And", binop("Gt", binop("Div", col("i64"), col("i32")), float(0.0)), changes("i64")), false),
+            (
+                binop(
+                    "Or",
+                    changes("i64"),
+                    binop("Gt", binop("Div", col("i64"), col("i32")), float(0.0)),
+                ),
+                false,
+            ),
+            (
+                binop(
+                    "And",
+                    binop("Gt", binop("Div", col("i64"), col("i32")), float(0.0)),
+                    changes("i64"),
+                ),
+                false,
+            ),
             (
                 binop(
                     "Or",
@@ -1759,32 +1917,71 @@ mod tests {
                 false,
             ),
             // Float thresholds against integers: integral and below 2^53 only.
-            (binop("Gt", binop("Sub", col("i64"), shift1("i64")), float(2.0)), true),
-            (binop("Gt", binop("Sub", col("i64"), shift1("i64")), float(1.5)), false),
-            (binop("Ge", binop("Sub", col("i64"), shift1("i64")), float(2.0)), false),
             (
-                binop("Gt", binop("Sub", col("i64"), shift1("i64")), lit(LiteralValue::String("1".into()))),
+                binop("Gt", binop("Sub", col("i64"), shift1("i64")), float(2.0)),
+                true,
+            ),
+            (
+                binop("Gt", binop("Sub", col("i64"), shift1("i64")), float(1.5)),
+                false,
+            ),
+            (
+                binop("Ge", binop("Sub", col("i64"), shift1("i64")), float(2.0)),
+                false,
+            ),
+            (
+                binop(
+                    "Gt",
+                    binop("Sub", col("i64"), shift1("i64")),
+                    lit(LiteralValue::String("1".into())),
+                ),
                 false,
             ),
             // Only the fused evaluator reads a float threshold as an integer,
             // so the whole predicate must be fused (review of b6cc39f on #225).
             (binop("Or", changes("i64"), float_gap("i64", 2.0)), true),
-            (binop("Or", changes("i64"), binop("Gt", col("i64"), float(2.0))), false),
-            (binop("Or", float_gap("i64", 2.0), binop("Gt", col("i64"), int(3))), false),
-            (binop("Or", changes("i64"), binop("Gt", col("i64"), int(3))), true),
+            (
+                binop("Or", changes("i64"), binop("Gt", col("i64"), float(2.0))),
+                false,
+            ),
+            (
+                binop("Or", float_gap("i64", 2.0), binop("Gt", col("i64"), int(3))),
+                false,
+            ),
+            (
+                binop("Or", changes("i64"), binop("Gt", col("i64"), int(3))),
+                true,
+            ),
             (binop("Or", changes("i64"), gap("ts", 1800)), false),
             // A NULL literal is NULL on every row; the kernel has nothing to
             // compute.
-            (binop("Gt", binop("Sub", col("i64"), shift1("i64")), null()), false),
-            (binop("And", changes("i64"), binop("Gt", col("i64"), null())), false),
             (
-                binop("And", changes("i64"), binop("Gt", binop("Sub", col("i64"), null()), int(0))),
+                binop("Gt", binop("Sub", col("i64"), shift1("i64")), null()),
+                false,
+            ),
+            (
+                binop("And", changes("i64"), binop("Gt", col("i64"), null())),
+                false,
+            ),
+            (
+                binop(
+                    "And",
+                    changes("i64"),
+                    binop("Gt", binop("Sub", col("i64"), null()), int(0)),
+                ),
                 false,
             ),
             // A shift with keyword arguments is the reference's to evaluate.
-            (binop("Ne", col("i64"), shift_with("i64", "default", int(7))), false),
             (
-                binop("Ne", col("i64"), shift_with("i64", "partition_by", lit(LiteralValue::String("s".into())))),
+                binop("Ne", col("i64"), shift_with("i64", "default", int(7))),
+                false,
+            ),
+            (
+                binop(
+                    "Ne",
+                    col("i64"),
+                    shift_with("i64", "partition_by", lit(LiteralValue::String("s".into()))),
+                ),
                 false,
             ),
         ];

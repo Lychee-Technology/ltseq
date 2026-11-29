@@ -168,8 +168,7 @@ pub fn align_impl(
     })?;
 
     // Build the reference DataFrame: typed __ref_key__ + __pos__ position.
-    let ref_key_array =
-        build_ref_key_array(py, &ref_sequence, key_field.data_type(), key_col)?;
+    let ref_key_array = build_ref_key_array(py, &ref_sequence, key_field.data_type(), key_col)?;
     let positions = ref_sequence.len() as u64;
     // The rest clones and joins a plan that may hold deep expressions (#335).
     crate::stack::planned(|| align_on_keys(table, ref_key_array, positions, key_col))
@@ -230,10 +229,9 @@ fn align_on_keys(
                 // carries no metadata, so the alias restores the key
                 // column's own (an extension type such as arrow.json lives
                 // there).
-                let metadata = (!f.metadata().is_empty())
-                    .then(|| FieldMetadata::from(f.metadata()));
-                coalesce(vec![own(f.name()), own(&ref_key)])
-                    .alias_with_metadata(f.name(), metadata)
+                let metadata =
+                    (!f.metadata().is_empty()).then(|| FieldMetadata::from(f.metadata()));
+                coalesce(vec![own(f.name()), own(&ref_key)]).alias_with_metadata(f.name(), metadata)
             } else {
                 own(f.name())
             }

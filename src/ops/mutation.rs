@@ -71,7 +71,8 @@ fn insert_row_exec(
             }
             result_batches.push(new_batch.clone());
             if insert_pos_in_batch < batch_len {
-                result_batches.push(batch.slice(insert_pos_in_batch, batch_len - insert_pos_in_batch));
+                result_batches
+                    .push(batch.slice(insert_pos_in_batch, batch_len - insert_pos_in_batch));
             }
             inserted = true;
         } else {
@@ -291,8 +292,9 @@ fn modify_row_exec(
                 let col_name = field.name().as_str();
 
                 if let Some((_, scalar)) = update_map.iter().find(|(c, _)| c == col_name) {
-                    let new_val: ArrayRef = scalar.to_array_of_size(1)
-                        .map_err(|e| LtseqError::with_context("Failed to create scalar array", e))?;
+                    let new_val: ArrayRef = scalar.to_array_of_size(1).map_err(|e| {
+                        LtseqError::with_context("Failed to create scalar array", e)
+                    })?;
                     let updated_col = compute_replace_at(&col, local_pos, &new_val.slice(0, 1))
                         .map_err(|e| LtseqError::with_context("replace_at failed", e))?;
                     new_columns.push(updated_col);

@@ -61,14 +61,9 @@ impl fmt::Display for JoinType {
 // SQL Column Name Builders
 // ============================================================================
 
-
-
-
 // ============================================================================
 // Temporary Table Management (RAII)
 // ============================================================================
-
-
 
 // ============================================================================
 // Schema Helpers
@@ -85,8 +80,7 @@ pub fn build_prefixed_join_schema(
     right_schema: &ArrowSchema,
     alias: &str,
 ) -> Arc<ArrowSchema> {
-    let mut fields =
-        Vec::with_capacity(left_schema.fields().len() + right_schema.fields().len());
+    let mut fields = Vec::with_capacity(left_schema.fields().len() + right_schema.fields().len());
     for field in left_schema.fields() {
         fields.push((**field).clone());
     }
@@ -113,10 +107,16 @@ pub fn right_rename_map(
     right_schema: &ArrowSchema,
     suffix: &str,
 ) -> Result<Vec<(String, String)>, LtseqError> {
-    let left_names: HashSet<&str> =
-        left_schema.fields().iter().map(|f| f.name().as_str()).collect();
-    let mut taken: HashSet<String> =
-        left_schema.fields().iter().map(|f| f.name().clone()).collect();
+    let left_names: HashSet<&str> = left_schema
+        .fields()
+        .iter()
+        .map(|f| f.name().as_str())
+        .collect();
+    let mut taken: HashSet<String> = left_schema
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect();
 
     let mut map = Vec::with_capacity(right_schema.fields().len());
     for field in right_schema.fields() {
@@ -149,8 +149,7 @@ pub fn build_suffixed_join_schema(
     drop_right_cols: &[String],
 ) -> Result<Arc<ArrowSchema>, LtseqError> {
     let map = right_rename_map(left_schema, right_schema, suffix)?;
-    let mut fields =
-        Vec::with_capacity(left_schema.fields().len() + right_schema.fields().len());
+    let mut fields = Vec::with_capacity(left_schema.fields().len() + right_schema.fields().len());
 
     for field in left_schema.fields() {
         fields.push((**field).clone());
@@ -206,10 +205,7 @@ pub fn join_on_columns(
 /// a replacement may reference the old value of the column it overwrites.
 ///
 /// `derived` pairs are (output name, already-aliased expression).
-pub fn merge_derived_columns(
-    schema: &ArrowSchema,
-    derived: Vec<(String, Expr)>,
-) -> Vec<Expr> {
+pub fn merge_derived_columns(schema: &ArrowSchema, derived: Vec<(String, Expr)>) -> Vec<Expr> {
     // Option slots let a matched expression be moved out at its schema
     // position without cloning; the leftovers (genuinely new columns) drain
     // in insertion order below.
@@ -377,7 +373,12 @@ pub(crate) fn select_windowed(
         .fields()
         .iter()
         .map(|f| f.name().clone())
-        .chain(exprs.iter().flat_map(|e| e.column_refs()).map(|c| c.name.clone()))
+        .chain(
+            exprs
+                .iter()
+                .flat_map(|e| e.column_refs())
+                .map(|c| c.name.clone()),
+        )
         .collect();
     let mut by_window: HashMap<Expr, String> = HashMap::with_capacity(windows.len());
     // One window node holds windows of one sort key only, so they are
@@ -417,7 +418,11 @@ pub(crate) fn select_windowed(
         .into_iter()
         .map(|expr| {
             expr.transform_down(|e| match by_window.get(&e) {
-                Some(name) => Ok(Transformed::new(column(name), true, TreeNodeRecursion::Jump)),
+                Some(name) => Ok(Transformed::new(
+                    column(name),
+                    true,
+                    TreeNodeRecursion::Jump,
+                )),
                 None => Ok(Transformed::no(e)),
             })
             .map(|t| t.data)

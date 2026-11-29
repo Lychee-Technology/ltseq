@@ -383,7 +383,11 @@ mod tests {
             assert_eq!(result_type(&got.0, &got.1), result, "{lhs} // {rhs}");
             // The kernel casts to these types itself, so coercing twice (the
             // plan, then the kernel) must change nothing.
-            assert_eq!(operand_types(&got.0, &got.1).unwrap(), got, "{lhs} // {rhs}");
+            assert_eq!(
+                operand_types(&got.0, &got.1).unwrap(),
+                got,
+                "{lhs} // {rhs}"
+            );
         }
     }
 
@@ -438,8 +442,8 @@ mod tests {
         const MIN: i64 = i64::MIN;
         const MAX: i64 = i64::MAX;
         const TOP: u64 = 1 << 63; // i64::MAX + 1
-        // UInt64 // Int64. A dividend above i64::MAX is fine as long as the
-        // quotient fits Int64.
+                                  // UInt64 // Int64. A dividend above i64::MAX is fine as long as the
+                                  // quotient fits Int64.
         let unsigned_by_signed = [
             (u64::MAX, 2, MAX),
             (u64::MAX - 2, 3, 6148914691236517204),
@@ -456,7 +460,11 @@ mod tests {
             let left: ArrayRef = Arc::new(UInt64Array::from(vec![a]));
             let right: ArrayRef = Arc::new(Int64Array::from(vec![b]));
             let got = floor_div_arrays(&left, &right).unwrap();
-            assert_eq!(got.as_primitive::<Int64Type>().value(0), expected, "{a} // {b}");
+            assert_eq!(
+                got.as_primitive::<Int64Type>().value(0),
+                expected,
+                "{a} // {b}"
+            );
         }
         // Int64 // UInt64. The quotient is no larger in magnitude than the
         // dividend, so it always fits.
@@ -473,14 +481,23 @@ mod tests {
             let left: ArrayRef = Arc::new(Int64Array::from(vec![a]));
             let right: ArrayRef = Arc::new(UInt64Array::from(vec![b]));
             let got = floor_div_arrays(&left, &right).unwrap();
-            assert_eq!(got.as_primitive::<Int64Type>().value(0), expected, "{a} // {b}");
+            assert_eq!(
+                got.as_primitive::<Int64Type>().value(0),
+                expected,
+                "{a} // {b}"
+            );
         }
     }
 
     #[test]
     fn uint64_against_signed_errors() {
         // The quotient does not fit Int64.
-        for (a, b) in [(u64::MAX, 1), (u64::MAX, -1), (1 << 63, 1), ((1 << 63) + 1, -1)] {
+        for (a, b) in [
+            (u64::MAX, 1),
+            (u64::MAX, -1),
+            (1 << 63, 1),
+            ((1 << 63) + 1, -1),
+        ] {
             assert!(
                 matches!(
                     floor_div_wide(a.into(), b.into()),
@@ -489,7 +506,10 @@ mod tests {
                 "{a} // {b}"
             );
         }
-        assert!(matches!(floor_div_wide(5, 0), Err(ArrowError::DivideByZero)));
+        assert!(matches!(
+            floor_div_wide(5, 0),
+            Err(ArrowError::DivideByZero)
+        ));
         // Through the kernel: an error, not a NULL row.
         let left: ArrayRef = Arc::new(UInt64Array::from(vec![u64::MAX]));
         let right: ArrayRef = Arc::new(Int64Array::from(vec![1]));

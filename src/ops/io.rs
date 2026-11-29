@@ -1211,9 +1211,7 @@ pub fn write_parquet_impl(
             }
         };
 
-        let props = WriterProperties::builder()
-            .set_compression(comp)
-            .build();
+        let props = WriterProperties::builder().set_compression(comp).build();
 
         let mut output = Output::create(&path)?;
 

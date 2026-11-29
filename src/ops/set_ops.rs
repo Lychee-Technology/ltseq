@@ -67,10 +67,7 @@ fn get_compare_columns(
     };
 
     if compare_cols.is_empty() {
-        return Err(LtseqError::Validation(
-            "No columns specified for comparison".into(),
-        )
-        .into());
+        return Err(LtseqError::Validation("No columns specified for comparison".into()).into());
     }
     Ok(compare_cols)
 }
@@ -83,12 +80,7 @@ fn create_result_table(
     session: &Arc<SessionContext>,
     result_df: datafusion::dataframe::DataFrame,
 ) -> LTSeqTable {
-    LTSeqTable::from_df(
-        Arc::clone(session),
-        result_df,
-        Vec::new(),
-        None,
-    )
+    LTSeqTable::from_df(Arc::clone(session), result_df, Vec::new(), None)
 }
 
 /// All columns of the schema as unqualified column expressions.
@@ -321,7 +313,10 @@ fn widened_for_union(
 ) -> datafusion::error::Result<datafusion::dataframe::DataFrame> {
     use crate::transpiler::narrow_decimals::{widened, widens};
     let pairs = schema.fields().iter().zip(other.fields());
-    if !pairs.clone().any(|(f, o)| widens([f.data_type(), o.data_type()])) {
+    if !pairs
+        .clone()
+        .any(|(f, o)| widens([f.data_type(), o.data_type()]))
+    {
         return Ok((**df).clone());
     }
     let columns: Vec<Expr> = pairs
@@ -544,7 +539,8 @@ fn extract_key_columns(
         _ => {
             return Err(LtseqError::Validation(
                 "on= argument must be a single column reference (e.g., lambda r: r.id). \
-                 For multiple columns, leave on=None to use all columns.".into(),
+                 For multiple columns, leave on=None to use all columns."
+                    .into(),
             )
             .into());
         }

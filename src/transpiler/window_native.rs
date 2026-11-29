@@ -181,7 +181,8 @@ pub fn pyexpr_to_window_expr(
         .collect();
 
     let rx = Resolver::new(schema).map_err(LtseqError::Transpile)?;
-    rx.resolve(pyexpr_to_window_inner(py_expr, &rx, &order_by)?).map_err(LtseqError::Transpile)
+    rx.resolve(pyexpr_to_window_inner(py_expr, &rx, &order_by)?)
+        .map_err(LtseqError::Transpile)
 }
 
 /// Internal recursive conversion, one node at a time through
@@ -233,7 +234,10 @@ fn lower_window_node(
         // through the shared sequence converters via convert_window_sequence.
         PyExpr::Window { expr, .. } => match expr.as_ref() {
             PyExpr::Call { func, .. }
-                if matches!(func.as_str(), "row_number" | "rank" | "dense_rank" | "ntile") =>
+                if matches!(
+                    func.as_str(),
+                    "row_number" | "rank" | "dense_rank" | "ntile"
+                ) =>
             {
                 convert_window_ranking(&py_expr, rx, order_by)
             }
@@ -265,8 +269,7 @@ fn convert_shift(
         on, args, kwargs, ..
     } = py_expr
     {
-        let col_expr =
-            super::lower_expr(super::receiver(on.as_deref(), "shift")?.clone(), rx)?;
+        let col_expr = super::lower_expr(super::receiver(on.as_deref(), "shift")?.clone(), rx)?;
 
         let offset = match arg(args, 0) {
             Arg::Absent => 1,
@@ -279,11 +282,10 @@ fn convert_shift(
         // lag/lead take the default as a scalar, so only a literal can be one.
         let default_value = match kwargs.get("default") {
             None => None,
-            Some(PyExpr::Literal(value)) => Some(super::literals::shift_default(
-                &col_expr,
-                value.to_scalar_value(),
-                rx,
-            ).map_err(LtseqError::Transpile)?),
+            Some(PyExpr::Literal(value)) => Some(
+                super::literals::shift_default(&col_expr, value.to_scalar_value(), rx)
+                    .map_err(LtseqError::Transpile)?,
+            ),
             Some(_) => return Err(transpile_error!("shift() default must be a literal value")),
         };
 
@@ -318,8 +320,7 @@ fn convert_diff(
         on, args, kwargs, ..
     } = py_expr
     {
-        let col_expr =
-            super::lower_expr(super::receiver(on.as_deref(), "diff")?.clone(), rx)?;
+        let col_expr = super::lower_expr(super::receiver(on.as_deref(), "diff")?.clone(), rx)?;
 
         let periods = match arg(args, 0) {
             Arg::Absent => 1,
@@ -353,8 +354,7 @@ fn convert_cum_agg(
     order_by: &[Sort],
 ) -> Result<Expr, LtseqError> {
     if let PyExpr::Call { on, kwargs, .. } = py_expr {
-        let col_expr =
-            super::lower_expr(super::receiver(on.as_deref(), &func)?.clone(), rx)?;
+        let col_expr = super::lower_expr(super::receiver(on.as_deref(), &func)?.clone(), rx)?;
 
         // Extract partition_by from kwargs
         let partition_by_exprs = extract_partition_by(kwargs, rx)?;
@@ -363,7 +363,12 @@ fn convert_cum_agg(
             "cum_sum" => sum(col_expr),
             "cum_max" => max(col_expr),
             "cum_min" => min(col_expr),
-            other => return Err(transpile_error!("Unknown cumulative aggregate: '{}'", other)),
+            other => {
+                return Err(transpile_error!(
+                    "Unknown cumulative aggregate: '{}'",
+                    other
+                ))
+            }
         };
         let frame = WindowFrame::new_bounds(
             WindowFrameUnits::Rows,
@@ -400,7 +405,9 @@ fn convert_rolling_agg(
                 Arg::Absent => return Err(transpile_error!("rolling() requires a window size")),
                 Arg::Literal(value) => value.require_i64("rolling() window size")?,
                 Arg::Expr(_) => {
-                    return Err(transpile_error!("rolling() window size must be a literal integer"))
+                    return Err(transpile_error!(
+                        "rolling() window size must be a literal integer"
+                    ))
                 }
             };
 
@@ -438,10 +445,8 @@ fn convert_rolling_agg(
             }
 
             // Get the column being aggregated
-            let col_expr = super::lower_expr(
-                super::receiver(inner_on.as_deref(), "rolling")?.clone(),
-                rx,
-            )?;
+            let col_expr =
+                super::lower_expr(super::receiver(inner_on.as_deref(), "rolling")?.clone(), rx)?;
 
             // Extract partition_by from the rolling() call's kwargs
             let partition_by_exprs = extract_partition_by(inner_kwargs, rx)?;
@@ -466,18 +471,20 @@ fn convert_rolling_agg(
             // (window_size >= 1 validated above)
             let frame = WindowFrame::new_bounds(
                 WindowFrameUnits::Rows,
-                WindowFrameBound::Preceding(ScalarValue::UInt64(Some(
-                    (window_size - 1) as u64
-                ))),
+                WindowFrameBound::Preceding(ScalarValue::UInt64(Some((window_size - 1) as u64))),
                 WindowFrameBound::CurrentRow,
             );
 
             aggregate_to_window(agg_expr, partition_by_exprs, order_by.to_vec(), frame)
         } else {
-            Err(transpile_error!("Expected rolling() call as inner expression"))
+            Err(transpile_error!(
+                "Expected rolling() call as inner expression"
+            ))
         }
     } else {
-        Err(transpile_error!("Expected Call expression for rolling aggregation"))
+        Err(transpile_error!(
+            "Expected Call expression for rolling aggregation"
+        ))
     }
 }
 
@@ -518,7 +525,11 @@ fn convert_window_ranking(
         // Get the inner function call
         let (func_name, args) = match expr.as_ref() {
             PyExpr::Call { func, args, .. } => (func.as_str(), args),
-            _ => return Err(transpile_error!("Window expression must wrap a function call")),
+            _ => {
+                return Err(transpile_error!(
+                    "Window expression must wrap a function call"
+                ))
+            }
         };
 
         // Create the window function
@@ -532,10 +543,17 @@ fn convert_window_ranking(
                 }
                 Arg::Literal(value) => ntile(lit(value.require_i64("ntile() bucket count")?)),
                 Arg::Expr(_) => {
-                    return Err(transpile_error!("ntile() bucket count must be a literal integer"))
+                    return Err(transpile_error!(
+                        "ntile() bucket count must be a literal integer"
+                    ))
                 }
             },
-            _ => return Err(transpile_error!("Unsupported window function: {}", func_name)),
+            _ => {
+                return Err(transpile_error!(
+                    "Unsupported window function: {}",
+                    func_name
+                ))
+            }
         };
 
         // Build PARTITION BY
@@ -607,7 +625,9 @@ fn convert_window_sequence(
         let synthesized = synthesize_seq_call(expr.as_ref(), partition_by.as_deref())?;
         pyexpr_to_window_inner(synthesized, rx, &effective_order_by)
     } else {
-        Err(transpile_error!("Expected Window expression for sequence window"))
+        Err(transpile_error!(
+            "Expected Window expression for sequence window"
+        ))
     }
 }
 
@@ -658,7 +678,9 @@ fn synthesize_seq_call(
                     on: Some(Box::new(new_rolling)),
                 })
             } else {
-                Err(transpile_error!("Expected rolling() call in rolling aggregate"))
+                Err(transpile_error!(
+                    "Expected rolling() call in rolling aggregate"
+                ))
             }
         } else {
             let mut new_kwargs = kwargs.clone();

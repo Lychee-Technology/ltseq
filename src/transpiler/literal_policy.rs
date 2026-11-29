@@ -807,9 +807,15 @@ mod tests {
         );
         // Comparisons and arithmetic keep it; the same zone needs nothing.
         for position in [Comparison, Arithmetic] {
-            assert_eq!(interpret(&finer, &ms_ny, position, "x").unwrap(), Reading::Keep);
+            assert_eq!(
+                interpret(&finer, &ms_ny, position, "x").unwrap(),
+                Reading::Keep
+            );
         }
-        assert_eq!(interpret(&finer, &ms_utc, Value, "x").unwrap(), Reading::Keep);
+        assert_eq!(
+            interpret(&finer, &ms_utc, Value, "x").unwrap(),
+            Reading::Keep
+        );
         // The facts are unchanged: the zone stays a change of kind, and the
         // relabelled literal is judged on its unit alone.
         let us_ny = zoned_us();
@@ -832,7 +838,10 @@ mod tests {
         );
         assert_eq!(fit(&past_53, &T::Float64, &T::Int32), Fit::Inexact);
         assert_eq!(fit(&past_53, &T::Float64, &T::Int64), Fit::Inexact);
-        assert_eq!(fit(&past_53, &T::Float64, &dec(0, 5, 2).data_type()), Fit::Inexact);
+        assert_eq!(
+            fit(&past_53, &T::Float64, &dec(0, 5, 2).data_type()),
+            Fit::Inexact
+        );
         // A literal the proposed float holds fits it from any context.
         assert_eq!(
             fit(&S::Float64(Some(1.5)), &T::Float64, &T::Int32),
@@ -848,7 +857,10 @@ mod tests {
         assert_eq!(fit(&S::Float64(Some(0.1)), &d30, &T::Float64), Fit::Inexact);
         assert_eq!(fit(&S::Float64(Some(0.1)), &d30, &d30), Fit::Inexact);
         assert_eq!(fit(&S::Null, &T::Float64, &T::Int32), Fit::Unjudged);
-        assert_eq!(fit(&S::Utf8(Some("1".into())), &T::Float64, &T::Float64), Fit::Unjudged);
+        assert_eq!(
+            fit(&S::Utf8(Some("1".into())), &T::Float64, &T::Float64),
+            Fit::Unjudged
+        );
     }
 
     /// The nearest-float reading stops at the float type's range: past it a

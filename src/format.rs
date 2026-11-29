@@ -374,11 +374,7 @@ fn draw_rows(batches: &[RecordBatch], col_widths: &[usize], limit: usize) -> Str
 /// Format RecordBatches as a pretty-printed ASCII table
 ///
 /// Shows up to `limit` rows, streaming through batches
-pub fn format_table(
-    batches: &[RecordBatch],
-    schema: &ArrowSchema,
-    limit: usize,
-) -> String {
+pub fn format_table(batches: &[RecordBatch], schema: &ArrowSchema, limit: usize) -> String {
     // Calculate column widths
     let col_widths = calculate_column_widths(batches, schema, limit);
 
@@ -449,7 +445,10 @@ mod tests {
 
         let expected_width = display_width(lines[0]);
         let expected_cols = divider_positions(lines[0], '+');
-        assert!(expected_cols.len() >= 2, "expected column borders:\n{table}");
+        assert!(
+            expected_cols.len() >= 2,
+            "expected column borders:\n{table}"
+        );
 
         for (i, line) in lines.iter().enumerate() {
             assert_eq!(
