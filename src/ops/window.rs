@@ -66,9 +66,7 @@ pub(crate) fn derive_with_window_functions_from_parsed(
     // with many columns (e.g., 105-column ClickBench hits table: 0.28s native vs
     // 42s arrow shift due to eager collect of all columns).
 
-    native_window_derive(table, schema, df, parsed_cols).map_err(|e| {
-        nested_window_hint(e)
-    })
+    native_window_derive(table, schema, df, parsed_cols).map_err(nested_window_hint)
 }
 
 /// Enrich native-transpile errors about window-on-window shapes with the
