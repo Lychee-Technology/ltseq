@@ -46,8 +46,10 @@ Benchmarks and the tools for judging a performance change live under `benchmarks
 
 ### Installation
 ```bash
-pip install ltseq
+pip install "ltseq[pandas]"
 ```
+
+The `pandas` extra adds pandas, which `to_pandas()` and `from_pandas()` need; the Basic Usage example below ends in `to_pandas()`. `pip install ltseq` installs LTSeq without pandas, and those two methods then fail. The release workflow installs this line as written before it runs the Quickstart.
 
 ### Supported platforms
 
