@@ -4,9 +4,15 @@
 
 ### Added
 
+- `ltseq.__version__` is the installed distribution's version (#328).
+- A `pandas` extra, `pip install "ltseq[pandas]"`, for `to_pandas()` and `from_pandas()` (#328).
+- A release workflow (`.github/workflows/release.yml`, #328). A version tag builds the sdist and, from it, cp313 and cp314 wheels for `manylinux_2_28` x86-64 and aarch64 and for macOS arm64 and x86-64. Each wheel is installed into a clean environment on its own platform, on Python 3.13 and 3.14, where the README Quickstart and the test suite run against it, before the workflow publishes to TestPyPI and then to PyPI through Trusted Publishing. A manual run with `abi3` set builds and tests abi3-py313 wheels instead, for the OD-L3 experiment, and publishes nothing.
+
 - `LTSeq._explain_pipeline()` returns the table's plan as data for tests and diagnostics (#238): its columns, declared order, logical and physical plan texts, and the physical operators with their output partition counts and how often each appears. It is private and unstable: the pipeline compiler (#229, ADR 0019) adds and may rename fields as it lands. It stops at physical planning and executes nothing, so a query that would fail on its data still gets a result.
 
 ### Changed
+
+- The distribution is named `ltseq`, the import name, instead of `py-ltseq` (#328). Its metadata states the MIT license, Lychee Technology Inc. as author, classifiers, keywords and project URLs. The sdist carries only what a build needs: the Rust sources and lockfile, the Python package, the license, README and CHANGELOG. Cargo declares `rust-version = "1.95"`, DataFusion 56's floor.
 
 - `group_ordered()` no longer slows down superlinearly over a `string_view` column, such as a Parquet string column, in small batches (#338). Arrow concatenates view arrays by keeping every input's data buffers, so each sort and window of the group pipeline multiplied the buffers a batch referenced; `filter(...).flatten()` on 100 Parquet rows at batch size 1 did not finish. The group windows now run over `large_string`/`large_binary` copies and cast back, so results keep their types; the grouping lambda still reads the view types, so its keys are those `derive` computes from the same lambda.
 

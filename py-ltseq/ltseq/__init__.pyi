@@ -1,6 +1,8 @@
 # py-ltseq/ltseq/__init__.pyi
 from typing import Any, Callable, Literal, overload
 
+__version__: str
+
 # Enum-like string parameters, surfaced as Literal for IDE completion and mypy.
 JoinHow = Literal["inner", "left", "right", "full"]
 JoinStrategy = Literal["hash", "merge"]

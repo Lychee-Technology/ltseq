@@ -1,0 +1,264 @@
+name: Release
+
+# Builds what a release publishes, tests it as a user installs it, and on a
+# version tag publishes it, to TestPyPI first and then to PyPI (#328).
+#
+# - The sdist is built first, and every wheel is built from it, the Linux
+#   ones in a clean manylinux_2_28 container, so a missing file in the sdist
+#   fails the release instead of the first user who builds from it.
+# - Each wheel is installed into a clean virtual environment on its own
+#   platform, on Python 3.13 and 3.14; the README Quickstart and the test
+#   suite run against it. ci.yml tests a debug build; this is the release
+#   artifact.
+# - Wheels are per Python version (cp313, cp314). abi3 ships only once the
+#   OD-L3 experiment passes on every target: run this workflow by hand with
+#   `abi3` set, which builds abi3-py313 wheels and runs the same tests on
+#   both versions. A manual run never publishes.
+# - Publishing uses Trusted Publishing (OIDC); no token is stored. The
+#   `testpypi` and `pypi` environments must be registered as trusted
+#   publishers of `ltseq` on TestPyPI and PyPI for this workflow file.
+
+on:
+  push:
+    tags: ["v*"]
+  # A pull request that changes what the artifacts are built from or how
+  # they are checked builds and tests them too, without publishing.
+  pull_request:
+    branches: [main]
+    paths:
+      - pyproject.toml
+      - Cargo.toml
+      - Cargo.lock
+      - README.md
+      - tools/quickstart_smoke.py
+      - .github/workflows/release.yml
+  workflow_dispatch:
+    inputs:
+      abi3:
+        description: "Build abi3-py313 wheels (the OD-L3 experiment) instead of cp313 and cp314 ones"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # pyarrow's macOS wheels start at macOS 12, so a lower floor gains nothing.
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+
+jobs:
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Check the tag names the version the files state
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          python - <<'EOF'
+          import os, tomllib
+          tag = os.environ["GITHUB_REF_NAME"]
+          project = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          crate = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
+          assert tag == f"v{project}", f"tag {tag} does not name pyproject.toml's version {project}"
+          assert crate == project, f"Cargo.toml says {crate}, pyproject.toml says {project}"
+          print(f"releasing {project}")
+          EOF
+
+      - name: Build the sdist
+        uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+
+      # The sdist carries what a build needs and nothing else: the crate's
+      # sources and lockfile, the Python package, the license, README and
+      # CHANGELOG (Cargo.toml's `include`; maturin adds the rest).
+      - name: Check the sdist's contents
+        run: |
+          python - dist/*.tar.gz <<'EOF'
+          import re, sys, tarfile
+          allowed = re.compile(
+              r"(Cargo\.toml|Cargo\.lock|pyproject\.toml|PKG-INFO|LICENSE|README\.md|CHANGELOG\.md"
+              r"|src/.+\.rs|py-ltseq/ltseq/.+\.(py|pyi|typed))"
+          )
+          with tarfile.open(sys.argv[1]) as sdist:
+              names = [m.name.split("/", 1)[1] for m in sdist.getmembers() if m.isfile()]
+          stray = [n for n in names if not allowed.fullmatch(n)]
+          assert not stray, f"files a build does not need: {stray}"
+          for needed in ("Cargo.toml", "Cargo.lock", "pyproject.toml", "LICENSE", "src/lib.rs", "py-ltseq/ltseq/__init__.py"):
+              assert needed in names, f"{needed} is missing"
+          print(f"{len(names)} files")
+          EOF
+
+      - name: Check the metadata
+        run: |
+          python -m pip install twine
+          twine check --strict dist/*
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  wheels:
+    needs: sdist
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64, manylinux: "2_28" }
+          - { os: ubuntu-24.04-arm, target: aarch64, manylinux: "2_28" }
+          - { os: macos-15, target: aarch64 }
+          - { os: macos-15-intel, target: x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: sdist
+          path: sdist
+
+      - name: Unpack the sdist
+        run: |
+          mkdir build
+          tar xzf sdist/*.tar.gz -C build --strip-components 1
+
+      # The manylinux container has its own interpreters; macOS builds
+      # against these.
+      - uses: actions/setup-python@v7
+        if: runner.os == 'macOS'
+        with:
+          python-version: |
+            3.13
+            3.14
+
+      - name: Choose the wheels
+        id: kind
+        run: |
+          if [ "${{ inputs.abi3 }}" = "true" ]; then
+            echo "args=--features pyo3/abi3-py313 -i python3.13" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=-i python3.13 -i python3.14" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: build
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'auto' }}
+          container: ${{ matrix.manylinux && format('quay.io/pypa/manylinux_{0}_{1}', matrix.manylinux, matrix.target) || '' }}
+          rust-toolchain: stable
+          args: --release --out dist ${{ steps.kind.outputs.args }}
+
+      - name: Check the metadata
+        run: |
+          python3 -m venv /tmp/twine
+          /tmp/twine/bin/pip install twine
+          /tmp/twine/bin/twine check --strict build/dist/*.whl
+          ls -l build/dist
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: wheels-${{ matrix.os }}
+          path: build/dist/*.whl
+
+  test:
+    needs: wheels
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        python-version: ["3.13", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # The checkout supplies the tests, the README and the Quickstart
+      # runner; the package under test comes from the wheel.
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - uses: actions/download-artifact@v6
+        with:
+          name: wheels-${{ matrix.os }}
+          path: dist
+
+      # pip picks the one wheel in dist/ this interpreter takes; the second
+      # install adds the `pandas` extra's dependencies from the index and
+      # leaves the installed ltseq alone.
+      - name: Install the wheel into a clean virtual environment
+        run: |
+          "${{ steps.python.outputs.python-path }}" -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/pip" install --no-index --no-deps --find-links dist ltseq
+          "$RUNNER_TEMP/venv/bin/pip" install --find-links dist "ltseq[pandas]" pytest
+          "$RUNNER_TEMP/venv/bin/pip" list
+
+      - name: Run the README Quickstart
+        working-directory: ${{ runner.temp }}
+        run: python "$GITHUB_WORKSPACE/tools/quickstart_smoke.py" "$GITHUB_WORKSPACE/README.md"
+
+      # py-ltseq/tests is a package, so pytest puts py-ltseq/ on sys.path,
+      # where the checkout's sources would shadow the wheel; some tests also
+      # read the package's sources by path. The checkout's package is
+      # replaced by a link to the installed one, so every route leads to
+      # the wheel's files and its release-built extension.
+      - name: Point the checkout's package at the installed wheel
+        run: |
+          installed="$(cd "$RUNNER_TEMP" && python -c 'import ltseq, os; print(os.path.dirname(ltseq.__file__))')"
+          rm -rf py-ltseq/ltseq
+          ln -s "$installed" py-ltseq/ltseq
+          python - <<'EOF'
+          import os, sys
+          sys.path.insert(0, "py-ltseq")
+          import ltseq, ltseq.ltseq_core
+          core = os.path.realpath(ltseq.ltseq_core.__file__)
+          assert core.startswith(os.path.realpath(sys.prefix)), core
+          print(ltseq.__version__, core)
+          EOF
+
+      - name: Run tests
+        run: python -m pytest py-ltseq/tests/ -v
+
+  publish-testpypi:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [sdist, wheels, test]
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/ltseq/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish-pypi:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: publish-testpypi
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/ltseq/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -2,6 +2,24 @@
 name = "ltseq_core"
 version = "0.1.0"
 edition = "2021"
+# DataFusion 56's own floor; nothing in this crate needs a later Rust (#328).
+rust-version = "1.95"
+description = "Rust core of LTSeq, built into the `ltseq` Python package"
+license = "MIT"
+repository = "https://github.com/Lychee-Technology/ltseq"
+publish = false
+# What the sdist carries from the crate (#328): maturin lists the crate's
+# files as `cargo package` does, then adds pyproject.toml and the Python
+# package. `src/rule_inventory.rs` reads docs and tests too, but it
+# compiles only under `cargo test`, which the sdist is not for.
+include = [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/src/**/*.rs",
+    "/LICENSE",
+    "/README.md",
+    "/CHANGELOG.md",
+]
 
 [lib]
 name = "ltseq_core"
