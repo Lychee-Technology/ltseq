@@ -412,6 +412,8 @@ pub(crate) fn _engine_config() -> HashMap<&'static str, usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use datafusion::dataframe::DataFrame;
+    use datafusion::logical_expr::Expr;
 
     // These tests build sessions from explicit overrides instead of
     // installing them: the process-wide values are shared by every test
@@ -470,9 +472,16 @@ mod tests {
         );
     }
 
-    async fn physical_plan_text(session: &SessionContext, sql: &str) -> String {
-        let df = session.sql(sql).await.expect("valid SQL");
-        let plan = df.create_physical_plan().await.expect("physical plan");
+    // The IN-list regressions below build their plans through the native
+    // DataFrame API rather than the SQL planner: the Rust core keeps no SQL
+    // path, its tests included (#348).
+
+    async fn physical_plan_text(df: &DataFrame) -> String {
+        let plan = df
+            .clone()
+            .create_physical_plan()
+            .await
+            .expect("physical plan");
         let text = datafusion::physical_plan::displayable(plan.as_ref())
             .indent(true)
             .to_string();
@@ -483,6 +492,29 @@ mod tests {
         plan.lines()
             .find(|line| line.contains(prefix))
             .unwrap_or_else(|| panic!("missing `{prefix}` in plan:\n{plan}"))
+    }
+
+    fn register_t1(session: &SessionContext) {
+        use datafusion::arrow::array::{Int32Array, RecordBatch};
+        use datafusion::arrow::datatypes::{DataType, Field, Schema};
+        use datafusion::datasource::MemTable;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("n", DataType::Int32, true),
+            Field::new("d", DataType::Int32, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Int32Array::from(vec![2, 10, 5, 7])),
+                Arc::new(Int32Array::from(vec![0, 2, 2, 1])),
+            ],
+        )
+        .expect("valid t batch");
+        let table = MemTable::try_new(schema, vec![vec![batch]]).expect("t MemTable");
+        session
+            .register_table("t", Arc::new(table))
+            .expect("register t");
     }
 
     fn register_t2(session: &SessionContext) {
@@ -510,22 +542,44 @@ mod tests {
             .expect("register t2");
     }
 
+    /// `n IN (2, 100, 101, CASE WHEN d > 5 THEN 1 ELSE d END * 5)`
+    fn t1_in_list() -> Expr {
+        use datafusion::prelude::{col, lit, when};
+        let case = when(col("d").gt(lit(5i32)), lit(1i32))
+            .otherwise(col("d"))
+            .expect("CASE expression");
+        col("n").in_list(
+            vec![lit(2i32), lit(100i32), lit(101i32), case * lit(5i32)],
+            false,
+        )
+    }
+
+    /// `x IN (CASE WHEN y = 0 THEN 1 ELSE y END, 20, 21, 22)`
+    fn t2_in_list() -> Expr {
+        use datafusion::prelude::{col, lit, when};
+        let case = when(col("y").eq(lit(0i64)), lit(1i64))
+            .otherwise(col("y"))
+            .expect("CASE expression");
+        col("x").in_list(vec![case, lit(20i64), lit(21i64), lit(22i64)], false)
+    }
+
     #[test]
     fn dynamic_case_in_list_projection_and_filter_t1() {
         use datafusion::arrow::array::{Array, BooleanArray, Int32Array};
+        use datafusion::prelude::col;
 
         let session = session_context_with(LayoutOverrides::default());
+        register_t1(&session);
         RUNTIME.block_on(async {
-            session
-                .sql("CREATE TABLE t (n INT, d INT) AS VALUES (2, 0), (10, 2), (5, 2), (7, 1)")
-                .await
-                .expect("create t")
-                .collect()
-                .await
-                .expect("populate t");
+            let table = session.table("t").await.expect("table t");
 
-            let proj_sql = "SELECT n, n IN (2, 100, 101, CASE WHEN d > 5 THEN 1 ELSE d END * 5) AS result FROM t ORDER BY n";
-            let proj_plan = physical_plan_text(&session, proj_sql).await;
+            let proj = table
+                .clone()
+                .select(vec![col("n"), t1_in_list().alias("result")])
+                .expect("projection")
+                .sort(vec![col("n").sort(true, false)])
+                .expect("sort projection");
+            let proj_plan = physical_plan_text(&proj).await;
             let proj_line = plan_line(&proj_plan, "ProjectionExec:");
             assert!(
                 proj_line.contains("IN ([") && proj_line.contains("CASE WHEN"),
@@ -536,13 +590,7 @@ mod tests {
                 "unexpected static IN (SET) in projection plan:\n{proj_plan}"
             );
 
-            let batches = session
-                .sql(proj_sql)
-                .await
-                .expect("proj sql")
-                .collect()
-                .await
-                .expect("proj collect");
+            let batches = proj.collect().await.expect("proj collect");
             let mut got_proj = Vec::new();
             for batch in batches {
                 let n = batch
@@ -556,10 +604,7 @@ mod tests {
                     .downcast_ref::<BooleanArray>()
                     .expect("result BooleanArray");
                 for row in 0..batch.num_rows() {
-                    got_proj.push((
-                        n.value(row),
-                        (!res.is_null(row)).then(|| res.value(row)),
-                    ));
+                    got_proj.push((n.value(row), (!res.is_null(row)).then(|| res.value(row))));
                 }
             }
             assert_eq!(
@@ -572,8 +617,14 @@ mod tests {
                 ]
             );
 
-            let filter_sql = "SELECT n FROM t WHERE n IN (2, 100, 101, CASE WHEN d > 5 THEN 1 ELSE d END * 5) ORDER BY n";
-            let filter_plan = physical_plan_text(&session, filter_sql).await;
+            let filtered = table
+                .filter(t1_in_list())
+                .expect("filter")
+                .select(vec![col("n")])
+                .expect("filter projection")
+                .sort(vec![col("n").sort(true, false)])
+                .expect("sort filter");
+            let filter_plan = physical_plan_text(&filtered).await;
             let filter_line = plan_line(&filter_plan, "FilterExec:");
             assert!(
                 filter_line.contains("IN ([") && filter_line.contains("CASE WHEN"),
@@ -584,13 +635,7 @@ mod tests {
                 "unexpected static IN (SET) in filter plan:\n{filter_plan}"
             );
 
-            let batches = session
-                .sql(filter_sql)
-                .await
-                .expect("filter sql")
-                .collect()
-                .await
-                .expect("filter collect");
+            let batches = filtered.collect().await.expect("filter collect");
             let kept: Vec<i32> = batches
                 .iter()
                 .flat_map(|batch| {
@@ -611,12 +656,20 @@ mod tests {
     #[test]
     fn dynamic_case_in_list_null_semantics_t2() {
         use datafusion::arrow::array::{Array, BooleanArray, Int64Array};
+        use datafusion::prelude::col;
 
         let session = session_context_with(LayoutOverrides::default());
         register_t2(&session);
         RUNTIME.block_on(async {
-            let proj_sql = "SELECT k, x IN (CASE WHEN y = 0 THEN 1 ELSE y END, 20, 21, 22) AS result FROM t2 ORDER BY k";
-            let proj_plan = physical_plan_text(&session, proj_sql).await;
+            let table = session.table("t2").await.expect("table t2");
+
+            let proj = table
+                .clone()
+                .select(vec![col("k"), t2_in_list().alias("result")])
+                .expect("t2 projection")
+                .sort(vec![col("k").sort(true, false)])
+                .expect("sort t2 projection");
+            let proj_plan = physical_plan_text(&proj).await;
             let proj_line = plan_line(&proj_plan, "ProjectionExec:");
             assert!(
                 proj_line.contains("IN ([") && proj_line.contains("CASE WHEN"),
@@ -627,13 +680,7 @@ mod tests {
                 "unexpected static IN (SET) in T2 projection plan:\n{proj_plan}"
             );
 
-            let batches = session
-                .sql(proj_sql)
-                .await
-                .expect("t2 proj sql")
-                .collect()
-                .await
-                .expect("t2 proj collect");
+            let batches = proj.collect().await.expect("t2 proj collect");
             let mut got = Vec::new();
             for batch in batches {
                 let res = batch
@@ -647,9 +694,14 @@ mod tests {
             }
             assert_eq!(got, vec![Some(true), Some(true), None, None]);
 
-            let filter_sql =
-                "SELECT k FROM t2 WHERE x IN (CASE WHEN y = 0 THEN 1 ELSE y END, 20, 21, 22) ORDER BY k";
-            let filter_plan = physical_plan_text(&session, filter_sql).await;
+            let filtered = table
+                .filter(t2_in_list())
+                .expect("t2 filter")
+                .select(vec![col("k")])
+                .expect("t2 filter projection")
+                .sort(vec![col("k").sort(true, false)])
+                .expect("sort t2 filter");
+            let filter_plan = physical_plan_text(&filtered).await;
             let filter_line = plan_line(&filter_plan, "FilterExec:");
             assert!(
                 filter_line.contains("IN ([") && filter_line.contains("CASE WHEN"),
@@ -660,13 +712,7 @@ mod tests {
                 "unexpected static IN (SET) in T2 filter plan:\n{filter_plan}"
             );
 
-            let batches = session
-                .sql(filter_sql)
-                .await
-                .expect("t2 filter sql")
-                .collect()
-                .await
-                .expect("t2 filter collect");
+            let batches = filtered.collect().await.expect("t2 filter collect");
             let kept: Vec<i64> = batches
                 .iter()
                 .flat_map(|batch| {
@@ -686,11 +732,20 @@ mod tests {
 
     #[test]
     fn literal_only_in_list_retains_static_filter() {
+        use datafusion::prelude::{col, lit};
+
         let session = session_context_with(LayoutOverrides::default());
         register_t2(&session);
         RUNTIME.block_on(async {
-            let plan =
-                physical_plan_text(&session, "SELECT k FROM t2 WHERE x IN (1, 2, 3, 4)").await;
+            let filtered = session
+                .table("t2")
+                .await
+                .expect("table t2")
+                .filter(col("x").in_list(vec![lit(1i64), lit(2i64), lit(3i64), lit(4i64)], false))
+                .expect("filter")
+                .select(vec![col("k")])
+                .expect("projection");
+            let plan = physical_plan_text(&filtered).await;
             let filter_line = plan_line(&plan, "FilterExec:");
             assert!(
                 filter_line.contains("IN (SET)"),

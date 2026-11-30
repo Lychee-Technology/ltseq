@@ -240,7 +240,7 @@ group-aware 的 filter、derive 和 first/last 分析因此不必先 flatten。
 
 ### 5.2 SQL 回退（已退役）
 
-历史上，一些 group-heavy 或 window-heavy 的变换曾使用生成 SQL 和临时表的方式（`src/transpiler/sql_gen.rs`，现已删除），因为那是当时更实际的实现路径。该路径已被移除：SQL 往返是物化黑洞，`test_no_materialization_rule.py` 现在专门防止其回归。SQL 仅存的用途是 `src/ops/aggregation.rs` 中 `filter_where` 的 WHERE 子句解析 helper（对空表解析，再应用原生惰性 filter）。
+历史上，一些 group-heavy 或 window-heavy 的变换曾使用生成 SQL 和临时表的方式（`src/transpiler/sql_gen.rs`，现已删除），因为那是当时更实际的实现路径。该路径已被移除：SQL 往返是物化黑洞，`test_no_materialization_rule.py` 现在专门防止其回归。Rust 内核已不再使用 SQL：最后的用途是一个对空表解析 SQL WHERE 子句的内部方法，已在 #348 中移除。
 
 ### 5.3 专用 Rust 路径
 

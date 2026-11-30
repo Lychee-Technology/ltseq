@@ -237,7 +237,7 @@ The preferred path is to keep work as native DataFusion logical plans and expres
 
 ### 5.2 SQL Fallback (retired)
 
-Historically, some grouped or window-heavy transformations used generated SQL and temporary tables (`src/transpiler/sql_gen.rs`, since removed) as the most practical implementation route. That path has been removed: SQL round-trips were a materialization sink, and `test_no_materialization_rule.py` guards against reintroducing them. The remaining SQL use is the `filter_where` WHERE-clause parser helper in `src/ops/aggregation.rs` (parses against an empty table, then applies a native lazy filter).
+Historically, some grouped or window-heavy transformations used generated SQL and temporary tables (`src/transpiler/sql_gen.rs`, since removed) as the most practical implementation route. That path has been removed: SQL round-trips were a materialization sink, and `test_no_materialization_rule.py` guards against reintroducing them. The Rust core no longer uses SQL: the last use, an internal method that parsed a SQL WHERE clause against an empty table, was removed in #348.
 
 ### 5.3 Specialized Rust Paths
 

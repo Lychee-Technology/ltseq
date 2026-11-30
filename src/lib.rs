@@ -937,25 +937,6 @@ impl LTSeqTable {
         crate::ops::aggregation::agg_impl(self, group_expr, agg_dict)
     }
 
-    /// Filter rows using a raw SQL WHERE clause
-    ///
-    /// This is used internally by group_ordered().filter() to execute SQL filtering
-    /// on the flattened grouped table.
-    ///
-    /// Args:
-    ///     where_clause: Raw SQL WHERE clause string (e.g., "__group_count__ > 2")
-    ///
-    /// Returns:
-    ///     New LTSeqTable with rows matching the WHERE clause
-    ///
-    /// Raises:
-    ///     RuntimeError: The clause does not parse, holds a subquery, or
-    ///         compares a string with a decimal of negative scale, which
-    ///         would round it (`d = '1'` on `decimal128(10, -2)`, #296)
-    fn filter_where(&self, where_clause: &str) -> PyResult<LTSeqTable> {
-        stack::planned(|| crate::ops::aggregation::filter_where_impl(self, where_clause))
-    }
-
     /// NestedTable.derive(): add group-window derived columns natively
     /// from serialized group-dialect dicts (issue #91 PR 4).
     /// `names` are the grouping columns `group_id` returned.

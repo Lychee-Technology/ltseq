@@ -266,7 +266,7 @@ The default path is to express work as native DataFusion plans and expressions.
 
 ### SQL parser helper (the retired SQL fallback path)
 
-A generated-SQL fallback path (`src/transpiler/sql_gen.rs` plus temporary tables) existed historically as a compatibility layer and has been removed: SQL round-trips (`collect → MemTable → session.sql() → collect`) were a materialization sink, and `test_no_materialization_rule.py` now guards against reintroducing the pattern. The one deliberate remnant is `filter_where` (`src/ops/aggregation.rs`), which uses `session.sql()` against an empty table purely to parse a WHERE clause, then applies the resulting native expression to the lazy `DataFrame::filter()`.
+A generated-SQL fallback path (`src/transpiler/sql_gen.rs` plus temporary tables) existed historically as a compatibility layer and has been removed: SQL round-trips (`collect → MemTable → session.sql() → collect`) were a materialization sink, and `test_no_materialization_rule.py` now guards against reintroducing the pattern. The Rust core no longer uses SQL: the last remnant, an internal method that parsed a SQL WHERE clause against an empty table, was removed in #348 once no library code called it.
 
 ### Specialized sequence path
 

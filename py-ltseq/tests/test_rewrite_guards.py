@@ -166,23 +166,24 @@ def test_chained_filters_that_cannot_fail_still_merge(engine_layout):
     assert filtered.to_arrow().column("x").to_pylist() == [2]
 
 
-def test_a_sql_cast_that_can_fail_raises_only_where_demanded(engine_layout):
-    """R2-F3. `filter_where` takes SQL, whose casts the program writes. A
-    constant cast that fails folded into a planning error even where no row
-    reaches it (X1), and `unwrap_cast` removed a narrowing cast next to a
-    literal, so `CAST(x AS INTEGER) > 5` kept `x = 2**40` instead of
-    raising (X3). They are now lowered as `cast()` is."""
+def test_a_cast_that_can_fail_raises_only_where_demanded(engine_layout):
+    """R2-F3. A cast the program writes is an `OpaqueCast`. A constant cast
+    that fails folded into a planning error even where no row reaches it
+    (X1), and `unwrap_cast` removed a narrowing cast next to a literal, so
+    `x.cast("int32") > 5` kept `x = 2**40` instead of raising (X3)."""
+    from ltseq.expr import if_else
+
     t = LTSeq.from_arrow(pa.table({"x": pa.array([1, 2], pa.int64())}))
-    clause = "CASE WHEN x = 0 THEN CAST('abc' AS INTEGER) ELSE x END > 0"
-    kept = LTSeq._from_inner(t._inner.filter_where(clause))
+    predicate = lambda r: if_else(r.x == 0, failing(), r.x) > 0
+    kept = t.filter(predicate)
     # The table declares no order, so its rows come in any order (#148).
     assert sorted(kept.to_arrow().column("x").to_pylist()) == [1, 2]
     zero = LTSeq.from_arrow(pa.table({"x": pa.array([0, 2], pa.int64())}))
     with pytest.raises(ValueError, match="Cast error"):
-        LTSeq._from_inner(zero._inner.filter_where(clause)).to_arrow()
+        zero.filter(predicate).to_arrow()
 
     big = LTSeq.from_arrow(pa.table({"x": pa.array([2**40], pa.int64())}))
-    narrowed = LTSeq._from_inner(big._inner.filter_where("CAST(x AS INTEGER) > 5"))
+    narrowed = big.filter(lambda r: r.x.cast("int32") > 5)
     logical, _ = narrowed.explain_plan()
     assert "opaque_cast_Int32" in logical, logical
     with pytest.raises(ValueError, match="(?i)cast|overflow|out of range"):
@@ -416,64 +417,23 @@ def test_a_window_over_ties_reads_rows_in_the_stable_order(engine_layout):
     assert p == [None] + i[:-1]
 
 
-@pytest.mark.parametrize(
-    "clause, expected",
-    [
-        pytest.param("(-x & x) = 0", [], id="neg_and"),
-        pytest.param("(-x & x) = 2", [2], id="neg_and_kept"),
-        pytest.param("(-x | x) = -1", [3], id="neg_or"),
-        pytest.param("(-x ^ x) = -1", [], id="neg_xor"),
-        pytest.param("-(x & 3) = -2", [2], id="negated_and"),
-    ],
-)
-def test_sql_bitwise_operations_keep_their_value(engine_layout, clause, expected):
-    """R3-F1. `filter_where`'s SQL writes bitwise operators, and the
-    simplifier's identities for them are wrong in value: `-A & A` became 0,
-    `-A | A` and `-A ^ A` became -1, and `-(A & B)` became `-A | -B`, each
-    on a column that is not nullable. `(-x & x) = 0` became TRUE, the filter
-    was removed and every row came back. The guarded simplifier now keeps
-    every bitwise operation."""
-    schema = pa.schema([pa.field("x", pa.int64(), nullable=False)])
-    t = LTSeq.from_arrow(pa.table({"x": [2, 3, 4]}, schema=schema))
-    kept = LTSeq._from_inner(t._inner.filter_where(clause))
-    logical, _ = kept.explain_plan()
-    assert "Filter:" in logical and "x" in logical.split("Filter:")[1], logical
-    # The table declares no order, so its rows come in any order (#148).
-    assert sorted(kept.to_arrow().column("x").to_pylist()) == expected
-
-
-@pytest.mark.parametrize("clause", ["(x ^ x) IS NULL", "(x ^ y ^ x) IS NULL"])
-def test_sql_xor_of_a_null_is_null(engine_layout, clause):
-    """R3-F1. XOR cancellation (`A ^ A` to 0, `A ^ B ^ A` to `B`) has no
-    nullability gate, so a NULL `x` gave 0 or `y` instead of NULL."""
-    t = LTSeq.from_arrow(
-        pa.table({"x": pa.array([None, 2], pa.int64()), "y": pa.array([1, 1], pa.int64())})
-    )
-    kept = LTSeq._from_inner(t._inner.filter_where(clause))
-    assert kept.to_arrow().column("x").to_pylist() == [None]
-
-
 def test_a_case_branch_that_can_fail_stays_conditional(engine_layout):
     """R3-F2. A `CASE` evaluates a branch only on the rows that reach it.
     The simplifier turned `CASE WHEN x = 0 THEN false ELSE CAST(s AS
     INTEGER) > 0 END` into `x != 0 AND CAST(s AS INTEGER) > 0`, which keeps
     the one cast but evaluates it on every row, and raised on `'abc'`,
     which no row demands. The guard tells an occurrence in a branch from
-    one evaluated on every row, so it keeps the `CASE` here, whether SQL or
-    `if_else` writes it."""
+    one evaluated on every row, so it keeps the `CASE` that `if_else`
+    writes here."""
     from ltseq.expr import if_else
 
     t = LTSeq.from_arrow(
         pa.table({"x": pa.array([0, 1], pa.int64()), "s": pa.array(["abc", "1"])})
     )
-    clause = "CASE WHEN x = 0 THEN false ELSE CAST(s AS INTEGER) > 0 END"
-    for kept in (
-        LTSeq._from_inner(t._inner.filter_where(clause)),
-        t.filter(lambda r: if_else(r.x == 0, False, r.s.cast("int32") > 0)),
-    ):
-        logical, _ = kept.explain_plan()
-        assert "CASE" in logical and "opaque_cast_Int32" in logical, logical
-        assert kept.to_arrow().column("x").to_pylist() == [1]
+    kept = t.filter(lambda r: if_else(r.x == 0, False, r.s.cast("int32") > 0))
+    logical, _ = kept.explain_plan()
+    assert "CASE" in logical and "opaque_cast_Int32" in logical, logical
+    assert kept.to_arrow().column("x").to_pylist() == [1]
 
 
 def test_a_case_nested_in_a_branch_stays_conditional(engine_layout):
@@ -492,11 +452,14 @@ def test_a_case_nested_in_a_branch_stays_conditional(engine_layout):
             }
         )
     )
-    clause = (
-        "CASE WHEN z THEN CASE WHEN (CASE WHEN x = 0 THEN false"
-        " ELSE CAST(s AS INTEGER) > 0 END) THEN 1 ELSE 0 END ELSE 0 END > 0"
+    from ltseq.expr import if_else
+
+    kept = t.filter(
+        lambda r: if_else(
+            r.z, if_else(if_else(r.x == 0, False, r.s.cast("int32") > 0), 1, 0), 0
+        )
+        > 0
     )
-    kept = LTSeq._from_inner(t._inner.filter_where(clause))
     logical, _ = kept.explain_plan()
     assert "THEN Boolean(false) ELSE opaque_cast_Int32" in logical, logical
     assert kept.to_arrow().column("x").to_pylist() == [1]
@@ -514,24 +477,28 @@ def timestamps(values):
 
 
 @pytest.mark.parametrize(
-    "clause, edge, rows",
+    "predicate, edge, rows",
     [
-        ("(ts + INTERVAL '1 day') = (ts + INTERVAL '1 day')", LAST, 2),
-        ("(ts + INTERVAL '1 day') IS NULL", LAST, 0),
-        ("(ts - INTERVAL '1 day') IS NOT NULL", FIRST, 2),
+        pytest.param(
+            lambda r: r.ts.dt.add(days=1) == r.ts.dt.add(days=1), LAST, 2, id="equal"
+        ),
+        pytest.param(lambda r: r.ts.dt.add(days=1).is_null(), LAST, 0, id="is_null"),
+        pytest.param(
+            lambda r: r.ts.dt.add(days=-1).is_not_null(), FIRST, 2, id="is_not_null"
+        ),
     ],
 )
-def test_temporal_arithmetic_that_fails_keeps_its_error(engine_layout, clause, edge, rows):
+def test_temporal_arithmetic_that_fails_keeps_its_error(engine_layout, predicate, edge, rows):
     """R6-F2. Arrow checks timestamp arithmetic even where integer
     arithmetic wraps: a day past the last timestamp, or before the first,
     raises. Read as infallible, `v = v` became TRUE and `v IS NULL` FALSE
     on a non-nullable `ts`, so the filter was removed, or the relation
     emptied, without evaluating `v`. Both now raise where a row is at the
     edge, and keep their value where every row has a day on either side."""
-    failing = LTSeq._from_inner(timestamps([edge, 0])._inner.filter_where(clause))
+    failing = timestamps([edge, 0]).filter(predicate)
     with pytest.raises(Exception, match="out of range"):
         failing.to_arrow()
-    fine = LTSeq._from_inner(timestamps([0, 1])._inner.filter_where(clause))
+    fine = timestamps([0, 1]).filter(predicate)
     assert fine.to_arrow().num_rows == rows
 
 
@@ -544,16 +511,16 @@ def decimals(values):
 
 
 @pytest.mark.parametrize(
-    "clause, rows",
+    "predicate, divides, rows",
     [
-        ("x / 2 > 0", 2),
-        ("(x / 2) = (x / 2)", 2),
-        ("(x / 2) IS NULL", 0),
-        ("(x / 2) IS NOT NULL", 2),
-        ("(x % 2) = (x % 2)", 2),
+        pytest.param(lambda r: r.x / 2 > 0, True, 2, id="greater"),
+        pytest.param(lambda r: (r.x / 2) == (r.x / 2), True, 2, id="equal"),
+        pytest.param(lambda r: (r.x / 2).is_null(), True, 0, id="is_null"),
+        pytest.param(lambda r: (r.x / 2).is_not_null(), True, 2, id="is_not_null"),
+        pytest.param(lambda r: (r.x % 2) == (r.x % 2), False, 2, id="remainder"),
     ],
 )
-def test_decimal_division_by_a_constant_keeps_its_error(engine_layout, clause, rows):
+def test_decimal_division_by_a_constant_keeps_its_error(engine_layout, predicate, divides, rows):
     """R7-F1. A decimal division scales its numerator before it divides,
     which overflows at `10**38 - 1` even when the divisor is 2. Read as
     infallible because its divisor is a safe constant, `v = v` became TRUE
@@ -562,15 +529,13 @@ def test_decimal_division_by_a_constant_keeps_its_error(engine_layout, clause, r
     overflow `x / 2 > 0` raises, and keeps its value where none overflows."""
     from decimal import Decimal
 
-    if "/" in clause:
-        failing = LTSeq._from_inner(
-            decimals([Decimal(10**38 - 1), Decimal(1)])._inner.filter_where(clause)
-        )
+    if divides:
+        failing = decimals([Decimal(10**38 - 1), Decimal(1)]).filter(predicate)
         logical, _ = failing.explain_plan()
         assert "Filter:" in logical and " / " in logical, logical
         with pytest.raises(Exception, match="(?i)overflow"):
             failing.to_arrow()
-    fine = LTSeq._from_inner(decimals([Decimal(2), Decimal(1)])._inner.filter_where(clause))
+    fine = decimals([Decimal(2), Decimal(1)]).filter(predicate)
     logical, _ = fine.explain_plan()
     assert "Filter:" in logical, logical
     assert fine.to_arrow().num_rows == rows
