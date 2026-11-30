@@ -37,9 +37,17 @@ import pyarrow.parquet as pq
 import pytest
 
 from ltseq import LTSeq
+from ltseq._testing import pinned_engine
 
 N_ROWS = 1_500_000
 N_USERS = 15_000
+
+# The engine splits each table's work into as many partitions as the CPU
+# count unless a layout is pinned, so a call's duration would depend on the
+# host: on a 3-core runner the release build finishes these workloads in
+# about 20 ms, under MIN_ELAPSED_S. Every table measured here is built at this
+# fixed count instead, so the floor does not depend on the machine.
+MEASURED_PARTITIONS = 8
 
 # A call shorter than this cannot be assessed (the heartbeat would not get a
 # chance to tick even with the GIL released). Failing loudly here means the
@@ -92,15 +100,17 @@ def single_rg_parquet_path(parquet_path, tmp_path_factory) -> str:
 @pytest.fixture
 def events(parquet_path) -> LTSeq:
     """Lazy Parquet-backed table: every terminal call re-decodes the file."""
-    return LTSeq.read_parquet(parquet_path).assume_sorted("userid", "eventtime")
+    with pinned_engine(target_partitions=MEASURED_PARTITIONS):
+        table = LTSeq.read_parquet(parquet_path)
+    return table.assume_sorted("userid", "eventtime")
 
 
 @pytest.fixture(scope="module")
 def events_mem(parquet_path) -> LTSeq:
     """In-memory table: exercises the DataFusion (non-Parquet) fallbacks."""
-    return LTSeq.from_arrow(pq.read_table(parquet_path)).assume_sorted(
-        "userid", "eventtime"
-    )
+    with pinned_engine(target_partitions=MEASURED_PARTITIONS):
+        table = LTSeq.from_arrow(pq.read_table(parquet_path))
+    return table.assume_sorted("userid", "eventtime")
 
 
 class Heartbeat:
@@ -235,9 +245,9 @@ def test_search_pattern_count_parquet_parallel_releases_gil(single_rg_parquet_pa
     # on the parallel path: over the eight-row-group file they take ~27 ms in a
     # release build, where the DataFusion fallback takes ~100 ms on in-memory
     # rows already.
-    events = LTSeq.read_parquet(single_rg_parquet_path).assume_sorted(
-        "userid", "eventtime"
-    )
+    with pinned_engine(target_partitions=MEASURED_PARTITIONS):
+        table = LTSeq.read_parquet(single_rg_parquet_path)
+    events = table.assume_sorted("userid", "eventtime")
     count = assert_releases_gil(
         lambda: events.search_pattern_count(
             lambda r: r.url.s.starts_with("landing/") & (r.value >= 0.0),
