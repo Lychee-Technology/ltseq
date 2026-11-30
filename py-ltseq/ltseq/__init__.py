@@ -1,5 +1,18 @@
 """LTSeq: Time-series friendly data transformation library."""
 
+from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
+from importlib.metadata import version as _distribution_version
+
+# The installed distribution's version (#328), read from its metadata so it
+# cannot drift from the wheel's. pyproject.toml and Cargo.toml state it, and
+# test_packaging.py checks that they agree. A source tree put on sys.path
+# without installing the distribution has no metadata to read.
+try:
+    __version__: str = _distribution_version("ltseq")
+except _PackageNotFoundError:
+    __version__ = "0+unknown"
+del _PackageNotFoundError, _distribution_version
+
 # Re-export core classes for backward compatibility
 from .core import LTSeq
 from .grouping import NestedTable

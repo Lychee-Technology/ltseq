@@ -3,15 +3,55 @@ requires = ["maturin>=1.14.1,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "py-ltseq"
+# The distribution is `ltseq`, the import name (OD-L2, #328). The source
+# directory `py-ltseq/`, the `ltseq_core` crate and the module name below are
+# internal names and stay. The version moves with Cargo.toml's at release
+# time (#333); `test_packaging.py` checks the two and `ltseq.__version__` agree.
+name = "ltseq"
 version = "0.1.0"
-description = "LTSeq: High-performance Ordered Sequence Algebra Engine."
-authors = [{name = "LTBase Team", email = "info@ltbase.dev"}]
+description = "Ordered sequence algebra for Python: window functions, sequential grouping and ordered search over Arrow tables."
+authors = [{name = "Lychee Technology Inc.", email = "info@ltbase.dev"}]
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.13"
+keywords = [
+    "sequence",
+    "time-series",
+    "window-functions",
+    "dataframe",
+    "arrow",
+    "datafusion",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Typing :: Typed",
+]
 dependencies = [
     "pyarrow>=25.0.1",
 ]
+
+[project.optional-dependencies]
+# `to_pandas()` and `from_pandas()` need pandas; the floor is the version
+# uv.lock pins and CI tests.
+pandas = ["pandas>=3.0.5"]
+
+[project.urls]
+Homepage = "https://github.com/Lychee-Technology/ltseq"
+Repository = "https://github.com/Lychee-Technology/ltseq"
+Issues = "https://github.com/Lychee-Technology/ltseq/issues"
+Changelog = "https://github.com/Lychee-Technology/ltseq/blob/main/CHANGELOG.md"
 
 [tool.maturin]
 # Key setting: place the Rust build artifact under the ltseq package as ltseq_core
