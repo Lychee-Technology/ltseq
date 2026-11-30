@@ -104,8 +104,17 @@ jobs:
       - name: Run pyright on typecheck tests
         run: uv run pyright py-ltseq/typecheck_tests
 
+      # The report is the reference the macOS run's skips are checked
+      # against (platform-skips).
       - name: Run tests
-        run: uv run pytest py-ltseq/tests/ -v
+        run: uv run pytest py-ltseq/tests/ -v -rs --junitxml=pytest-results.xml
+
+      - name: Upload the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: pytest-linux-py${{ matrix.python-version }}
+          path: pytest-results.xml
 
       - name: Check the tutorial Markdown matches the notebooks
         run: uv run python tutorials/render_markdown.py --check
@@ -121,9 +130,17 @@ jobs:
     # macOS is supported alongside Linux, and its file semantics differ:
     # extended ACLs, /dev/fd, F_FULLFSYNC, a new file taking its directory's
     # group. This job compiles and lints the macOS-only code, runs the Rust
-    # tests, and runs the writer tests, whose only skips may be Linux-only
-    # ones. macos-15 is Apple Silicon (arm64).
+    # tests, and runs the whole Python suite on the same Python versions as
+    # build-and-test (#329). macos-15 is Apple Silicon (arm64). The Rust
+    # steps do not depend on the Python version, so they run in the first
+    # entry only.
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.14"]
     runs-on: macos-15
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v7
 
@@ -133,12 +150,13 @@ jobs:
           components: clippy
 
       # As in build-and-test: Python first, named in PYO3_PYTHON for the
-      # cargo steps, and the runner image in the cache key (#401).
-      - name: Set up Python 3.13
+      # cargo steps, and the runner image and Python version in the cache
+      # key (#401).
+      - name: Set up Python ${{ matrix.python-version }}
         id: python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python-version }}
 
       - name: Name the runner image
         id: image
@@ -151,10 +169,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-
+          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-
 
       - name: Run clippy
+        if: matrix.python-version == '3.13'
         env:
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
         run: cargo clippy --all-targets -- -D warnings
@@ -164,6 +183,7 @@ jobs:
       # (#320). Planning now grows its stack (#335), and the tests run on a
       # 256 KiB thread through it, so they run here too.
       - name: Run Rust tests
+        if: matrix.python-version == '3.13'
         env:
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
         run: cargo test
@@ -182,16 +202,46 @@ jobs:
       - name: Import the package
         run: uv run --no-sync python -c "import ltseq, ltseq.ltseq_core; print(ltseq.__file__)"
 
-      - name: Run writer tests
-        run: |
-          uv run --no-sync pytest py-ltseq/tests/test_atomic_writers.py -v -rs --junitxml=writers.xml
-          uv run --no-sync python - <<'EOF'
-          import xml.etree.ElementTree as ET
-          skipped = [s.get("message", "") for s in ET.parse("writers.xml").iter("skipped")]
-          others = [m for m in skipped if "Linux" not in m]
-          assert not others, f"tests skipped on macOS: {others}"
-          print(f"{len(skipped)} Linux-only tests skipped")
-          EOF
+      # Every skip is listed (-rs). platform-skips checks them against the
+      # Linux run's: Linux-only tests (/proc descriptor links, POSIX ACLs,
+      # the LD_PRELOAD shim, mount namespaces) skip here with a reason that
+      # names Linux, and no other test may skip only here.
+      - name: Run tests
+        run: uv run --no-sync pytest py-ltseq/tests/ -v -rs --junitxml=pytest-results.xml
+
+      - name: Upload the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: pytest-macos-py${{ matrix.python-version }}
+          path: pytest-results.xml
+
+  platform-skips:
+    # A test may skip on macOS only when it also skipped on Linux, on the
+    # same Python version, or when its reason names a Linux-only facility
+    # (#329). The peak-memory harness is Linux-only too; it is deselected
+    # from both runs and has a job of its own.
+    needs: [build-and-test, macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.14"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v6
+        with:
+          name: pytest-linux-py${{ matrix.python-version }}
+          path: linux
+
+      - uses: actions/download-artifact@v6
+        with:
+          name: pytest-macos-py${{ matrix.python-version }}
+          path: macos
+
+      - name: Check the macOS skips
+        run: python3 tools/check_platform_skips.py linux/pytest-results.xml macos/pytest-results.xml
 
   memory-harness:
     # Peak-memory harness (#274): each run reads an input of ten budgets in a
