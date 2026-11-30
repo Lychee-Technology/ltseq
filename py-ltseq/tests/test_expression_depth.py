@@ -70,11 +70,39 @@ def nested_dict(depth):
     return node
 
 
+def smallest_stack(stack):
+    """``stack``, or the smallest thread stack the platform accepts when it
+    refuses ``stack``.
+
+    Linux on aarch64 refuses a stack smaller than glibc's
+    ``PTHREAD_STACK_MIN``, 128 KiB there (16 KiB on x86-64; macOS takes
+    16 KiB too), and CPython reports that as ``size not valid``. So a test
+    that asks for 64 KiB gets 128 KiB on that platform: the least it can
+    have, and still a small fraction of what ``guarded`` leaves its work,
+    so every guarded step still has to switch stacks. The platforms that
+    take the request keep it as it is."""
+    import threading
+
+    size = stack
+    while True:
+        try:
+            threading.stack_size(size)
+        except ValueError:
+            if size >= 1 << 20:
+                raise
+            size *= 2
+        else:
+            return size
+        finally:
+            threading.stack_size(0)
+
+
 def run_on_a_thread(stack, body):
-    """Run ``body`` on a thread of ``stack`` bytes, for the subprocess
-    scripts below. Returns the tracebacks of what escaped it, or a note that
-    it did not finish: an exception ends only the thread, and the script
-    must not then report ``ok`` (R2-F3 of #335's review)."""
+    """Run ``body`` on a thread of ``stack`` bytes (``smallest_stack`` of
+    it), for the subprocess scripts below. Returns the tracebacks of what
+    escaped it, or a note that it did not finish: an exception ends only the
+    thread, and the script must not then report ``ok`` (R2-F3 of #335's
+    review)."""
     import threading
     import traceback
 
@@ -89,7 +117,7 @@ def run_on_a_thread(stack, body):
         else:
             finished.append(True)
 
-    threading.stack_size(stack)
+    threading.stack_size(smallest_stack(stack))
     try:
         thread = threading.Thread(target=target)
         thread.start()
@@ -106,6 +134,18 @@ def test_run_on_a_thread_reports_what_escapes():
     (escaped,) = run_on_a_thread(256 << 10, fail)
     assert "RuntimeError: boom" in escaped
     assert run_on_a_thread(256 << 10, lambda: None) == []
+
+
+def test_smallest_stack_keeps_an_accepted_size():
+    import threading
+
+    # 2 MiB is above every platform's minimum. 64 KiB is taken as it is,
+    # except on aarch64 Linux, whose minimum is 128 KiB.
+    assert smallest_stack(2 << 20) == 2 << 20
+    assert threading.stack_size() == 0
+    small = smallest_stack(64 << 10)
+    assert small in (64 << 10, 128 << 10)
+    assert threading.stack_size() == 0
 
 
 def test_expression_at_the_limit_plans_and_runs(deep_recursion):
@@ -416,10 +456,12 @@ def test_cyclic_serialized_expression_raises_and_reused_subtree_plans():
 # them. When a later one fails to parse (or a later check fails), the earlier
 # ones are dropped, and dropping a deep one recurses through it: before
 # R2-F1 of #335's review that drop ran on the caller's thread and crashed a
-# 64 KiB one. Each case gives a valid expression at the limit, then one that
-# fails; the operation must raise, and a case marked `ok` may also succeed
-# (it drops its parsed expression after running). The script prints each
-# case before running it, so a crash names the case.
+# 64 KiB one. (aarch64 Linux takes no thread that small, so there it runs on
+# 128 KiB, the least it takes: `smallest_stack`.) Each case gives a valid
+# expression at the limit, then one that fails; the operation must raise,
+# and a case marked `ok` may also succeed (it drops its parsed expression
+# after running). The script prints each case before running it, so a crash
+# names the case.
 ERROR_PATH = textwrap.dedent(
     """
     import sys

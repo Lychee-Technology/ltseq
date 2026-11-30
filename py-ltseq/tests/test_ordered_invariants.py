@@ -281,3 +281,32 @@ class TestMultiBatchRegression:
 
         cs = t.cum_sum("v").to_pandas()["v_cumsum"]
         assert cs.tolist() == list(range(1, n + 1))
+
+    # The test above passed on 4 cores and failed on 3 (macOS arm64 runners):
+    # its partition count is the CPU count. Between the window that finds a
+    # group's first row and the running count of groups DataFusion may
+    # repartition and merge back by `cat` alone, which interleaves the rows
+    # of a run of equal `cat`, so the first row of a group could be counted
+    # after some of its rows, and they went to the group before it (#328's
+    # release suite: groups of 1001 and 999). These layouts all did.
+    @pytest.mark.parametrize(
+        "target_partitions, batch_size",
+        [(2, None), (3, None), (3, 4096), (4, 8192), (5, 4096), (11, 4096)],
+    )
+    def test_group_ordered_on_tied_sort_keys_at_any_layout(
+        self, tmp_path, engine_config, target_partitions, batch_size
+    ):
+        engine_config(target_partitions=target_partitions, batch_size=batch_size)
+        n = 50_000
+        run = 1_000
+        csv = tmp_path / "tied.csv"
+        with open(csv, "w") as f:
+            f.write("cat,v\n")
+            for i in range(n):
+                f.write(f"{i // run},1\n")
+
+        t = LTSeq.read_csv(str(csv)).assume_sorted("cat")
+        df = t.group_ordered(lambda r: r.cat).derive(lambda g: {"sz": g.count()}).to_pandas()
+        assert len(df) == n
+        assert df["cat"].tolist() == [i // run for i in range(n)]
+        assert (df["sz"] == run).all(), df["sz"].value_counts().to_dict()

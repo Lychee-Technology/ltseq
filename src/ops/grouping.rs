@@ -38,7 +38,7 @@ use crate::transpiler::window_native::{finalize_window_expr, pyexpr_to_window_ex
 use crate::types::{dict_to_py_expr, PyExpr};
 use crate::LTSeqTable;
 use datafusion::arrow::datatypes::{DataType, Schema as ArrowSchema};
-use datafusion::functions_window::expr_fn::lag;
+use datafusion::functions_window::expr_fn::{lag, row_number};
 use datafusion::logical_expr::expr::Sort;
 use datafusion::logical_expr::{Expr, Operator};
 use datafusion::prelude::*;
@@ -196,15 +196,33 @@ pub fn group_id_impl(
 
     // Deserialize grouping expression
     let py_expr = dict_to_py_expr(&grouping_expr)?;
-    let [boundary, id, count, rn] = free_names(
-        ["__boundary__", "__group_id__", "__group_count__", "__rn__"],
+    let [boundary, pos, id, count, rn] = free_names(
+        [
+            "__boundary__",
+            "__group_pos__",
+            "__group_id__",
+            "__group_count__",
+            "__rn__",
+        ],
         schema,
         avoid,
     );
     let names = GroupColumns { id, count, rn };
+    let working = WorkingColumns {
+        boundary: &boundary,
+        pos: &pos,
+    };
     let grouped =
-        crate::stack::planned(|| group_id_parsed(table, df, schema, py_expr, &boundary, &names))?;
+        crate::stack::planned(|| group_id_parsed(table, df, schema, py_expr, working, &names))?;
     Ok((grouped, names))
+}
+
+/// The columns [`group_id_parsed`] computes on the way and drops: the
+/// boundary flag, and the row's position in the declared order.
+#[derive(Clone, Copy)]
+struct WorkingColumns<'a> {
+    boundary: &'a str,
+    pos: &'a str,
 }
 
 /// [`group_id_impl`] once its expression is deserialized and its working
@@ -214,9 +232,10 @@ fn group_id_parsed(
     df: &Arc<DataFrame>,
     schema: &ArrowSchema,
     py_expr: PyExpr,
-    boundary: &str,
+    working: WorkingColumns<'_>,
     names: &GroupColumns,
 ) -> Result<LTSeqTable, LtseqError> {
+    let WorkingColumns { boundary, pos } = working;
     // NOTE: no linear-scan branch here. linear_scan_group_id returns a
     // METADATA-ONLY table (__group_id__/__group_count__/__rn__ without the
     // user columns) — sufficient for counting, so group_ordered_count_impl
@@ -278,6 +297,25 @@ fn group_id_parsed(
         .map(|f| Expr::Column(datafusion::common::Column::new_unqualified(f.name())))
         .collect();
     select_exprs.push(boundary_expr.alias(boundary));
+    // The row's position in the declared order, numbered in the window node
+    // that computes the boundary's LAG, so over the very order the boundary
+    // read. The declared sort keys may tie (`assume_sorted("cat")` over runs
+    // of equal `cat`), and a later window node does not keep the order of
+    // tied rows: DataFusion may repartition between two window nodes and
+    // merge the partitions back by the sort keys alone, which interleaves
+    // tied rows from different partitions. A running sum over the keys alone
+    // then counted a group's boundary row after some of the group's own
+    // rows, which went to the group before it (a group of 1001 rows next to
+    // one of 999 on a 3-partition session). Ordering the later windows by
+    // the keys and this position makes their order total, and the one the
+    // boundary was computed over.
+    let pos_expr = row_number()
+        .order_by(order_by.clone())
+        .build()
+        .map_err(|e| LtseqError::Runtime(format!("Failed to build row_number window: {}", e)))?;
+    select_exprs.push(pos_expr.alias(pos));
+    let mut total_order = order_by.clone();
+    total_order.push(column(pos).sort(true, false));
 
     // Each window function is staged under a name no input column has
     // (`select_windowed`, #346).
@@ -291,7 +329,6 @@ fn group_id_parsed(
     //   __group_count__ = COUNT(*) OVER (PARTITION BY __group_id__)
     //   __rn__ = ROW_NUMBER() OVER (PARTITION BY __group_id__)
     use datafusion::functions_aggregate::expr_fn::{count, sum};
-    use datafusion::functions_window::expr_fn::row_number;
     use datafusion::logical_expr::expr::{Case, WindowFunction, WindowFunctionParams};
     use datafusion::logical_expr::{
         WindowFrame, WindowFrameBound, WindowFrameUnits, WindowFunctionDefinition,
@@ -329,7 +366,8 @@ fn group_id_parsed(
                 // empty ORDER BY the running sum follows physical order,
                 // which is unstable on multi-partition plans. The Python
                 // entry guard guarantees sort_specs is non-empty here.
-                order_by: order_by.clone(),
+                // Tied rows keep the boundary's order (`pos` above).
+                order_by: total_order.clone(),
                 window_frame: group_id_frame,
                 filter: None,
                 null_treatment: None,
@@ -349,6 +387,7 @@ fn group_id_parsed(
         .iter()
         .map(|f| Expr::Column(datafusion::common::Column::new_unqualified(f.name())))
         .collect();
+    step3a_exprs.push(column(pos));
     step3a_exprs.push(group_id_expr.alias(&names.id));
 
     let df_with_group_id = select_windowed(df_with_boundary, step3a_exprs)
@@ -386,7 +425,7 @@ fn group_id_parsed(
     // order, not the physical partition order (issue #125).
     let rn_expr = row_number()
         .partition_by(vec![group_id_col])
-        .order_by(order_by.clone())
+        .order_by(total_order)
         .build()
         .map_err(|e| LtseqError::Runtime(format!("Failed to build row_number window: {}", e)))?;
 
