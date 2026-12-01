@@ -12,8 +12,21 @@ The run-history figures the issue asks for (at least ten recent runs per
 workflow, queue and execution time, warm and cold caches, cache transfers,
 runner minutes, first useful feedback, P50 and P95) come from GitHub's
 Actions API and job logs. The change that added this page was made without
-any GitHub credential, so **none of those figures are in it**: none were
-read, and none are estimated here. What the change provides instead:
+a GitHub credential, so the operator collected them with a read-only token,
+using `tools/ci_baseline.py` at commit `c29a31c`, on 2026-12-01. They
+are published on #434, unedited and split in two only for GitHub's comment
+size limit:
+
+- [part 1](https://github.com/Lychee-Technology/ltseq/issues/434#issuecomment-7305570734):
+  the CI workflow;
+- [part 2](https://github.com/Lychee-Technology/ltseq/issues/434#issuecomment-7305571335):
+  the Release and macOS-probe workflows, the Actions caches, and the
+  rulesets and branch protection.
+
+[Collected baseline](#collected-baseline-2026-12-01) below lists the exact
+runs and head commits each of those groups was computed from, corrects
+their run kinds, and records the limitations of the collection. This page
+itself repeats none of the figures. The change also provides:
 
 - `tools/ci_baseline.py`, which collects them from GitHub and computes
   every figure the issue lists from the raw data it saves, so that anyone
@@ -27,8 +40,110 @@ read, and none are estimated here. What the change provides instead:
   measurement of each step of the Linux job on one machine, which shows
   where the time is likely to go but is not a CI measurement.
 
-The rulesets and branch protection were not inspected for the same reason;
-`collect` records them (or the HTTP status that refused them).
+## Collected baseline (2026-12-01)
+
+The operator ran `collect --repo Lychee-Technology/ltseq --runs 10 --junit
+--out ci-baseline/`, then `report ci-baseline/`, at commit `c29a31c`. The
+raw directory (77 MB with logs and JUnit reports) stays on the operator's
+machine and is not published. Its runs can be read again through the API
+by the run IDs below, as long as GitHub keeps them. Their logs and
+artifacts expire sooner.
+
+### Run kinds in the published report
+
+The collector at `c29a31c` labelled every push to a ref other than `main`
+as a tag. The groups the published report heads `tag` are pushes to
+branches, as the workflow file of each run's own head commit shows (a
+workflow whose `push` trigger lists only `branches` does not run on a
+tag). No tag push appears anywhere in the collection: the Release workflow,
+which a version tag runs, counted no push outside `main`.
+
+- `CI · tag · CPU (ubuntu-latest) + Docker CPU Image + GPU Build` (group 5
+  below) is ten pushes to the `cudf` branch, from March and April 2026. The
+  `ci.yml` of each of those commits runs on `push: branches: [main, cudf]`,
+  not on tags. It is the old CPU/GPU workflow, not the current matrix.
+- The two `macOS writer probe (#259, temporary) · tag` groups (8 and 9)
+  are pushes to `scratch/259-macos-probe`. The checkout step of their logs
+  fetched that branch, and the `probe.yml` of both commits runs only on
+  `push: branches: [scratch/259-macos-probe]`.
+
+Re-running today's `report --provenance` on the same directory gives these
+kinds without any change to the data: the probe runs read `branch`, from
+their logs. The `cudf` runs read `push-unknown`: their logs have expired,
+and the directory predates `refs.json`. None reads `tag`. The coverage
+rows the published report shows as `CI · tag` (11 available, 180 scanned)
+and `macOS writer probe · tag` (2 available) are the query of every push
+to a ref other than `main`.
+
+### Runs and head commits per group
+
+| Group | Workflow · kind (corrected) · matrix | Runs |
+| --- | --- | --- |
+| 1 | CI · main · current matrix: `build-and-test (3.13)`, `(3.14)`, `macos (3.13)`, `(3.14)`, `memory-harness`, `platform-skips (3.13)`, `(3.14)` | 1 |
+| 2 | CI · main · previous matrix: `build-and-test (3.13)`, `(3.14)`, `macos`, `memory-harness` | 9 |
+| 3 | CI · pr · current matrix | 3 |
+| 4 | CI · pr · previous matrix | 7 |
+| 5 | CI · push to `cudf` (published as `tag`) · `CPU (ubuntu-latest)`, `Docker CPU Image`, `GPU Build` | 10 |
+| 6 | Release · pr · `cp` and `abi3` wheels and tests on four platforms, `sdist`, both publish jobs | 5 |
+| 7 | Release · pr · the same without the `abi3` entries | 1 |
+| 8 | macOS writer probe · push to `scratch/259-macos-probe` (published as `tag`) · `bench (macos-15)`, `bench (ubuntu-latest, --shim)`, `probe` | 1 |
+| 9 | macOS writer probe · push to `scratch/259-macos-probe` (published as `tag`) · `probe` | 1 |
+
+| Group | Run | Attempt | Ref | Head commit | Conclusion |
+| --- | --- | --- | --- | --- | --- |
+| 1 | [46590427390](https://github.com/Lychee-Technology/ltseq/actions/runs/46590427390) | 1 | `main` | `9c611d706c75bb35dcd087c9c06161239c4027dd` | success |
+| 2 | [46063569342](https://github.com/Lychee-Technology/ltseq/actions/runs/46063569342) | 1 | `main` | `3773e844fedc8abdd8ce8cca03c87d0e3d5b9e82` | success |
+| 2 | [46090091372](https://github.com/Lychee-Technology/ltseq/actions/runs/46090091372) | 1 | `main` | `cb4fd5829957f88817b90f7ac77431a9f23ca835` | success |
+| 2 | [46161065667](https://github.com/Lychee-Technology/ltseq/actions/runs/46161065667) | 1 | `main` | `ca59086f848e295276d7eea01a46da0fcf0d566e` | success |
+| 2 | [46222161892](https://github.com/Lychee-Technology/ltseq/actions/runs/46222161892) | 1 | `main` | `738af10a4f39431b9b871abc4eb34777ce155430` | success |
+| 2 | [46239321830](https://github.com/Lychee-Technology/ltseq/actions/runs/46239321830) | 1 | `main` | `e43c47a6b933ecb3ed3c157c039d5d1c2ef57725` | success |
+| 2 | [46319524464](https://github.com/Lychee-Technology/ltseq/actions/runs/46319524464) | 1 | `main` | `ab7b37e76cf919b5cf4d7c9c4a8786a6388f950a` | success |
+| 2 | [46337851057](https://github.com/Lychee-Technology/ltseq/actions/runs/46337851057) | 1 | `main` | `8df7904394dfbd2e222f762a169ae5dac90caa49` | success |
+| 2 | [46502560284](https://github.com/Lychee-Technology/ltseq/actions/runs/46502560284) | 1 | `main` | `48b7b5192aff9fb0cba22be542f023fd52ee176c` | success |
+| 2 | [46535770932](https://github.com/Lychee-Technology/ltseq/actions/runs/46535770932) | 1 | `main` | `b0ae34eaff0330591a8471faed8ac07654d95b07` | success |
+| 3 | [46540892949](https://github.com/Lychee-Technology/ltseq/actions/runs/46540892949) | 1 | `autoforge/329` | `95c02d639d9dbf0e405b9c3654b67d0d3b8766a5` | success |
+| 3 | [46544080057](https://github.com/Lychee-Technology/ltseq/actions/runs/46544080057) | 1 | `autoforge/329` | `5153269e21deeb892bf05e0c9504d9bbccb29c57` | success |
+| 3 | [46544448531](https://github.com/Lychee-Technology/ltseq/actions/runs/46544448531) | 1 | `autoforge/329` | `f28d1f3ea7b2d144783a645ea335ae2475399643` | success |
+| 4 | [46299617601](https://github.com/Lychee-Technology/ltseq/actions/runs/46299617601) | 1 | `autoforge/167` | `ac993db1d948730b69e0dae9ef99cf2533712107` | success |
+| 4 | [46323459120](https://github.com/Lychee-Technology/ltseq/actions/runs/46323459120) | 1 | `autoforge/348` | `fe9e95aa9118883d9c1e490b53e3e521047baf69` | success |
+| 4 | [46324133355](https://github.com/Lychee-Technology/ltseq/actions/runs/46324133355) | 1 | `autoforge/348` | `e16f5bad83d94d734363311fb7c90fbfaee3532a` | success |
+| 4 | [46348459214](https://github.com/Lychee-Technology/ltseq/actions/runs/46348459214) | 1 | `autoforge/328` | `2b5301a90adb5909066e7637da29be5ee76ee3ea` | success |
+| 4 | [46351668786](https://github.com/Lychee-Technology/ltseq/actions/runs/46351668786) | 1 | `autoforge/328` | `62ce6b1f3c2f32e3f39d3b3de398228d0aff269c` | success |
+| 4 | [46379139488](https://github.com/Lychee-Technology/ltseq/actions/runs/46379139488) | 1 | `autoforge/328` | `6892622e596be225149496512dd9ce360f753fea` | success |
+| 4 | [46502825486](https://github.com/Lychee-Technology/ltseq/actions/runs/46502825486) | 1 | `gil-test-pinned-partitions` | `baac1149c41e9771cfdd8fc24205646f0547803d` | success |
+| 5 | [22775893173](https://github.com/Lychee-Technology/ltseq/actions/runs/22775893173) | 1 | `cudf` | `ca50f44ef43a3f37f019dc3d15622c32cfcb4b87` | failure |
+| 5 | [22779787900](https://github.com/Lychee-Technology/ltseq/actions/runs/22779787900) | 1 | `cudf` | `faf8fdf6c27a8544bfe60fac0d42b000f34528ae` | success |
+| 5 | [22779904772](https://github.com/Lychee-Technology/ltseq/actions/runs/22779904772) | 1 | `cudf` | `a52d7e652969da3e25101c94c50ecd4ff1130567` | success |
+| 5 | [24224880410](https://github.com/Lychee-Technology/ltseq/actions/runs/24224880410) | 1 | `cudf` | `194e4cf6a9ecbebb99fd0640c5ffa4a5756e9d49` | failure |
+| 5 | [24226509132](https://github.com/Lychee-Technology/ltseq/actions/runs/24226509132) | 1 | `cudf` | `a01a2957c09219eb584897a69a1054234b931ed1` | failure |
+| 5 | [24226600960](https://github.com/Lychee-Technology/ltseq/actions/runs/24226600960) | 1 | `cudf` | `93a226007e7a36c35837ee5ecea0156f5a017f07` | failure |
+| 5 | [24227391037](https://github.com/Lychee-Technology/ltseq/actions/runs/24227391037) | 1 | `cudf` | `a6debee0c2696e10430511794e5b8194637de2fc` | failure |
+| 5 | [24228477506](https://github.com/Lychee-Technology/ltseq/actions/runs/24228477506) | 1 | `cudf` | `7b5c1eaf97df334a1e3c5860d367c4eda57f6047` | failure |
+| 5 | [24230738529](https://github.com/Lychee-Technology/ltseq/actions/runs/24230738529) | 1 | `cudf` | `3229a65a06d98fdea3801f00985bc5ba6c82976a` | failure |
+| 5 | [24230870814](https://github.com/Lychee-Technology/ltseq/actions/runs/24230870814) | 1 | `cudf` | `1ede42e40cbd4dc6000d4aaf3228c76617e9eb09` | success |
+| 6 | [46351668780](https://github.com/Lychee-Technology/ltseq/actions/runs/46351668780) | 1 | `autoforge/328` | `62ce6b1f3c2f32e3f39d3b3de398228d0aff269c` | failure |
+| 6 | [46379139300](https://github.com/Lychee-Technology/ltseq/actions/runs/46379139300) | 2 | `autoforge/328` | `6892622e596be225149496512dd9ce360f753fea` | success |
+| 6 | [46540892922](https://github.com/Lychee-Technology/ltseq/actions/runs/46540892922) | 1 | `autoforge/329` | `95c02d639d9dbf0e405b9c3654b67d0d3b8766a5` | failure |
+| 6 | [46544080111](https://github.com/Lychee-Technology/ltseq/actions/runs/46544080111) | 1 | `autoforge/329` | `5153269e21deeb892bf05e0c9504d9bbccb29c57` | failure |
+| 6 | [46544448413](https://github.com/Lychee-Technology/ltseq/actions/runs/46544448413) | 3 | `autoforge/329` | `f28d1f3ea7b2d144783a645ea335ae2475399643` | failure |
+| 7 | [46348459267](https://github.com/Lychee-Technology/ltseq/actions/runs/46348459267) | 1 | `autoforge/328` | `2b5301a90adb5909066e7637da29be5ee76ee3ea` | failure |
+| 8 | [39523192101](https://github.com/Lychee-Technology/ltseq/actions/runs/39523192101) | 1 | `scratch/259-macos-probe` | `148c07a170d7e5bad0ffae730e647a30f3ef7ecf` | success |
+| 9 | [39520661712](https://github.com/Lychee-Technology/ltseq/actions/runs/39520661712) | 1 | `scratch/259-macos-probe` | `89616fae9d5687b82054bec7dc7669b6874a40d5` | success |
+
+### Limitations of this collection
+
+- `main` had one run of the current matrix (group 1), so its figures are
+  one run's. The pull-request runs of #329's branch (group 3) are the rest
+  of the current matrix's data. The earlier groups are a different matrix
+  and are reported apart.
+- The logs of the `cudf` runs returned HTTP 410 (expired), and some Release
+  job logs HTTP 404, so their cache, compile and pytest figures are `n/a`.
+- A Release run is reported by its latest attempt (attempts 2 and 3 of two
+  runs above).
+- Rulesets and the rules that apply to `main` read as empty lists. Classic
+  branch protection on `main` returned HTTP 404. GitHub returns 404 both
+  for an unprotected branch and for a token without admin rights on the
+  repository, so the collection cannot tell which applies here.
 
 ## Collecting the baseline
 
@@ -39,15 +154,23 @@ Export a token that can read the repository's Actions data as `GH_TOKEN`
 python tools/ci_baseline.py collect \
     --repo Lychee-Technology/ltseq --runs 10 --junit --out ci-baseline/
 python tools/ci_baseline.py report ci-baseline/ > ci-baseline/report.md
+python tools/ci_baseline.py report ci-baseline/ --provenance > ci-baseline/provenance.md
 ```
 
+`--out` must be a new or empty directory; `collect` refuses any other
+before reading anything, so a second collection never mixes with an
+earlier one. `meta.json` lists the runs collected (`run_ids`), and `report`
+reads those and no others.
+
 `collect` keeps, per workflow, the latest `--runs` completed runs of each
-kind (push to `main`, pull request, tag, manual, any other event), with their jobs and
+kind (push to `main`, pull request, push to a tag, push to another branch,
+push of unknown ref type, manual, any other event), with their jobs and
 steps, every job's log, the `pytest-*` JUnit artifacts (`--junit`), the
 repository's Actions caches and cache usage, its rulesets, the rules that
 apply to `main` and `main`'s branch protection. Each kind is read on a
 query of its own (`event=push&branch=main`, `event=pull_request`, every
-push for tags, `event=workflow_dispatch`, then every run for other events),
+push for the pushes to other refs, `event=workflow_dispatch`, then every
+run for other events),
 each with its own `--max-scan` budget (default 300 runs), so a busy kind
 cannot crowd out a quiet one. `scan.json` and the report's *Collection
 coverage* table record per workflow and kind how many runs were kept, how
@@ -55,6 +178,19 @@ many the API holds, how many were read and why reading stopped; a kind
 whose budget, or the API's 1000-run limit on a filtered list, ran out
 before its history ended is marked truncated rather than reported as
 having no more runs.
+
+A run record names a push's ref (`head_branch`) but not whether it is a
+tag or a branch. `collect` therefore saves the repository's tags and
+branches as they stand (`refs.json`). `report` takes a push's type from the
+ref the run's checkout step fetched (`refs/tags/…` or
+`refs/remotes/origin/…` in its log), else from `refs.json`, and otherwise
+calls it `push-unknown`, never a tag. A branch deleted since the run, with
+its log expired, is unknown.
+
+`report` lists, for each group, every run it holds: the run (linked), its
+attempt, event, ref, where its ref type came from, its full head commit,
+when it was created and how it ended. `--provenance` prints only that, with
+the coverage and the rules, small enough to publish beside the figures.
 
 `report` groups runs by workflow, kind and *matrix identity*: the sorted
 full names of the run's jobs, e.g. `build-and-test (3.13) + build-and-test
@@ -245,9 +381,10 @@ not show by how much.
 ## Proposed targets
 
 These are proposals for #433 to adopt or change, not measurements. Their
-numbers are relative because the baseline they are relative to has not
-been collected yet; each becomes absolute once `collect` has run on ten
-runs of the current matrix.
+numbers are relative because the collected baseline holds one `main` run
+and three pull-request runs of the current matrix (see
+[Limitations of this collection](#limitations-of-this-collection)); each
+becomes absolute once `collect` has run on ten runs of the current matrix.
 
 - Pull-request first useful feedback, P50 and P95: halve both against the
   baseline.
@@ -269,7 +406,9 @@ the suite in parallel needs the node ID above made deterministic first.
 
 ## Limitations
 
-- No GitHub figure in this page: they need `collect` run with a token.
+- This page repeats no GitHub figure. They are in the two comments on #434
+  linked above, with the provenance and limitations listed under
+  [Collected baseline](#collected-baseline-2026-12-01).
 - The local run is one machine and one run, cold `target/`, warm registry,
   on a machine other work shared; the suite's per-test times are from a
   parallel run and inflated by contention.
