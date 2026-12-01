@@ -32,8 +32,11 @@ The rulesets and branch protection were not inspected for the same reason;
 
 ## Collecting the baseline
 
+Export a token that can read the repository's Actions data as `GH_TOKEN`
+(or `GITHUB_TOKEN`), for example the output of `gh auth token`, then:
+
 ```bash
-GH_TOKEN=$(gh auth token) python tools/ci_baseline.py collect \
+python tools/ci_baseline.py collect \
     --repo Lychee-Technology/ltseq --runs 10 --junit --out ci-baseline/
 python tools/ci_baseline.py report ci-baseline/ > ci-baseline/report.md
 ```

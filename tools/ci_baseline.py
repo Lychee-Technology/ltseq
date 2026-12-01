@@ -1,9 +1,11 @@
 """Collect and summarise a baseline of this repository's GitHub Actions runs (#434).
 
 Two steps, so that the numbers in a report can be recomputed from the data
-they came from:
+they came from. `collect` reads its token from the `GH_TOKEN` (or
+`GITHUB_TOKEN`) environment variable, for example the output of
+`gh auth token`:
 
-    GH_TOKEN=$(gh auth token) python tools/ci_baseline.py collect \\
+    python tools/ci_baseline.py collect \\
         --repo Lychee-Technology/ltseq --runs 10 --out ci-baseline/
     python tools/ci_baseline.py report ci-baseline/ > ci-baseline/report.md
 
