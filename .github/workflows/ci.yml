@@ -50,7 +50,8 @@ jobs:
       # pyo3 is built for the interpreter it finds, so each Python version
       # keeps a target directory of its own, and so does each runner image.
       # cache-hit is "true" on the primary key, "false" on a restore key,
-      # and empty when nothing was restored; the last step logs it (#434).
+      # and empty when nothing was restored; the last step logs it with the
+      # step's outcome, so a step that never ran is not counted cold (#434).
       - name: Cache Cargo
         id: cargo-cache
         uses: actions/cache@v6
@@ -152,12 +153,21 @@ jobs:
       - name: Record the cargo cache state and size
         if: always()
         env:
+          CACHE_OUTCOME: ${{ steps.cargo-cache.outcome }}
           CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
         run: |
           rm -rf target/cargo-timings
-          case "$CACHE_HIT" in true) state=exact ;; false) state=partial ;; *) state=cold ;; esac
+          # Only a cache step that ran can be cold: one skipped after an
+          # earlier failure is unattempted, one that failed is unknown.
+          case "$CACHE_OUTCOME:$CACHE_HIT" in
+            success:true) state=exact ;;
+            success:false) state=partial ;;
+            success:) state=cold ;;
+            skipped:* | :*) state=unattempted ;;
+            *) state=unknown ;;
+          esac
           kib() { if [ -e "$1" ]; then du -sk "$1" | cut -f1; else echo 0; fi; }
-          line="ci-metrics: cargo-cache=$state target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git)"
+          line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git)"
           echo "$line"
           echo "\`$line\`" >> "$GITHUB_STEP_SUMMARY"
 
@@ -198,7 +208,8 @@ jobs:
         run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
 
       # cache-hit is "true" on the primary key, "false" on a restore key,
-      # and empty when nothing was restored; the last step logs it (#434).
+      # and empty when nothing was restored; the last step logs it with the
+      # step's outcome, so a step that never ran is not counted cold (#434).
       - name: Cache Cargo
         id: cargo-cache
         uses: actions/cache@v6
@@ -266,12 +277,21 @@ jobs:
       - name: Record the cargo cache state and size
         if: always()
         env:
+          CACHE_OUTCOME: ${{ steps.cargo-cache.outcome }}
           CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
         run: |
           rm -rf target/cargo-timings
-          case "$CACHE_HIT" in true) state=exact ;; false) state=partial ;; *) state=cold ;; esac
+          # Only a cache step that ran can be cold: one skipped after an
+          # earlier failure is unattempted, one that failed is unknown.
+          case "$CACHE_OUTCOME:$CACHE_HIT" in
+            success:true) state=exact ;;
+            success:false) state=partial ;;
+            success:) state=cold ;;
+            skipped:* | :*) state=unattempted ;;
+            *) state=unknown ;;
+          esac
           kib() { if [ -e "$1" ]; then du -sk "$1" | cut -f1; else echo 0; fi; }
-          line="ci-metrics: cargo-cache=$state target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git)"
+          line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git)"
           echo "$line"
           echo "\`$line\`" >> "$GITHUB_STEP_SUMMARY"
 
@@ -318,7 +338,8 @@ jobs:
         run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
 
       # cache-hit is "true" on the primary key, "false" on a restore key,
-      # and empty when nothing was restored; the last step logs it (#434).
+      # and empty when nothing was restored; the last step logs it with the
+      # step's outcome, so a step that never ran is not counted cold (#434).
       - name: Cache Cargo
         id: cargo-cache
         uses: actions/cache@v6
@@ -358,10 +379,19 @@ jobs:
       - name: Record the cargo cache state and size
         if: always()
         env:
+          CACHE_OUTCOME: ${{ steps.cargo-cache.outcome }}
           CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
         run: |
-          case "$CACHE_HIT" in true) state=exact ;; false) state=partial ;; *) state=cold ;; esac
+          # Only a cache step that ran can be cold: one skipped after an
+          # earlier failure is unattempted, one that failed is unknown.
+          case "$CACHE_OUTCOME:$CACHE_HIT" in
+            success:true) state=exact ;;
+            success:false) state=partial ;;
+            success:) state=cold ;;
+            skipped:* | :*) state=unattempted ;;
+            *) state=unknown ;;
+          esac
           kib() { if [ -e "$1" ]; then du -sk "$1" | cut -f1; else echo 0; fi; }
-          line="ci-metrics: cargo-cache=$state target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git)"
+          line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git)"
           echo "$line"
           echo "\`$line\`" >> "$GITHUB_STEP_SUMMARY"

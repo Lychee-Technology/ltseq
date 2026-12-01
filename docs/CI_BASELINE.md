@@ -42,14 +42,30 @@ python tools/ci_baseline.py report ci-baseline/ > ci-baseline/report.md
 ```
 
 `collect` keeps, per workflow, the latest `--runs` completed runs of each
-kind (push to `main`, pull request, tag, manual), with their jobs and
+kind (push to `main`, pull request, tag, manual, any other event), with their jobs and
 steps, every job's log, the `pytest-*` JUnit artifacts (`--junit`), the
 repository's Actions caches and cache usage, its rulesets, the rules that
-apply to `main` and `main`'s branch protection. `report` groups runs by
-workflow, kind and *matrix shape* (the job families and how many matrix
-entries each ran, e.g. `build-and-test×2 + macos×2 + memory-harness +
-platform-skips×2`), so runs from before and after a matrix change are never
-pooled. Cancelled runs are counted but not timed. A figure the data does
+apply to `main` and `main`'s branch protection. Each kind is read on a
+query of its own (`event=push&branch=main`, `event=pull_request`, every
+push for tags, `event=workflow_dispatch`, then every run for other events),
+each with its own `--max-scan` budget (default 300 runs), so a busy kind
+cannot crowd out a quiet one. `scan.json` and the report's *Collection
+coverage* table record per workflow and kind how many runs were kept, how
+many the API holds, how many were read and why reading stopped; a kind
+whose budget, or the API's 1000-run limit on a filtered list, ran out
+before its history ended is marked truncated rather than reported as
+having no more runs.
+
+`report` groups runs by workflow, kind and *matrix identity*: the sorted
+full names of the run's jobs, e.g. `build-and-test (3.13) + build-and-test
+(3.14) + macos (3.13) + macos (3.14) + memory-harness + platform-skips
+(3.13) + platform-skips (3.14)`. GitHub names a matrix job after its job
+id and all its matrix values unless the workflow sets `name:` (none of
+`ci.yml`'s matrix jobs does), so a matrix that swaps one Python version for
+another keeps its size but not its identity, and the two are not pooled.
+A run holding two jobs of the same name (a `name:` that leaves out a matrix
+value) cannot be split by the API; the report marks its group ambiguous.
+Cancelled runs are counted but not timed. A figure the data does
 not contain prints as `n/a`. The module docstring defines each figure; in
 short:
 
@@ -60,7 +76,7 @@ short:
 | Wall | last job `completed_at` − run `created_at` |
 | First useful feedback | first failed job's `completed_at` − run `created_at`; for a green run, the wall time |
 | Runner minutes | per job, execution rounded up to the minute; summed per runner OS, no multiplier |
-| Cache state | `exact` (primary key restored), `partial` (a restore key), `cold` (nothing) |
+| Cache state | `exact` (primary key restored), `partial` (a restore key), `cold` (the cache step ran and restored nothing); from the `ci-metrics:` line also `unattempted` (the cache step was skipped, e.g. after a failed checkout) and `unknown` (the cache step failed or was cancelled), which are never counted as cold |
 | Crates built | `Compiling` plus `Checking` lines per cargo step of the log |
 
 The logs and artifacts expire after the repository's retention period (90
@@ -84,7 +100,8 @@ matrix entry or required check changed.
   its node ID.
 - The last step of each job that restores the cargo cache prints a
   `ci-metrics:` line with the cache state, from `actions/cache`'s own
-  `cache-hit` output, and the size of `target/`, `~/.cargo/registry` and
+  `cache-hit` output and the cache step's outcome (so a cache step skipped
+  after an earlier failure reads `unattempted`, not `cold`), and the size of `target/`, `~/.cargo/registry` and
   `~/.cargo/git`, both to the log, where `report` reads it, and to the
   job summary.
 
@@ -119,14 +136,14 @@ fat LTO) and the `manylinux` and Intel macOS wheels are built only when
 sound because they do not depend on the Python version; the code under
 `cfg(target_os = "macos")` is linted only by the macOS job.
 
-Matrix history that the grouping by shape has to separate: the 3.14 entry
+Matrix history that the grouping by matrix identity has to separate: the 3.14 entry
 was added in #254 (2026-11-07), the cargo cache key gained the runner
 image and Python version in #401 (2026-11-17, every cache went cold), and
 the macOS and `platform-skips` jobs were added in #329 (2026-11-30, the
 start commit itself). So when this baseline was started, `main` had at
 most one run of the current matrix, the one for the start commit: ten of
 them accumulate only as more pull requests merge, and until then the
-pull-request runs of #329's branch are most of the data for that shape.
+pull-request runs of #329's branch are most of the data for that matrix.
 
 ## Critical path
 

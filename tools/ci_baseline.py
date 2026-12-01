@@ -10,8 +10,12 @@ they came from. `collect` reads its token from the `GH_TOKEN` (or
     python tools/ci_baseline.py report ci-baseline/ > ci-baseline/report.md
 
 `collect` reads, through the GitHub REST API, the latest completed runs of
-every workflow, at least `--runs` of each kind (push to the default branch,
-pull request, tag, manual) where that many exist, with each run's jobs,
+every workflow, `--runs` of each kind (push to the default branch, pull
+request, tag, manual, and any other event) where that many exist. Each kind
+is paged through on its own query, with its own `--max-scan` budget, so a
+busy kind cannot crowd out a quiet one; `scan.json` records per workflow
+and kind how many runs were kept, how many the API holds, and whether the
+budget ran out before `--runs` were found. It saves each run's jobs,
 steps, artifacts and, unless `--no-logs`, each job's log. With `--junit` it
 also downloads the pytest JUnit reports the runs uploaded. It records the
 repository's Actions caches, rulesets and branch protection as far as the
@@ -19,7 +23,8 @@ token may read them. Everything is written as raw JSON (and logs as text)
 under the output directory; nothing is summarised yet.
 
 `report` reads that directory and prints Markdown: per workflow, run kind
-and matrix shape, the queue time, execution time, wall time, time to first
+and matrix identity (the sorted full names of the run's jobs, which carry
+their matrix values; see `matrix_shape`), the queue time, execution time, wall time, time to first
 useful feedback and runner minutes, as P50 and P95; per job, the same for
 each step, the cargo cache state (cold, partial or exact hit) and the bytes
 it restored and saved, and how many crates each cargo invocation compiled;
@@ -115,15 +120,29 @@ def job_family(name: str) -> str:
 
 
 def matrix_shape(jobs: list[dict[str, Any]]) -> str:
-    """The run's job layout, so runs of an older or newer matrix are not pooled.
+    """The run's matrix identity, so runs of an older or newer matrix are not pooled.
 
-    "build-and-test×2 + macos×2 + platform-skips×2" names each job family and
-    how many matrix entries it ran.
+    It is every job's full name, sorted: "build-and-test (3.13) +
+    build-and-test (3.14) + memory-harness". GitHub names a matrix job
+    after its job id and all of its matrix values unless the workflow sets
+    `name:`, so two runs share an identity only when they ran the same
+    entries: a matrix that swaps 3.13 for 3.15 keeps its size but not its
+    identity. A name that occurs more than once in a run (a `name:` that
+    leaves a matrix value out) is marked "×n"; such entries cannot be told
+    apart from the API, which `ambiguous_jobs` reports.
     """
     counts: dict[str, int] = defaultdict(int)
     for job in jobs:
-        counts[job_family(job["name"])] += 1
-    return " + ".join(f"{fam}×{n}" if n > 1 else fam for fam, n in sorted(counts.items()))
+        counts[job["name"]] += 1
+    return " + ".join(f"{name}×{n}" if n > 1 else name for name, n in sorted(counts.items()))
+
+
+def ambiguous_jobs(jobs: list[dict[str, Any]]) -> list[str]:
+    """Job names a run holds more than once: matrix entries its identity cannot separate."""
+    counts: dict[str, int] = defaultdict(int)
+    for job in jobs:
+        counts[job["name"]] += 1
+    return sorted(name for name, n in counts.items() if n > 1)
 
 
 def runner_os(job: dict[str, Any]) -> str:
@@ -179,6 +198,7 @@ def run_metrics(run: dict[str, Any], jobs: list[dict[str, Any]], default_branch:
         "conclusion": run.get("conclusion"),
         "run_attempt": run.get("run_attempt"),
         "shape": matrix_shape(jobs),
+        "ambiguous_jobs": ambiguous_jobs(jobs),
         "wall_s": wall,
         "first_feedback_s": first_failure if first_failure is not None else wall,
         "first_failure_s": first_failure,
@@ -211,7 +231,10 @@ def parse_job_log(text: str) -> dict[str, Any]:
     primary key was restored, "partial" when a restore key was, and None
     when the log shows no cache step; the `ci-metrics:` line ci.yml's jobs
     print, when present, decides the state and adds the size of `target/`
-    and of cargo's registry at the end of the job. Each step reports how many crates it
+    and of cargo's registry at the end of the job. That line can also say
+    "unattempted" (the cache step was skipped, as after a failed checkout)
+    or "unknown" (the cache step itself failed or was cancelled): neither
+    is a cold cache, and neither is counted as one. Each step reports how many crates it
     compiled (a build) and checked (clippy or check), and cargo's own
     `Finished` lines.
     """
@@ -345,6 +368,117 @@ def node_id(classname: str, name: str) -> str:
     return f"{classname}::{name}" if classname else name
 
 
+# The kinds `collect` reads on a query of its own. A tag push has no
+# filter of its own (its head branch is the tag), so "tag" reads every push
+# and keeps the tags. Any other event is its own kind (`run_kind` returns
+# the event's name): each event GitHub documents as able to trigger a
+# workflow is read on an `event=` query of its own, but only when the
+# API's counts show runs that none of the four named queries covers; a
+# last unfiltered query looks for events missing from this list.
+NAMED_KINDS = ("main", "pr", "tag", "dispatch")
+OTHER_EVENTS = (
+    "branch_protection_rule", "check_run", "check_suite", "create", "delete", "deployment",
+    "deployment_status", "discussion", "discussion_comment", "fork", "gollum", "issue_comment",
+    "issues", "label", "merge_group", "milestone", "page_build", "public", "pull_request_review",
+    "pull_request_review_comment", "pull_request_target", "registry_package", "release",
+    "repository_dispatch", "schedule", "status", "watch", "workflow_run",
+)  # fmt: skip
+
+
+def select_runs(
+    list_runs: Any, default_branch: str, runs: int, max_scan: int, per_page: int = 100
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The latest `runs` completed runs of each kind of one workflow, and how far each kind was read.
+
+    `list_runs(params, page)` returns one page of the API's run list for
+    the query `params` ({"total_count": ..., "workflow_runs": [...]}). Each
+    kind is paged through on its own query, reading at most `max_scan` runs,
+    so that many pull-request runs cannot hide the runs of `main`.
+
+    Each coverage record says, for one kind: `available`, how many completed
+    runs of it the API counts; `scanned`, how many runs its query read;
+    `kept`; and `stopped`, why reading stopped: "found" (`runs` kept, or for
+    "other" every such run seen), "end" (the history ended), "max_scan" (the
+    budget ran out first) or "api_limit" (the API stopped listing before its
+    own `total_count`; a filtered list returns at most 1000 runs).
+    `truncated` is true for the last two: runs of the kind may exist that
+    were not read. "other" is the unfiltered query for events missing from
+    `OTHER_EVENTS`; its `available` counts runs of such events.
+    """
+    selected: dict[Any, dict[str, Any]] = {}
+    coverage: list[dict[str, Any]] = []
+
+    def read(name: str, params: dict[str, str], available: int | None, accepts: Any, total: int | None = None) -> dict[str, Any]:
+        kept: dict[str, int] = defaultdict(int)
+        scanned = seen = 0
+        stopped = "end" if available == 0 else None
+        page = 1
+        while stopped is None:
+            resp = list_runs(params, page)
+            batch = resp.get("workflow_runs") or []
+            if total is None:
+                total = resp.get("total_count")
+            for run in batch:
+                if scanned >= max_scan:
+                    stopped = "max_scan"
+                    break
+                scanned += 1
+                kind = run_kind(run, default_branch)
+                if not accepts(kind):
+                    continue
+                seen += 1
+                if kept[kind] < runs and run["id"] not in selected:
+                    kept[kind] += 1
+                    selected[run["id"]] = run
+                if (name != "other" and kept[name] >= runs) or (name == "other" and available is not None and seen >= available):
+                    stopped = "found"
+                    break
+            if stopped is not None:
+                break
+            if len(batch) < per_page:
+                # A short page ends the list. It ended early when the API
+                # counted more runs than it listed (a filtered list stops at 1000).
+                stopped = "api_limit" if total is not None and scanned < total else "end"
+            elif scanned >= max_scan:
+                stopped = "end" if total is not None and scanned >= total else "max_scan"
+            page += 1
+        record = {"kind": name, "query": params, "available": available, "scanned": scanned, "kept": sum(kept.values()), "stopped": stopped, "truncated": stopped in ("max_scan", "api_limit")}
+        coverage.append(record)
+        # The unfiltered query keeps each event it found under that event's name.
+        for kind, n in sorted(kept.items()):
+            if kind != name:
+                coverage.append({**record, "kind": kind, "available": None, "kept": n})
+        return record
+
+    def count(params: dict[str, str]) -> int | None:
+        return list_runs(params, 1).get("total_count")
+
+    main_q, push_q, pr_q, dispatch_q = {"event": "push", "branch": default_branch}, {"event": "push"}, {"event": "pull_request"}, {"event": "workflow_dispatch"}
+    totals = {name: count(q) for name, q in (("main", main_q), ("push", push_q), ("pr", pr_q), ("dispatch", dispatch_q), ("all", {}))}
+    read("main", main_q, totals["main"], lambda k: k == "main", totals["main"])
+    read("pr", pr_q, totals["pr"], lambda k: k == "pr", totals["pr"])
+    tags = _minus(totals["push"], totals["main"])
+    read("tag", push_q, tags, lambda k: k == "tag", totals["push"])
+    read("dispatch", dispatch_q, totals["dispatch"], lambda k: k == "dispatch", totals["dispatch"])
+    others = _minus(totals["all"], totals["push"], totals["pr"], totals["dispatch"])
+    if others != 0:
+        for event in OTHER_EVENTS:
+            n = count({"event": event})
+            if n:
+                read(event, {"event": event}, n, lambda k, e=event: k == e, n)
+                others = _minus(others, n)
+    known = (*NAMED_KINDS, *OTHER_EVENTS)
+    read("other", {}, others, lambda k: k not in known, totals["all"])
+    return list(selected.values()), coverage
+
+
+def _minus(total: int | None, *parts: int | None) -> int | None:
+    """`total` less `parts`, never below zero, or None when any count is unknown."""
+    if total is None or any(p is None for p in parts):
+        return None
+    return max(total - sum(p for p in parts if p is not None), 0)
+
+
 # --------------------------------------------------------------------------
 # Report
 # --------------------------------------------------------------------------
@@ -381,7 +515,7 @@ def load(data_dir: Path) -> dict[str, Any]:
         record["junit"] = junit
         runs.append(record)
     extra = {}
-    for name in ("caches", "cache_usage", "rulesets", "branch_rules", "branch_protection"):
+    for name in ("scan", "caches", "cache_usage", "rulesets", "branch_rules", "branch_protection"):
         path = data_dir / f"{name}.json"
         if path.exists():
             extra[name] = json.loads(path.read_text())
@@ -410,6 +544,7 @@ def summarise(data: dict[str, Any]) -> dict[str, Any]:
             "first_run": min(r["created_at"] for r in runs),
             "last_run": max(r["created_at"] for r in runs),
             "head_shas": sorted({r["head_sha"] for r in runs}),
+            "ambiguous_jobs": sorted({name for r in runs for name in r["ambiguous_jobs"]}),
         }
         for key in ("wall_s", "first_feedback_s"):
             group[key] = _p([r[key] for r in timed if r[key] is not None])
@@ -473,6 +608,7 @@ def summarise(data: dict[str, Any]) -> dict[str, Any]:
     return {
         "meta": data["meta"],
         "groups": out,
+        "scan": data.get("scan"),
         "caches": _cache_summary(data.get("caches"), data.get("cache_usage")),
         "rules": {k: data.get(k) for k in ("rulesets", "branch_rules", "branch_protection")},
     }
@@ -512,7 +648,27 @@ def markdown(summary: dict[str, Any], slowest: int = 15) -> str:
         f"(at most {meta['runs_per_kind']} completed runs per workflow and kind; logs: {meta['logs']}, JUnit: {meta['junit']}).",
         "P50 / P95 per group; `n/a` means the data does not contain the figure.",
         "",
+        "## Collection coverage",
+        "",
     ]
+    scan = summary.get("scan")
+    if scan is None:
+        lines += ["Not recorded (`scan.json` is missing): whether each kind's history was read to the end is unknown.", ""]
+    else:
+        truncated = [(wf, c) for wf, cs in scan.items() for c in cs if c["truncated"]]
+        lines += [
+            "Each kind was read on its own query. *Available* is the API's count of completed runs (`?` where it cannot tell); "
+            "a truncated kind stopped before its history ended, so it may hold runs that were not read.",
+            "",
+            "| Workflow | Kind | Kept | Available | Scanned | Stopped |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+        for wf, cs in sorted(scan.items()):
+            for c in cs:
+                avail = "?" if c["available"] is None else str(c["available"])
+                stop = f"**{c['stopped']} (truncated)**" if c["truncated"] else str(c["stopped"])
+                lines.append(f"| {wf} | {c['kind']} | {c['kept']} | {avail} | {c['scanned']} | {stop} |")
+        lines += ["", f"{len(truncated)} truncated kind(s)." if truncated else "No kind was truncated.", ""]
     for g in summary["groups"]:
         lines += [
             f"## {g['workflow']} · {g['kind']} · {g['shape']}",
@@ -520,6 +676,15 @@ def markdown(summary: dict[str, Any], slowest: int = 15) -> str:
             f"{g['runs']} runs ({', '.join(f'{k}: {v}' for k, v in sorted(g['conclusions'].items(), key=lambda kv: str(kv[0])))}), "
             f"{g['first_run']} to {g['last_run']}; {g['timed_runs']} succeeded or failed and are timed.",
             "",
+        ]
+        if g["ambiguous_jobs"]:
+            lines += [
+                "Ambiguous: a run of this group holds more than one job named "
+                + ", ".join(f"`{n}`" for n in g["ambiguous_jobs"])
+                + "; the API does not tell those matrix entries apart, so a change to them would not split the group.",
+                "",
+            ]
+        lines += [
             "| Figure | P50 | P95 |",
             "| --- | --- | --- |",
             f"| Wall time (created → last job done) | {_fmt(g['wall_s'][0])} | {_fmt(g['wall_s'][1])} |",
@@ -611,57 +776,55 @@ def collect(args: argparse.Namespace) -> int:
     info = gh.request(f"/repos/{repo}")
     default_branch = info["default_branch"]
     workflows = gh.request(f"/repos/{repo}/actions/workflows?per_page=100")["workflows"]
+    scan: dict[str, list[dict[str, Any]]] = {}
     for wf in workflows:
-        kept: dict[str, int] = defaultdict(int)
-        scanned = 0
-        page = 1
-        while scanned < args.max_scan:
-            runs = gh.request(f"/repos/{repo}/actions/workflows/{wf['id']}/runs?status=completed&per_page=100&page={page}")["workflow_runs"]
-            if not runs:
-                break
-            for run in runs:
-                scanned += 1
-                kind = run_kind(run, default_branch)
-                if kept[kind] >= args.runs:
-                    continue
-                kept[kind] += 1
-                jobs = []
-                jpage = 1
-                while True:
-                    batch = gh.request(f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100&page={jpage}")["jobs"]
-                    jobs += batch
-                    if len(batch) < 100:
-                        break
-                    jpage += 1
-                artifacts = gh.optional(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")
-                (out / "runs" / f"{run['id']}.json").write_text(json.dumps({"run": run, "jobs": jobs, "artifacts": artifacts}, indent=1))
-                if not args.no_logs:
-                    log_dir = out / "logs" / str(run["id"])
-                    log_dir.mkdir(parents=True, exist_ok=True)
-                    for job in jobs:
-                        try:
-                            (log_dir / f"{job['id']}.txt").write_bytes(gh.request(f"/repos/{repo}/actions/jobs/{job['id']}/logs", raw=True))
-                        except urllib.error.HTTPError as e:
-                            # Logs expire (90 days by default) and need a token.
-                            print(f"no log for job {job['id']} of run {run['id']}: HTTP {e.code}", file=sys.stderr)
-                if args.junit and isinstance(artifacts, dict):
-                    for art in artifacts.get("artifacts", []):
-                        if not art["name"].startswith("pytest-") or art.get("expired"):
-                            continue
-                        try:
-                            blob = gh.request(art["archive_download_url"], raw=True)
-                        except urllib.error.HTTPError as e:
-                            print(f"no artifact {art['name']} of run {run['id']}: HTTP {e.code}", file=sys.stderr)
-                            continue
-                        dest = out / "junit" / str(run["id"]) / art["name"]
-                        dest.mkdir(parents=True, exist_ok=True)
-                        with zipfile.ZipFile(io.BytesIO(blob)) as z:
-                            for member in z.namelist():
-                                # Only the reports, and never outside dest.
-                                if member.endswith(".xml") and "/" not in member and ".." not in member:
-                                    (dest / member).write_bytes(z.read(member))
-            page += 1
-        print(f"{wf['name']}: kept {dict(kept)} of {scanned} completed runs scanned", file=sys.stderr)
+
+        def list_runs(params: dict[str, str], page: int, wf_id: Any = wf["id"]) -> Any:
+            query = urllib.parse.urlencode({**params, "status": "completed", "per_page": 100, "page": page})
+            return gh.request(f"/repos/{repo}/actions/workflows/{wf_id}/runs?{query}")
+
+        selected, coverage = select_runs(list_runs, default_branch, args.runs, args.max_scan)
+        scan[wf["name"]] = coverage
+        for run in selected:
+            jobs = []
+            jpage = 1
+            while True:
+                batch = gh.request(f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100&page={jpage}")["jobs"]
+                jobs += batch
+                if len(batch) < 100:
+                    break
+                jpage += 1
+            artifacts = gh.optional(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")
+            (out / "runs" / f"{run['id']}.json").write_text(json.dumps({"run": run, "jobs": jobs, "artifacts": artifacts}, indent=1))
+            if not args.no_logs:
+                log_dir = out / "logs" / str(run["id"])
+                log_dir.mkdir(parents=True, exist_ok=True)
+                for job in jobs:
+                    try:
+                        (log_dir / f"{job['id']}.txt").write_bytes(gh.request(f"/repos/{repo}/actions/jobs/{job['id']}/logs", raw=True))
+                    except urllib.error.HTTPError as e:
+                        # Logs expire (90 days by default) and need a token.
+                        print(f"no log for job {job['id']} of run {run['id']}: HTTP {e.code}", file=sys.stderr)
+            if args.junit and isinstance(artifacts, dict):
+                for art in artifacts.get("artifacts", []):
+                    if not art["name"].startswith("pytest-") or art.get("expired"):
+                        continue
+                    try:
+                        blob = gh.request(art["archive_download_url"], raw=True)
+                    except urllib.error.HTTPError as e:
+                        print(f"no artifact {art['name']} of run {run['id']}: HTTP {e.code}", file=sys.stderr)
+                        continue
+                    dest = out / "junit" / str(run["id"]) / art["name"]
+                    dest.mkdir(parents=True, exist_ok=True)
+                    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                        for member in z.namelist():
+                            # Only the reports, and never outside dest.
+                            if member.endswith(".xml") and "/" not in member and ".." not in member:
+                                (dest / member).write_bytes(z.read(member))
+        for c in coverage:
+            note = " TRUNCATED" if c["truncated"] else ""
+            print(f"{wf['name']}: {c['kind']}: kept {c['kept']} of {c['available'] if c['available'] is not None else '?'} available, {c['scanned']} scanned, stopped: {c['stopped']}{note}", file=sys.stderr)
+    (out / "scan.json").write_text(json.dumps(scan, indent=1))
     (out / "caches.json").write_text(json.dumps(gh.optional(f"/repos/{repo}/actions/caches?per_page=100"), indent=1))
     (out / "cache_usage.json").write_text(json.dumps(gh.optional(f"/repos/{repo}/actions/cache/usage"), indent=1))
     (out / "rulesets.json").write_text(json.dumps(gh.optional(f"/repos/{repo}/rulesets?includes_parents=true"), indent=1))
@@ -719,7 +882,7 @@ def main(argv: list[str]) -> int:
     c.add_argument("--repo", required=True, help="OWNER/NAME")
     c.add_argument("--out", required=True)
     c.add_argument("--runs", type=int, default=10, help="completed runs to keep per workflow and kind (default 10)")
-    c.add_argument("--max-scan", type=int, default=300, help="completed runs to look through per workflow (default 300)")
+    c.add_argument("--max-scan", type=int, default=300, help="completed runs to look through per workflow and kind (default 300); scan.json says where it ran out")
     c.add_argument("--no-logs", action="store_true", help="skip job logs (no cache, compile or pytest figures)")
     c.add_argument("--junit", action="store_true", help="download the pytest-* JUnit artifacts")
     c.set_defaults(func=collect)
