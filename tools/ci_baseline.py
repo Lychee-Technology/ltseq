@@ -970,17 +970,44 @@ def _count(items: Iterable[Any]) -> dict[Any, int]:
     return counts
 
 
+def _unavailable(response: Any) -> str | None:
+    """Why a response `GitHub.optional` saved could not be read, or None when it was read."""
+    if isinstance(response, dict) and "unavailable" in response:
+        return str(response["unavailable"])
+    return None
+
+
 def _cache_summary(caches: Any, usage: Any) -> dict[str, Any] | None:
+    """The cache inventory as collected: its entries when GitHub listed them, else why it did not.
+
+    A list that could not be read (`GitHub.optional`'s record of an HTTP
+    error) or that does not hold an `actions_caches` list is reported as
+    unavailable, with `entries` None, never as an empty inventory: only a
+    list GitHub returned is evidence of how many caches there were. Cache
+    usage is reported the same way, apart from the list.
+    """
     if caches is None:
         return None
-    entries = caches.get("actions_caches", []) if isinstance(caches, dict) else []
-    return {
-        "usage": usage,
-        "entries": [
+    reason = _unavailable(caches)
+    if reason is None and not (isinstance(caches, dict) and isinstance(caches.get("actions_caches"), list)):
+        reason = "unexpected response: no `actions_caches` list"
+    usage_reason = _unavailable(usage)
+    summary: dict[str, Any] = {
+        "available": reason is None,
+        "unavailable": reason,
+        "total_count": None,
+        "entries": None,
+        "usage": None if usage_reason else usage,
+        "usage_unavailable": usage_reason,
+    }
+    if reason is None:
+        entries = caches["actions_caches"]
+        summary["total_count"] = caches.get("total_count")
+        summary["entries"] = [
             {k: e.get(k) for k in ("key", "ref", "size_in_bytes", "created_at", "last_accessed_at")}
             for e in sorted(entries, key=lambda e: -(e.get("size_in_bytes") or 0))
-        ],
-    }
+        ]
+    return summary
 
 
 def _mb(value: float | None) -> str:
@@ -1123,9 +1150,26 @@ def markdown(summary: dict[str, Any], slowest: int = 15, provenance_only: bool =
         if caches is None:
             lines.append("Not collected.")
         else:
-            lines.append(f"Usage: `{json.dumps(caches['usage'])}`.")
-            lines += ["", "| Key | Ref | Size | Last accessed |", "| --- | --- | --- | --- |"]
-            lines += [f"| `{e['key']}` | {e['ref']} | {_mb(e['size_in_bytes'])} | {e['last_accessed_at']} |" for e in caches["entries"]]
+            if caches.get("usage_unavailable"):
+                lines.append(f"Usage: unavailable ({caches['usage_unavailable']}).")
+            elif caches["usage"] is None:
+                lines.append("Usage: not collected.")
+            else:
+                lines.append(f"Usage: `{json.dumps(caches['usage'])}`.")
+            lines.append("")
+            if not caches.get("available", True):
+                lines.append(
+                    f"Cache inventory unavailable ({caches['unavailable']}): the cache list could not be read, "
+                    "so this report does not say which caches existed. This is not an empty inventory."
+                )
+            elif not caches["entries"]:
+                lines.append("GitHub listed no Actions caches: the inventory was read and was empty.")
+            else:
+                total = caches.get("total_count")
+                if isinstance(total, int) and total > len(caches["entries"]):
+                    lines += [f"{len(caches['entries'])} of the {total} caches GitHub holds were listed (`collect` reads one page of the list), so the table is not the whole inventory.", ""]
+                lines += ["| Key | Ref | Size | Last accessed |", "| --- | --- | --- | --- |"]
+                lines += [f"| `{e['key']}` | {e['ref']} | {_mb(e['size_in_bytes'])} | {e['last_accessed_at']} |" for e in caches["entries"]]
         lines.append("")
     lines += ["## Rulesets and branch protection", ""]
     for key, value in summary["rules"].items():

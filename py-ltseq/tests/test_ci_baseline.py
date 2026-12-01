@@ -496,6 +496,7 @@ def test_summarise_groups_by_kind_and_shape_and_times_only_finished_runs(tmp_pat
     assert g["junit_run"] == 2
     assert g["junit"]["pytest-linux-py3.13/pytest-results.xml"]["tests"] == 6
     assert summary["caches"]["entries"][0]["size_in_bytes"] == 2_000_000_000
+    assert summary["caches"]["available"] is True and summary["caches"]["total_count"] == 1
 
 
 def test_markdown_reports_missing_figures_as_unavailable(tmp_path):
@@ -508,6 +509,56 @@ def test_markdown_reports_missing_figures_as_unavailable(tmp_path):
     assert "| skipped | Linux POSIX ACLs | 2 |" in text
     assert "- branch_protection: not collected" in text
     assert '- rulesets: `{"unavailable": "HTTP 404 Not Found"}`' in text
+
+
+def test_an_unreadable_cache_list_is_reported_as_unavailable_not_empty(tmp_path):
+    # R5-F1: `GitHub.optional` records a 403; the report must not show it as no caches.
+    root = write_collection(tmp_path)
+    (root / "caches.json").write_text(json.dumps({"unavailable": "HTTP 403 Forbidden"}))
+    (root / "cache_usage.json").write_text(json.dumps({"unavailable": "HTTP 403 Forbidden"}))
+    summary = cb.summarise(cb.load(root))
+    caches = summary["caches"]
+    assert caches["available"] is False
+    assert caches["unavailable"] == "HTTP 403 Forbidden"
+    assert caches["entries"] is None
+    assert caches["usage"] is None and caches["usage_unavailable"] == "HTTP 403 Forbidden"
+    assert json.loads(json.dumps(summary))["caches"]["unavailable"] == "HTTP 403 Forbidden"
+    text = cb.markdown(summary)
+    assert "Cache inventory unavailable (HTTP 403 Forbidden)" in text
+    assert "This is not an empty inventory." in text
+    assert "Usage: unavailable (HTTP 403 Forbidden)." in text
+    assert "| Key | Ref | Size | Last accessed |" not in text
+    assert "GitHub listed no Actions caches" not in text
+
+
+def test_a_response_without_a_cache_list_is_unavailable_not_empty(tmp_path):
+    root = write_collection(tmp_path)
+    (root / "caches.json").write_text(json.dumps({"message": "Bad credentials"}))
+    caches = cb.summarise(cb.load(root))["caches"]
+    assert caches["available"] is False and caches["entries"] is None
+    assert "no `actions_caches` list" in caches["unavailable"]
+
+
+def test_an_empty_cache_list_is_reported_as_read_and_empty(tmp_path):
+    root = write_collection(tmp_path)
+    (root / "caches.json").write_text(json.dumps({"total_count": 0, "actions_caches": []}))
+    (root / "cache_usage.json").write_text(json.dumps({"active_caches_count": 0, "active_caches_size_in_bytes": 0}))
+    summary = cb.summarise(cb.load(root))
+    caches = summary["caches"]
+    assert caches["available"] is True and caches["unavailable"] is None
+    assert caches["entries"] == [] and caches["total_count"] == 0
+    text = cb.markdown(summary)
+    assert "GitHub listed no Actions caches: the inventory was read and was empty." in text
+    assert 'Usage: `{"active_caches_count": 0, "active_caches_size_in_bytes": 0}`.' in text
+    assert "Cache inventory unavailable" not in text
+
+
+def test_a_cache_list_longer_than_one_page_says_the_table_is_partial(tmp_path):
+    root = write_collection(tmp_path)
+    (root / "caches.json").write_text(json.dumps({"total_count": 250, "actions_caches": [{"key": "k", "ref": "refs/heads/main", "size_in_bytes": 1}]}))
+    text = cb.markdown(cb.summarise(cb.load(root)))
+    assert "1 of the 250 caches GitHub holds were listed" in text
+    assert "| `k` | refs/heads/main |" in text
 
 
 def test_junit_command_prints_markdown(tmp_path, capsys):

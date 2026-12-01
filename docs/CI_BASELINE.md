@@ -237,6 +237,13 @@ kind whose budget, or the API's 1000-run limit on a filtered list, ran out
 before its history ended is marked truncated rather than reported as
 having no more runs.
 
+When GitHub refuses the cache list (`caches.json` then records the HTTP
+status, as for the rules), the report's *Actions caches* section says the
+inventory is unavailable and why, and the JSON report gives `entries` as
+`null` with the reason in `unavailable`; only a list GitHub returned is
+reported as the inventory, an empty one as empty. `collect` reads one page
+of 100 caches, and the report says so when GitHub holds more.
+
 A run record names a push's ref (`head_branch`) but not whether it is a
 tag or a branch, and the repository's refs today do not say what a ref was
 when a run started: a branch can be deleted and a tag of the same name
