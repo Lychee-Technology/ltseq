@@ -16,19 +16,24 @@ the latest completed runs of every workflow, `--runs` of each kind (push to
 the default branch, pull request, push to a tag, push to another branch, a
 push whose ref type is unknown, manual, and any other event) where that
 many exist. The run record names a push's ref but not whether it is a tag
-or a branch, so `collect` saves the repository's tags and branches
-(`refs.json`), and `report` takes the type from the ref the run's checkout
-step fetched where its log shows it, else from those refs, else calls the
-push "push-unknown" (`run_kind`). Each kind is paged through on its own
-query, with its own `--max-scan` budget, so a busy kind cannot crowd out a
-quiet one; `scan.json` records per workflow and kind how many runs were
-kept, how many the API holds, and whether the budget ran out before
-`--runs` were found. It saves each run's jobs,
-steps, artifacts and, unless `--no-logs`, each job's log. With `--junit` it
-also downloads the pytest JUnit reports the runs uploaded. It records the
-repository's Actions caches, rulesets and branch protection as far as the
-token may read them. Everything is written as raw JSON (and logs as text)
-under the output directory; nothing is summarised yet.
+or a branch, and today's refs cannot say what it was then, so a push's
+kind comes from the run's own log: the ref its checkout step fetched
+(`push_evidence`). `collect` reads that evidence for each push it looks
+at, before the run counts against any kind, and records it in the run's
+file; `report` takes the kind from the same record, so a run is sampled as
+the kind it is reported as. A push the evidence does not show (expired
+logs, say) is "push-unknown" (`run_kind`). Each kind is paged through on
+its own query, with its own `--max-scan` budget, so a busy kind cannot
+crowd out a quiet one; `scan.json` records per workflow and kind how many
+runs were kept and seen, how many the API holds, how many runs of other
+kinds each query read, and whether the budget ran out before `--runs`
+were found. It saves each run's jobs, steps, artifacts and, unless
+`--no-logs`, each job's log (with it, only the logs read as evidence).
+With `--junit` it also downloads the pytest JUnit reports the runs
+uploaded. It records the repository's Actions caches, rulesets and branch
+protection as far as the token may read them. Everything is written as raw
+JSON (and logs as text) under the output directory; nothing is summarised
+yet.
 
 `report` reads that directory and prints Markdown: per workflow, run kind
 and matrix identity (the sorted full names of the run's jobs, which carry
@@ -47,10 +52,17 @@ Definitions (all in seconds unless the name says otherwise):
 
 - queue: a job's `started_at` minus its `created_at`, the wait for a runner.
 - execution: a job's `completed_at` minus its `started_at`.
-- wall: the run's last job `completed_at` minus the run's `created_at`.
-- first feedback: when the first job of the run failed, its `completed_at`
-  minus the run's `created_at`; otherwise the wall time, the moment the
-  whole run is known green. That is the first moment an author can act.
+- attempt: a run is measured by its latest attempt, the jobs
+  `filter=latest` lists. It starts at the run's `created_at` for a first
+  attempt and at `run_started_at` for a re-run (`attempt_start`). A re-run
+  of only some jobs lists the others too, carried over from an earlier
+  attempt with their first timings (`carried_over`); such a "partial"
+  attempt has no wall time, first feedback or runner minutes.
+- wall: the attempt's last job `completed_at` minus the attempt's start.
+- first feedback: when the first job of the attempt failed, its
+  `completed_at` minus the attempt's start; otherwise the wall time, the
+  moment the whole run is known green. That is the first moment an author
+  can act.
 - runner minutes: each job's execution rounded up to a whole minute, as
   GitHub bills it, summed per runner OS. No OS multiplier is applied.
 - P50 and P95 interpolate linearly between the closest ranks (the
@@ -110,37 +122,25 @@ def percentile(values: Iterable[float], p: float) -> float | None:
     return xs[lo] + (xs[hi] - xs[lo]) * (rank - lo)
 
 
-# The kinds a push to a ref other than the default branch can be. GitHub's
-# run record names the ref (`head_branch`) but not whether it is a tag or a
-# branch, so the kind comes from evidence: the ref the run's checkout step
-# fetched (`ref_type_from_logs`), else the repository's tags and branches
-# as `collect` read them (`refs.json`, `ref_type`). Without either it is
-# "push-unknown", never guessed.
+# The kinds a push can be besides "main". GitHub's run record names the ref
+# (`head_branch`) but not whether it is a tag or a branch, and neither the
+# name nor the repository's refs today say what it was when the run started
+# (a branch can be deleted and a tag of its name created later). So a push's
+# kind comes only from the run's own evidence: the ref its checkout step
+# fetched (`ref_type_from_logs`). Without it, or with conflicting evidence,
+# the push is "push-unknown", whatever its name, the default branch's
+# included.
 PUSH_KINDS = ("tag", "branch", "push-unknown")
 
 
-def ref_type(name: str | None, refs: Any) -> str | None:
-    """The ref type of `name`, "tag" or "branch", when `refs` ({"tags": [...], "branches": [...]}) holds it as exactly one of them; else None."""
-    if not name or not isinstance(refs, dict) or "unavailable" in refs:
-        return None
-    tags, branches = refs.get("tags"), refs.get("branches")
-    if tags is None or branches is None:
-        return None
-    is_tag, is_branch = name in tags, name in branches
-    if is_tag == is_branch:
-        # Neither (deleted since the run) or both: the refs cannot say.
-        return None
-    return "tag" if is_tag else "branch"
-
-
-def run_kind(run: dict[str, Any], default_branch: str = "main", refs: Any = None, ref_evidence: str | None = None) -> str:
+def run_kind(run: dict[str, Any], default_branch: str = "main", ref_evidence: str | None = None) -> str:
     """What triggered a run: "main", "pr", "tag", "branch", "push-unknown", "dispatch", or the raw event.
 
-    A push to the default branch is "main". Any other push is "tag" or
-    "branch" only on evidence: `ref_evidence` (what the run's own log says
-    it checked out, see `ref_type_from_logs`), else `refs`, the repository's
-    tags and branches when they were collected. Without evidence it is
-    "push-unknown".
+    A push's kind is decided by `ref_evidence` alone, the ref type the run's
+    own log shows it checked out ("tag" or "branch", see
+    `ref_type_from_logs`): a branch push named like the default branch is
+    "main", any other branch push "branch", a tag push "tag" (even one named
+    like the default branch). Without evidence it is "push-unknown".
     """
     event = run.get("event", "")
     if event == "pull_request":
@@ -148,9 +148,11 @@ def run_kind(run: dict[str, Any], default_branch: str = "main", refs: Any = None
     if event == "workflow_dispatch":
         return "dispatch"
     if event == "push":
-        if run.get("head_branch") == default_branch:
-            return "main"
-        return ref_evidence or ref_type(run.get("head_branch"), refs) or "push-unknown"
+        if ref_evidence == "branch":
+            return "main" if run.get("head_branch") == default_branch else "branch"
+        if ref_evidence == "tag":
+            return "tag"
+        return "push-unknown"
     return event
 
 
@@ -194,24 +196,73 @@ def runner_os(job: dict[str, Any]) -> str:
     return "unknown"
 
 
-def run_metrics(run: dict[str, Any], jobs: list[dict[str, Any]], default_branch: str = "main", refs: Any = None, ref_evidence: str | None = None) -> dict[str, Any]:
-    """Wall time, first feedback, runner minutes and per-job timings of one run.
+def attempt_start(run: dict[str, Any]) -> str | None:
+    """When the attempt the run record describes began, or None when the record cannot say.
 
-    `refs` and `ref_evidence` tell a tag push from a branch push (`run_kind`).
+    The run record and the jobs `collect` reads (`filter=latest`) are its
+    latest attempt (`run_attempt`). A first attempt starts when the run was
+    created; a re-run starts at `run_started_at`, which GitHub resets on
+    each re-run, not at `created_at`, which stays the first attempt's. A
+    record without `run_attempt` is taken as a first attempt (the jobs are
+    still checked for ones carried over, `carried_over`).
     """
-    finished = [j for j in jobs if j.get("completed_at") and j.get("started_at")]
-    created = run.get("created_at")
-    # A job that never started (skipped, or cancelled while queued) ends nothing.
-    ends = [s for s in (seconds(created, j["completed_at"]) for j in finished) if s is not None]
-    wall = max(ends, default=None)
-    failures = [seconds(created, j["completed_at"]) for j in finished if j.get("conclusion") == "failure"]
-    first_failure = min((s for s in failures if s is not None), default=None)
-    minutes: dict[str, int] = defaultdict(int)
+    if run.get("run_attempt") in (None, 1):
+        return run.get("created_at")
+    return run.get("run_started_at")
+
+
+def carried_over(job: dict[str, Any], start: str | None) -> bool:
+    """Whether a job of the latest attempt was not run by it but carried over from an earlier one.
+
+    A re-run of only the failed jobs lists every job under the new attempt:
+    the ones it did not re-run keep their first `started_at` and
+    `completed_at`, while their `created_at` is when the re-run copied them.
+    So a job that started before it was created, or before its attempt
+    began, ran in an earlier attempt.
+    """
+    started = job.get("started_at")
+    if not started:
+        return False
+    before_created = (seconds(job.get("created_at"), started) or 0) < 0
+    before_attempt = start is not None and (seconds(start, started) or 0) < 0
+    return before_created or before_attempt
+
+
+def run_metrics(run: dict[str, Any], jobs: list[dict[str, Any]], default_branch: str = "main", ref_evidence: str | None = None) -> dict[str, Any]:
+    """Wall time, first feedback, runner minutes and per-job timings of one run's latest attempt.
+
+    `ref_evidence` tells a tag push from a branch push (`run_kind`).
+
+    The run-level figures (wall, first feedback, runner minutes) describe
+    one attempt, timed from its own start (`attempt_start`) over the jobs it
+    ran. `attempt_scope` says whether they could be: "full" when the attempt
+    ran every job, "partial" when it re-ran only some and the others were
+    carried over from an earlier attempt (`carried_over`), "unknown" when
+    the record does not say when a re-run started. A partial or unknown
+    attempt has no run-level figures (None): the jobs it did not run were
+    timed in another attempt, and the interval between the two is idle time,
+    not CI time. Each job keeps its own execution and step times, which are
+    a real run of that job; a carried-over job has no queue time, since its
+    `created_at` is the copy's.
+    """
+    start = attempt_start(run)
+    carried = {id(j) for j in jobs if carried_over(j, start)}
+    scope = "unknown" if start is None else ("partial" if carried else "full")
+    wall = first_failure = None
+    minutes: dict[str, int] | None = None
+    if scope == "full":
+        finished = [j for j in jobs if j.get("completed_at") and j.get("started_at")]
+        # A job that never started (skipped, or cancelled while queued) ends nothing.
+        ends = [s for s in (seconds(start, j["completed_at"]) for j in finished) if s is not None]
+        wall = max(ends, default=None)
+        failures = [seconds(start, j["completed_at"]) for j in finished if j.get("conclusion") == "failure"]
+        first_failure = min((s for s in failures if s is not None), default=None)
+        minutes = defaultdict(int)
     job_rows = []
     for job in jobs:
         execution = seconds(job.get("started_at"), job.get("completed_at"))
         # A job GitHub skipped (an `if:` that was false) has no runner time.
-        if execution is not None and job.get("conclusion") != "skipped":
+        if minutes is not None and execution is not None and job.get("conclusion") != "skipped":
             minutes[runner_os(job)] += math.ceil(execution / 60) if execution > 0 else 0
         job_rows.append(
             {
@@ -220,7 +271,8 @@ def run_metrics(run: dict[str, Any], jobs: list[dict[str, Any]], default_branch:
                 "family": job_family(job["name"]),
                 "os": runner_os(job),
                 "conclusion": job.get("conclusion"),
-                "queue_s": seconds(job.get("created_at"), job.get("started_at")),
+                "carried_over": id(job) in carried,
+                "queue_s": None if id(job) in carried else seconds(job.get("created_at"), job.get("started_at")),
                 "execution_s": execution,
                 "steps": [
                     {
@@ -234,11 +286,14 @@ def run_metrics(run: dict[str, Any], jobs: list[dict[str, Any]], default_branch:
         )
     return {
         "id": run.get("id"),
-        "kind": run_kind(run, default_branch, refs, ref_evidence),
+        "kind": run_kind(run, default_branch, ref_evidence),
         "event": run.get("event"),
         "head_branch": run.get("head_branch"),
         "head_sha": run.get("head_sha"),
-        "created_at": created,
+        "created_at": run.get("created_at"),
+        "attempt_start": start,
+        "attempt_scope": scope,
+        "carried_jobs": len(carried),
         "conclusion": run.get("conclusion"),
         "run_attempt": run.get("run_attempt"),
         "shape": matrix_shape(jobs),
@@ -246,7 +301,7 @@ def run_metrics(run: dict[str, Any], jobs: list[dict[str, Any]], default_branch:
         "wall_s": wall,
         "first_feedback_s": first_failure if first_failure is not None else wall,
         "first_failure_s": first_failure,
-        "runner_minutes": dict(minutes),
+        "runner_minutes": dict(minutes) if minutes is not None else None,
         "jobs": job_rows,
     }
 
@@ -376,6 +431,34 @@ def ref_type_from_logs(run: dict[str, Any], parsed_logs: Iterable[dict[str, Any]
     return types.pop() if len(types) == 1 else None
 
 
+def push_evidence(run: dict[str, Any], jobs: list[dict[str, Any]], read_log: Any) -> dict[str, Any]:
+    """The evidence that decides a push's kind, as `collect` records it in the run's file.
+
+    `read_log(job)` returns the job's log text, or None when it cannot be
+    read (expired, or never written). The jobs that ran are read shortest
+    first, since a short job has a short log, until one log shows the
+    checkout of the run's head (`ref_type_from_logs`); that log's ref type
+    is the evidence. Returns {"type": "tag", "branch" or None, "job": the
+    deciding job's id or None, "read": the ids of the logs read}. Selection
+    (`select_runs`) and `report` both take a push's kind from this one
+    record, so a run is sampled as the kind it is reported as.
+    """
+    if run.get("event") != "push":
+        return {"type": None, "job": None, "read": []}
+    ran = [j for j in jobs if j.get("started_at") and j.get("completed_at") and j.get("conclusion") != "skipped"]
+    ran.sort(key=lambda j: (seconds(j["started_at"], j["completed_at"]) or 0, j.get("id") or 0))
+    read: list[Any] = []
+    for job in ran:
+        text = read_log(job)
+        if text is None:
+            continue
+        read.append(job.get("id"))
+        found = ref_type_from_logs(run, [parse_job_log(text)])
+        if found:
+            return {"type": found, "job": job.get("id"), "read": read}
+    return {"type": None, "job": None, "read": read}
+
+
 def junit_summary(xml_text: str, slowest: int = 25) -> dict[str, Any]:
     """Test counts, total time, per-file time, the slowest node IDs, and skip/xfail reasons.
 
@@ -436,14 +519,17 @@ def node_id(classname: str, name: str) -> str:
     return f"{classname}::{name}" if classname else name
 
 
-# The kinds `collect` reads on a query of its own. A push to a ref other
-# than the default branch has no filter of its own (the API filters by name,
-# not by ref type), so one query reads every push and keeps `--runs` of each
-# of `PUSH_KINDS`. Any other event is its own kind (`run_kind` returns the
-# event's name): each event GitHub documents as able to trigger a workflow
-# is read on an `event=` query of its own, but only when the API's counts
-# show runs that none of the named queries covers; a last unfiltered query
-# looks for events missing from this list.
+# The kinds `collect` reads on a query of its own. The API filters pushes by
+# ref name, not by ref type, so `event=push&branch=<default>` reads the
+# pushes named like the default branch and keeps the "main" ones, and one
+# query of every push keeps `--runs` of each of `PUSH_KINDS`. Each candidate
+# push is classified from its own evidence (`classify`, see
+# `push_evidence`) before it counts against any kind's quota. Any other
+# event is its own kind (`run_kind` returns the event's name): each event
+# GitHub documents as able to trigger a workflow is read on an `event=`
+# query of its own, but only when the API's counts show runs that none of
+# the named queries covers; a last unfiltered query looks for events
+# missing from this list.
 NAMED_KINDS = ("main", "pr", *PUSH_KINDS, "dispatch")
 OTHER_EVENTS = (
     "branch_protection_rule", "check_run", "check_suite", "create", "delete", "deployment",
@@ -455,38 +541,55 @@ OTHER_EVENTS = (
 
 
 def select_runs(
-    list_runs: Any, default_branch: str, runs: int, max_scan: int, per_page: int = 100, refs: Any = None
+    list_runs: Any, default_branch: str, runs: int, max_scan: int, per_page: int = 100, classify: Any = None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The latest `runs` completed runs of each kind of one workflow, and how far each kind was read.
 
     `list_runs(params, page)` returns one page of the API's run list for
     the query `params` ({"total_count": ..., "workflow_runs": [...]}). Each
     kind is paged through on its own query, reading at most `max_scan` runs,
-    so that many pull-request runs cannot hide the runs of `main`. `refs`
-    (the repository's tags and branches) sorts the pushes to other refs into
-    "tag", "branch" and "push-unknown" (`run_kind`).
+    so that many pull-request runs cannot hide the runs of `main`.
+    `classify(run)` returns the ref type ("tag", "branch" or None) the
+    run's own evidence shows (`push_evidence`); it is asked once per push
+    read, before the run counts against a kind, so a push is selected as
+    the kind `report` will give it (`run_kind`). Without `classify` every
+    push is "push-unknown".
 
-    Each coverage record says, for one query: `available`, how many completed
-    runs of its kinds the API counts; `scanned`, how many runs it read;
-    `kept`; and `stopped`, why reading stopped: "found" (`runs` kept of each
-    kind, or every counted run seen), "end" (the history ended), "max_scan"
-    (the budget ran out first) or "api_limit" (the API stopped listing
-    before its own `total_count`; a filtered list returns at most 1000
-    runs). `truncated` is true for the last two: runs of the kind may exist
-    that were not read. The query of every push ("push": pushes to refs
-    other than the default branch) and the unfiltered query ("other": events
-    missing from `OTHER_EVENTS`) read several kinds; each kind they read is
-    given a record of its own too, marked `part_of` the query, with
-    `available` unknown (None), since the API counts none of them apart.
+    Each coverage record says, for one query: `available`, how many
+    completed runs the API counts for the query (None where it cannot
+    tell); `scanned`, how many runs it read; `seen`, how many of those were
+    of its kinds; `kept`; `others_seen`, the runs it read of kinds it does
+    not keep, per kind (a push named like the default branch whose ref type
+    no evidence shows is "push-unknown", not "main"); and `stopped`, why
+    reading stopped: "found" (`runs` kept of each kind, or every counted run
+    seen), "end" (the history ended), "max_scan" (the budget ran out first)
+    or "api_limit" (the API stopped listing before its own `total_count`; a
+    filtered list returns at most 1000 runs). `truncated` is true for the
+    last two: runs of the kind may exist that were not read. The query of
+    every push ("push") and the unfiltered query ("other": events missing
+    from `OTHER_EVENTS`) read several kinds; each kind they read is given a
+    record of its own too, marked `part_of` the query, with `available`
+    unknown (None), since the API counts none of them apart, and `seen` the
+    runs of that kind the query read.
     """
     selected: dict[Any, dict[str, Any]] = {}
     coverage: list[dict[str, Any]] = []
+    evidence: dict[Any, str | None] = {}
+
+    def kind_of(run: dict[str, Any]) -> str:
+        if run.get("event") == "push" and classify is not None:
+            if run["id"] not in evidence:
+                evidence[run["id"]] = classify(run)
+            return run_kind(run, default_branch, evidence[run["id"]])
+        return run_kind(run, default_branch)
 
     def read(name: str, params: dict[str, str], available: int | None, accepts: Any, total: int | None = None, wanted: tuple[str, ...] | None = None) -> dict[str, Any]:
         # `wanted`: the kinds of which `runs` each end the read. A query of
         # several kinds (or of unnamed ones, None) also ends once it has seen
         # every run of them the API counts.
         kept: dict[str, int] = defaultdict(int)
+        seen_by_kind: dict[str, int] = defaultdict(int)
+        others: dict[str, int] = defaultdict(int)
         scanned = seen = 0
         stopped = "end" if available == 0 else None
         page = 1
@@ -500,10 +603,12 @@ def select_runs(
                     stopped = "max_scan"
                     break
                 scanned += 1
-                kind = run_kind(run, default_branch, refs)
+                kind = kind_of(run)
                 if not accepts(kind):
+                    others[kind] += 1
                     continue
                 seen += 1
+                seen_by_kind[kind] += 1
                 if kept[kind] < runs and run["id"] not in selected:
                     kept[kind] += 1
                     selected[run["id"]] = run
@@ -521,12 +626,16 @@ def select_runs(
             elif scanned >= max_scan:
                 stopped = "end" if total is not None and scanned >= total else "max_scan"
             page += 1
-        record = {"kind": name, "query": params, "available": available, "scanned": scanned, "kept": sum(kept.values()), "stopped": stopped, "truncated": stopped in ("max_scan", "api_limit")}
+        record = {
+            "kind": name, "query": params, "available": available, "scanned": scanned, "seen": seen,
+            "kept": sum(kept.values()), "others_seen": dict(sorted(others.items())), "stopped": stopped,
+            "truncated": stopped in ("max_scan", "api_limit"),
+        }  # fmt: skip
         coverage.append(record)
         # A query of several kinds keeps each under the kind's own name.
-        parts = set(kept) | (set(wanted) if wanted is not None and len(wanted) > 1 else set())
+        parts = set(kept) | set(seen_by_kind) | (set(wanted) if wanted is not None and len(wanted) > 1 else set())
         for kind in sorted(parts - {name}):
-            coverage.append({**record, "kind": kind, "available": None, "kept": kept.get(kind, 0), "part_of": name})
+            coverage.append({**record, "kind": kind, "available": None, "seen": seen_by_kind.get(kind, 0), "kept": kept.get(kind, 0), "others_seen": {}, "part_of": name})
         return record
 
     def count(params: dict[str, str]) -> int | None:
@@ -534,10 +643,13 @@ def select_runs(
 
     main_q, push_q, pr_q, dispatch_q = {"event": "push", "branch": default_branch}, {"event": "push"}, {"event": "pull_request"}, {"event": "workflow_dispatch"}
     totals = {name: count(q) for name, q in (("main", main_q), ("push", push_q), ("pr", pr_q), ("dispatch", dispatch_q), ("all", {}))}
+    # The main query counts pushes by name; which of them are "main" only
+    # their evidence says, so it is never ended by having seen them all.
     read("main", main_q, totals["main"], lambda k: k == "main", totals["main"], ("main",))
     read("pr", pr_q, totals["pr"], lambda k: k == "pr", totals["pr"], ("pr",))
-    pushes = _minus(totals["push"], totals["main"])
-    read("push", push_q, pushes, lambda k: k in PUSH_KINDS, totals["push"], PUSH_KINDS)
+    # Every push is read: a push named like the default branch can be a
+    # tag or of unknown type. The API counts none of the kinds apart.
+    read("push", push_q, 0 if totals["push"] == 0 else None, lambda k: k in PUSH_KINDS, totals["push"], PUSH_KINDS)
     read("dispatch", dispatch_q, totals["dispatch"], lambda k: k == "dispatch", totals["dispatch"], ("dispatch",))
     others = _minus(totals["all"], totals["push"], totals["pr"], totals["dispatch"])
     if others != 0:
@@ -607,20 +719,34 @@ def load(data_dir: Path) -> dict[str, Any]:
         record["junit"] = junit
         runs.append(record)
     extra = {}
-    for name in ("scan", "refs", "caches", "cache_usage", "rulesets", "branch_rules", "branch_protection"):
+    for name in ("scan", "caches", "cache_usage", "rulesets", "branch_rules", "branch_protection"):
         path = data_dir / f"{name}.json"
         if path.exists():
             extra[name] = json.loads(path.read_text())
     return {"meta": meta, "runs": runs, **extra}
 
 
+def record_evidence(record: dict[str, Any]) -> str | None:
+    """A collected run's push evidence: what `collect` recorded when it selected the run, the same that decided its kind then.
+
+    A collection from before `collect` recorded it (`ref_evidence` in the
+    run's file) is read from all of the run's saved logs, conflicting ones
+    being no evidence. A collection's `refs.json`, written by an earlier
+    collector, is never evidence: today's refs do not say what a ref was.
+    """
+    recorded = record.get("ref_evidence")
+    if isinstance(recorded, dict):
+        return recorded.get("type")
+    return ref_type_from_logs(record["run"], record["parsed_logs"].values())
+
+
 def summarise(data: dict[str, Any]) -> dict[str, Any]:
     """Every figure of the report, computed from the raw data."""
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for record in data["runs"]:
-        evidence = ref_type_from_logs(record["run"], record["parsed_logs"].values())
-        metrics = run_metrics(record["run"], record["jobs"], data["meta"].get("default_branch", "main"), data.get("refs"), evidence)
-        metrics["ref_evidence"] = "log" if evidence else ("refs" if metrics["kind"] in ("tag", "branch") else None)
+        evidence = record_evidence(record)
+        metrics = run_metrics(record["run"], record["jobs"], data["meta"].get("default_branch", "main"), evidence)
+        metrics["ref_evidence"] = "log" if evidence else None
         metrics["logs"] = record["parsed_logs"]
         metrics["junit"] = record["junit"]
         groups[(record["run"].get("name") or str(record["run"].get("workflow_id")), metrics["kind"], metrics["shape"])].append(metrics)
@@ -628,28 +754,32 @@ def summarise(data: dict[str, Any]) -> dict[str, Any]:
     for (workflow, kind, shape), runs in sorted(groups.items()):
         # A cancelled run stopped early; its times describe the cancellation.
         timed = [r for r in runs if r["conclusion"] in ("success", "failure")]
+        # Run-level figures only from an attempt that ran every job (`run_metrics`).
+        whole = [r for r in timed if r["attempt_scope"] == "full"]
         group: dict[str, Any] = {
             "workflow": workflow,
             "kind": kind,
             "shape": shape,
             "runs": len(runs),
             "timed_runs": len(timed),
+            "whole_attempts": len(whole),
+            "attempt_scopes": dict(_count(r["attempt_scope"] for r in timed)),
             "conclusions": dict(_count(r["conclusion"] for r in runs)),
             "first_run": min(r["created_at"] for r in runs),
             "last_run": max(r["created_at"] for r in runs),
             "head_shas": sorted({r["head_sha"] for r in runs}),
             # Which run, at which commit, each figure of the group comes from.
             "provenance": [
-                {k: r[k] for k in ("id", "run_attempt", "event", "head_branch", "head_sha", "created_at", "conclusion", "ref_evidence")}
+                {k: r[k] for k in ("id", "run_attempt", "attempt_scope", "attempt_start", "carried_jobs", "event", "head_branch", "head_sha", "created_at", "conclusion", "ref_evidence")}
                 for r in sorted(runs, key=lambda r: (r["created_at"] or "", r["id"] or 0))
             ],
             "ambiguous_jobs": sorted({name for r in runs for name in r["ambiguous_jobs"]}),
         }
         for key in ("wall_s", "first_feedback_s"):
-            group[key] = _p([r[key] for r in timed if r[key] is not None])
+            group[key] = _p([r[key] for r in whole if r[key] is not None])
         minutes: dict[str, list[float]] = defaultdict(list)
-        for r in timed:
-            for os_name, m in r["runner_minutes"].items():
+        for r in whole:
+            for os_name, m in (r["runner_minutes"] or {}).items():
                 minutes[os_name].append(m)
         group["runner_minutes"] = {os_name: _p(v) for os_name, v in sorted(minutes.items())}
         jobs: dict[str, dict[str, Any]] = {}
@@ -708,7 +838,6 @@ def summarise(data: dict[str, Any]) -> dict[str, Any]:
         "meta": data["meta"],
         "groups": out,
         "scan": data.get("scan"),
-        "refs": _refs_summary(data.get("refs")),
         "caches": _cache_summary(data.get("caches"), data.get("cache_usage")),
         "rules": {k: data.get(k) for k in ("rulesets", "branch_rules", "branch_protection")},
     }
@@ -719,12 +848,6 @@ def _count(items: Iterable[Any]) -> dict[Any, int]:
     for item in items:
         counts[item] += 1
     return counts
-
-
-def _refs_summary(refs: Any) -> Any:
-    if not isinstance(refs, dict) or "unavailable" in refs:
-        return refs
-    return {"tags": len(refs.get("tags") or []), "branches": len(refs.get("branches") or [])}
 
 
 def _cache_summary(caches: Any, usage: Any) -> dict[str, Any] | None:
@@ -760,10 +883,15 @@ def markdown(summary: dict[str, Any], slowest: int = 15, provenance_only: bool =
         f"(at most {meta['runs_per_kind']} completed runs per workflow and kind; logs: {meta['logs']}, JUnit: {meta['junit']}).",
         "P50 / P95 per group; `n/a` means the data does not contain the figure." if not provenance_only else "Each group lists the runs it is computed from, with their exact head commits; the figures are in the full report.",
         "",
-        "Run kinds: `main` (push to the default branch), `pr`, `dispatch`, an event's own name, and for a push to any other ref "
-        "`tag` or `branch` only on evidence: the ref the run's checkout step fetched, from its log, or else the repository's tags and branches when "
-        "the data was collected (`refs.json`). Where neither says, the kind is `push-unknown`. "
-        + _refs_note(summary.get("refs")),
+        "Run kinds: `pr`, `dispatch`, an event's own name, and for a push `main`, `branch` or `tag` only on the run's own evidence, "
+        "the ref its checkout step fetched as its log shows (a branch named like the default branch is `main`). "
+        "Without that evidence, as when the logs have expired, a push is `push-unknown`, whatever its ref's name; "
+        "the repository's refs today are not evidence of what a ref was when the run started.",
+        "",
+        "Attempts: a run is measured by its latest attempt. Its wall time and first feedback count from that attempt's start "
+        "(`created_at` for a first attempt, `run_started_at` for a re-run). A re-run of only some jobs carries the others over "
+        "from an earlier attempt, so it has no wall time, first feedback or runner minutes (`partial`); its jobs keep their own "
+        "execution and step times, and a carried-over job has no queue time.",
         "",
         "## Collection coverage",
         "",
@@ -776,10 +904,12 @@ def markdown(summary: dict[str, Any], slowest: int = 15, provenance_only: bool =
         lines += [
             "Each kind was read on its own query. *Available* is the API's count of completed runs (`?` where it cannot tell); "
             "a truncated kind stopped before its history ended, so it may hold runs that were not read. "
-            "A kind shown as part of a query (`push`: pushes to refs other than the default branch) was read by that query.",
+            "A kind shown as part of a query (`push`: every push) was read by that query. *Seen* is how many runs of the kind the query read, "
+            "each push classified by its own evidence before it counted; *other kinds read* are the runs a query read but does not keep "
+            "(for `main`, pushes named like the default branch whose evidence shows a tag or nothing).",
             "",
-            "| Workflow | Kind | Kept | Available | Scanned | Stopped |",
-            "| --- | --- | --- | --- | --- | --- |",
+            "| Workflow | Kind | Kept | Seen | Available | Scanned | Stopped | Other kinds read |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for wf, cs in sorted(scan.items()):
             for c in cs:
@@ -789,14 +919,26 @@ def markdown(summary: dict[str, Any], slowest: int = 15, provenance_only: bool =
                 if c["kind"] == "tag" and c.get("query") == {"event": "push"} and not c.get("part_of"):
                     # A collector before R2-F2 named its query of every push "tag".
                     kind = "push (recorded as `tag` by an older collector)"
-                lines.append(f"| {wf} | {kind} | {c['kept']} | {avail} | {c['scanned']} | {stop} |")
+                seen = "?" if c.get("seen") is None else str(c["seen"])
+                others = ", ".join(f"{k} {n}" for k, n in (c.get("others_seen") or {}).items()) or "-"
+                lines.append(f"| {wf} | {kind} | {c['kept']} | {seen} | {avail} | {c['scanned']} | {stop} | {others} |")
         lines += ["", f"{len(truncated)} truncated kind(s)." if truncated else "No kind was truncated.", ""]
+        unknown = {wf: c["seen"] for wf, cs in sorted(scan.items()) for c in cs if c["kind"] == "push-unknown" and c.get("part_of") and c.get("seen")}
+        if unknown:
+            lines += [
+                "Pushes whose ref type no evidence shows: "
+                + ", ".join(f"{wf} {n}" for wf, n in unknown.items())
+                + ". Each may have been a push to the default branch, another branch or a tag, so those kinds could not be sampled among them.",
+                "",
+            ]
     for g in summary["groups"]:
         lines += [
             f"## {g['workflow']} · {g['kind']} · {g['shape']}",
             "",
             f"{g['runs']} runs ({', '.join(f'{k}: {v}' for k, v in sorted(g['conclusions'].items(), key=lambda kv: str(kv[0])))}), "
-            f"{g['first_run']} to {g['last_run']}; {g['timed_runs']} succeeded or failed and are timed.",
+            f"{g['first_run']} to {g['last_run']}; {g['timed_runs']} succeeded or failed and are timed"
+            + _attempts_note(g)
+            + ".",
             "",
         ]
         if g["ambiguous_jobs"]:
@@ -810,7 +952,7 @@ def markdown(summary: dict[str, Any], slowest: int = 15, provenance_only: bool =
         for r in g.get("provenance", []):
             link = f"[{r['id']}](https://github.com/{repo}/actions/runs/{r['id']})"
             lines.append(
-                f"| {link} | {r['run_attempt'] if r['run_attempt'] is not None else '?'} | {r['event']} | `{r['head_branch']}` | "
+                f"| {link} | {_attempt_cell(r)} | {r['event']} | `{r['head_branch']}` | "
                 f"{r['ref_evidence'] or '-'} | `{r['head_sha']}` | {r['created_at']} | {r['conclusion']} |"
             )
         lines.append("")
@@ -819,7 +961,7 @@ def markdown(summary: dict[str, Any], slowest: int = 15, provenance_only: bool =
         lines += [
             "| Figure | P50 | P95 |",
             "| --- | --- | --- |",
-            f"| Wall time (created → last job done) | {_fmt(g['wall_s'][0])} | {_fmt(g['wall_s'][1])} |",
+            f"| Wall time (attempt start → last job done) | {_fmt(g['wall_s'][0])} | {_fmt(g['wall_s'][1])} |",
             f"| First useful feedback | {_fmt(g['first_feedback_s'][0])} | {_fmt(g['first_feedback_s'][1])} |",
         ]
         for os_name, (p50, p95) in g["runner_minutes"].items():
@@ -877,12 +1019,30 @@ def markdown(summary: dict[str, Any], slowest: int = 15, provenance_only: bool =
     return "\n".join(lines)
 
 
-def _refs_note(refs: Any) -> str:
-    if refs is None:
-        return "This collection holds no `refs.json`, so a push without log evidence is `push-unknown`."
-    if isinstance(refs, dict) and "unavailable" in refs:
-        return f"The repository's refs could not be read ({refs['unavailable']}), so a push without log evidence is `push-unknown`."
-    return f"`refs.json` held {refs['tags']} tag(s) and {refs['branches']} branch(es)."
+def _attempts_note(g: dict[str, Any]) -> str:
+    """How many of a group's timed runs give its run-level figures, when not all do."""
+    scopes = g.get("attempt_scopes") or {}
+    left_out = {k: n for k, n in sorted(scopes.items()) if k != "full"}
+    if not left_out:
+        return ""
+    labels = {"partial": ("partial re-run", "partial re-runs"), "unknown": ("re-run whose start is unknown", "re-runs whose start is unknown")}
+    what = " or ".join(f"{n} {labels.get(k, (k, k))[n != 1]}" for k, n in left_out.items())
+    return (
+        f"; wall time, first feedback and runner minutes come from the {g['whole_attempts']} whose latest attempt ran every job, "
+        f"not from {what} (see Attempts above)"
+    )
+
+
+def _attempt_cell(r: dict[str, Any]) -> str:
+    attempt = "?" if r.get("run_attempt") is None else str(r["run_attempt"])
+    scope = r.get("attempt_scope")
+    if scope == "partial":
+        return f"{attempt} (partial: {r.get('carried_jobs')} jobs carried over)"
+    if scope == "unknown":
+        return f"{attempt} (start unknown)"
+    if r.get("run_attempt") not in (None, 1):
+        return f"{attempt} (from {r.get('attempt_start')})"
+    return attempt
 
 
 # --------------------------------------------------------------------------
@@ -914,18 +1074,48 @@ class GitHub:
             return {"unavailable": f"HTTP {e.code} {e.reason}"}
 
 
-def _list_names(gh: GitHub, path: str) -> list[str] | str:
-    """Every `name` of a paginated list endpoint, or why it could not be read."""
-    names: list[str] = []
-    page = 1
-    while True:
-        batch = gh.optional(f"{path}?per_page=100&page={page}")
-        if not isinstance(batch, list):
-            return str(batch.get("unavailable") if isinstance(batch, dict) else batch)
-        names += [item["name"] for item in batch]
-        if len(batch) < 100:
-            return names
-        page += 1
+class _RunFiles:
+    """A run's jobs and job logs, each read from GitHub at most once."""
+
+    def __init__(self, gh: GitHub, repo: str):
+        self.gh, self.repo = gh, repo
+        self._jobs: dict[Any, list[dict[str, Any]]] = {}
+        self._logs: dict[tuple[Any, Any], bytes | None] = {}
+
+    def jobs(self, run_id: Any) -> list[dict[str, Any]]:
+        if run_id not in self._jobs:
+            jobs: list[dict[str, Any]] = []
+            page = 1
+            while True:
+                batch = self.gh.request(f"/repos/{self.repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}")["jobs"]
+                jobs += batch
+                if len(batch) < 100:
+                    break
+                page += 1
+            self._jobs[run_id] = jobs
+        return self._jobs[run_id]
+
+    def forget(self, run_id: Any) -> None:
+        """Drop a run's logs once they are saved (its jobs stay, for a later query)."""
+        for key in [k for k in self._logs if k[0] == run_id]:
+            del self._logs[key]
+
+    def has_log(self, run_id: Any, job_id: Any) -> bool:
+        return self._logs.get((run_id, job_id)) is not None
+
+    def log(self, run_id: Any, job_id: Any) -> bytes | None:
+        if (run_id, job_id) not in self._logs:
+            try:
+                self._logs[(run_id, job_id)] = self.gh.request(f"/repos/{self.repo}/actions/jobs/{job_id}/logs", raw=True)
+            except urllib.error.HTTPError as e:
+                # Logs expire (90 days by default) and need a token.
+                print(f"no log for job {job_id} of run {run_id}: HTTP {e.code}", file=sys.stderr)
+                self._logs[(run_id, job_id)] = None
+        return self._logs[(run_id, job_id)]
+
+    def log_text(self, run_id: Any, job_id: Any) -> str | None:
+        data = self.log(run_id, job_id)
+        return None if data is None else data.decode("utf-8", errors="replace")
 
 
 def collect(args: argparse.Namespace) -> int:
@@ -943,16 +1133,6 @@ def collect(args: argparse.Namespace) -> int:
     repo = args.repo
     info = gh.request(f"/repos/{repo}")
     default_branch = info["default_branch"]
-    # Tags and branches as they stand now: what tells a tag push from a
-    # branch push for runs whose logs say nothing (`run_kind`).
-    refs: dict[str, Any] = {"read_at": datetime.now().astimezone().isoformat(timespec="seconds")}
-    for endpoint in ("tags", "branches"):
-        names = _list_names(gh, f"/repos/{repo}/{endpoint}")
-        if isinstance(names, str):
-            refs = {"unavailable": f"{endpoint}: {names}"}
-            break
-        refs[endpoint] = names
-    (out / "refs.json").write_text(json.dumps(refs, indent=1))
     workflows = gh.request(f"/repos/{repo}/actions/workflows?per_page=100")["workflows"]
     scan: dict[str, list[dict[str, Any]]] = {}
     run_ids: list[Any] = []
@@ -962,29 +1142,37 @@ def collect(args: argparse.Namespace) -> int:
             query = urllib.parse.urlencode({**params, "status": "completed", "per_page": 100, "page": page})
             return gh.request(f"/repos/{repo}/actions/workflows/{wf_id}/runs?{query}")
 
-        selected, coverage = select_runs(list_runs, default_branch, args.runs, args.max_scan, refs=refs)
+        # A push's kind comes from its own log (`push_evidence`), read while
+        # selecting, before the run counts against a kind; the jobs and
+        # logs read for it are kept and saved with the run if it is selected.
+        files = _RunFiles(gh, repo)
+        evidence: dict[Any, dict[str, Any]] = {}
+
+        def classify(run: dict[str, Any]) -> str | None:
+            evidence[run["id"]] = push_evidence(run, files.jobs(run["id"]), lambda job, rid=run["id"]: files.log_text(rid, job["id"]))
+            return evidence[run["id"]]["type"]
+
+        selected, coverage = select_runs(list_runs, default_branch, args.runs, args.max_scan, classify=classify)
         scan[wf["name"]] = coverage
         for run in selected:
             run_ids.append(run["id"])
-            jobs = []
-            jpage = 1
-            while True:
-                batch = gh.request(f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100&page={jpage}")["jobs"]
-                jobs += batch
-                if len(batch) < 100:
-                    break
-                jpage += 1
+            jobs = files.jobs(run["id"])
             artifacts = gh.optional(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")
-            (out / "runs" / f"{run['id']}.json").write_text(json.dumps({"run": run, "jobs": jobs, "artifacts": artifacts}, indent=1))
-            if not args.no_logs:
-                log_dir = out / "logs" / str(run["id"])
-                log_dir.mkdir(parents=True, exist_ok=True)
-                for job in jobs:
-                    try:
-                        (log_dir / f"{job['id']}.txt").write_bytes(gh.request(f"/repos/{repo}/actions/jobs/{job['id']}/logs", raw=True))
-                    except urllib.error.HTTPError as e:
-                        # Logs expire (90 days by default) and need a token.
-                        print(f"no log for job {job['id']} of run {run['id']}: HTTP {e.code}", file=sys.stderr)
+            record: dict[str, Any] = {"run": run, "jobs": jobs, "artifacts": artifacts}
+            if run["id"] in evidence:
+                # The evidence that selected the run as its kind; `report` reads its kind from it.
+                record["ref_evidence"] = evidence[run["id"]]
+            (out / "runs" / f"{run['id']}.json").write_text(json.dumps(record, indent=1))
+            log_dir = out / "logs" / str(run["id"])
+            for job in jobs:
+                # With --no-logs only the logs read as evidence are kept.
+                if args.no_logs and not files.has_log(run["id"], job["id"]):
+                    continue
+                data = files.log(run["id"], job["id"])
+                if data is not None:
+                    log_dir.mkdir(parents=True, exist_ok=True)
+                    (log_dir / f"{job['id']}.txt").write_bytes(data)
+            files.forget(run["id"])
             if args.junit and isinstance(artifacts, dict):
                 for art in artifacts.get("artifacts", []):
                     if not art["name"].startswith("pytest-") or art.get("expired"):

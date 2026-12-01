@@ -27,41 +27,36 @@ def test_percentile_interpolates_linearly():
     assert cb.percentile([10, 20], 100) == 20
 
 
-REFS = {"tags": ["v0.1.0"], "branches": ["main", "cudf", "scratch/259-macos-probe"]}
-
-
 @pytest.mark.parametrize(
-    "run, kind",
+    "run, evidence, kind",
     [
-        ({"event": "push", "head_branch": "main"}, "main"),
-        ({"event": "pull_request", "head_branch": "autoforge/434"}, "pr"),
-        ({"event": "workflow_dispatch", "head_branch": "main"}, "dispatch"),
-        ({"event": "schedule", "head_branch": "main"}, "schedule"),
-        # A push to another ref: the run record names it but not its type (R2-F2).
-        ({"event": "push", "head_branch": "v0.1.0"}, "push-unknown"),
-        ({"event": "push", "head_branch": "cudf"}, "push-unknown"),
+        ({"event": "push", "head_branch": "main"}, "branch", "main"),
+        ({"event": "pull_request", "head_branch": "autoforge/434"}, None, "pr"),
+        ({"event": "workflow_dispatch", "head_branch": "main"}, None, "dispatch"),
+        ({"event": "schedule", "head_branch": "main"}, None, "schedule"),
+        ({"event": "push", "head_branch": "cudf"}, "branch", "branch"),
+        ({"event": "push", "head_branch": "v0.1.0"}, "tag", "tag"),
+        # A tag named like the default branch is a tag, not a push to main (R3-F3).
+        ({"event": "push", "head_branch": "main"}, "tag", "tag"),
+        # Without the run's own evidence a push's name says nothing (R2-F2, R3-F3),
+        # the default branch's name included.
+        ({"event": "push", "head_branch": "v0.1.0"}, None, "push-unknown"),
+        ({"event": "push", "head_branch": "cudf"}, None, "push-unknown"),
+        ({"event": "push", "head_branch": "main"}, None, "push-unknown"),
     ],
 )
-def test_run_kind(run, kind):
-    assert cb.run_kind(run) == kind
+def test_run_kind(run, evidence, kind):
+    assert cb.run_kind(run, "main", evidence) == kind
 
 
-@pytest.mark.parametrize(
-    "branch, refs, kind",
-    [
-        ("v0.1.0", REFS, "tag"),
-        # The pushes an earlier ci.yml ran on the `cudf` branch are not tags.
-        ("cudf", REFS, "branch"),
-        ("scratch/259-macos-probe", REFS, "branch"),
-        # Deleted since the run, or a name that is both: the refs cannot say.
-        ("gone", REFS, "push-unknown"),
-        ("both", {"tags": ["both"], "branches": ["both"]}, "push-unknown"),
-        ("cudf", {"unavailable": "tags: HTTP 403 Forbidden"}, "push-unknown"),
-        ("cudf", None, "push-unknown"),
-    ],
-)
-def test_run_kind_tells_tag_from_branch_pushes_by_the_repositorys_refs(branch, refs, kind):
-    assert cb.run_kind({"event": "push", "head_branch": branch}, "main", refs) == kind
+def test_the_repositorys_refs_today_are_no_evidence_of_a_pushs_ref_type(tmp_path):
+    # A branch `x` pushed, then deleted, and a tag `x` created later: a refs.json
+    # an earlier collector wrote names `x` a tag, but the run says nothing (R3-F3).
+    root = push_collection(tmp_path)
+    (root / "refs.json").write_text(json.dumps({"tags": ["cudf", "v0.1.0"], "branches": ["main"]}))
+    summary = cb.summarise(cb.load(root))
+    assert kinds_of(summary) == {11: ("branch", "log"), 12: ("push-unknown", None), 13: ("push-unknown", None)}
+    assert not hasattr(cb, "ref_type")
 
 
 SHA = "a" * 40
@@ -88,8 +83,7 @@ def test_the_checkout_log_tells_tag_from_branch_pushes(branch, target, evidence)
     run = {"event": "push", "head_branch": branch, "head_sha": SHA}
     parsed = cb.parse_job_log(checkout_log(target))
     assert cb.ref_type_from_logs(run, [parsed]) == evidence
-    # The log outranks the refs, which describe the repository when it was collected.
-    assert cb.run_kind(run, "main", {"tags": [branch], "branches": []}, evidence) == (evidence or "tag")
+    assert cb.run_kind(run, "main", evidence) == (evidence or "push-unknown")
 
 
 def test_a_log_of_another_commit_or_of_conflicting_refs_is_no_evidence():
@@ -165,6 +159,86 @@ def test_first_feedback_of_a_green_run_is_its_wall_time():
     m = cb.run_metrics(run, jobs)
     assert m["first_failure_s"] is None
     assert m["first_feedback_s"] == m["wall_s"] == 420
+
+
+# --------------------------------------------------------------------------
+# Re-run attempts (R3-F1)
+# --------------------------------------------------------------------------
+
+
+def rerun(attempt, started, **extra):
+    return {"id": 9, "event": "pull_request", "conclusion": "success", "created_at": "2026-11-30T08:00:00Z", "run_attempt": attempt, "run_started_at": started, **extra}
+
+
+def test_a_delayed_full_rerun_is_timed_from_its_own_start():
+    # Re-run in full twelve hours after the run was created: the wait is not CI time.
+    run = rerun(2, "2026-11-30T20:00:00Z")
+    jobs = [
+        job("a", "2026-11-30T20:00:05Z", "2026-11-30T20:00:10Z", "2026-11-30T20:10:00Z"),
+        job("b", "2026-11-30T20:00:05Z", "2026-11-30T20:00:20Z", "2026-11-30T20:20:00Z", "failure"),
+    ]
+    m = cb.run_metrics(run, jobs)
+    assert m["attempt_scope"] == "full" and m["attempt_start"] == "2026-11-30T20:00:00Z"
+    assert m["wall_s"] == 1200 and m["first_feedback_s"] == 1200
+    assert m["runner_minutes"] == {"linux": 30}
+    assert [j["queue_s"] for j in m["jobs"]] == [5, 15]
+
+
+def test_a_partial_rerun_has_no_run_level_figures_and_its_carried_jobs_no_queue_time():
+    # GitHub lists the jobs the re-run did not repeat under the new attempt, with
+    # their first `started_at`/`completed_at` and a `created_at` of the re-run.
+    run = rerun(2, "2026-11-30T20:00:00Z")
+    jobs = [
+        job("wheels", "2026-11-30T20:00:05Z", "2026-11-30T08:00:10Z", "2026-11-30T09:00:00Z"),
+        job("test", "2026-11-30T20:00:05Z", "2026-11-30T20:00:15Z", "2026-11-30T20:12:00Z"),
+    ]
+    m = cb.run_metrics(run, jobs)
+    assert m["attempt_scope"] == "partial" and m["carried_jobs"] == 1
+    # Neither 12 h from the run's creation nor 12 min from the re-run is the run's wall time.
+    assert m["wall_s"] is None and m["first_feedback_s"] is None and m["runner_minutes"] is None
+    rows = {j["name"]: j for j in m["jobs"]}
+    assert rows["wheels"]["carried_over"] and rows["wheels"]["queue_s"] is None
+    # Each job's own execution is still a real run of it.
+    assert rows["wheels"]["execution_s"] == 3590 and rows["test"]["queue_s"] == 10
+
+
+def test_a_job_that_started_before_its_attempt_is_carried_over_even_when_created_before_it():
+    run = rerun(3, "2026-11-30T20:00:00Z")
+    jobs = [job("old", "2026-11-30T08:00:00Z", "2026-11-30T08:00:10Z", "2026-11-30T08:30:00Z"), job("new", "2026-11-30T20:00:05Z", "2026-11-30T20:00:15Z", "2026-11-30T20:12:00Z")]
+    assert cb.run_metrics(run, jobs)["attempt_scope"] == "partial"
+
+
+def test_a_rerun_without_its_start_has_no_run_level_figures():
+    run = rerun(2, None)
+    m = cb.run_metrics(run, [job("a", "2026-11-30T20:00:05Z", "2026-11-30T20:00:10Z", "2026-11-30T20:10:00Z")])
+    assert m["attempt_scope"] == "unknown" and m["wall_s"] is None and m["runner_minutes"] is None
+
+
+def test_a_first_attempt_is_timed_from_its_creation():
+    run = rerun(1, "2026-11-30T08:00:30Z")
+    m = cb.run_metrics(run, [job("a", "2026-11-30T08:00:05Z", "2026-11-30T08:00:10Z", "2026-11-30T08:10:00Z")])
+    assert m["attempt_scope"] == "full" and m["wall_s"] == 600
+
+
+def test_a_groups_run_level_figures_leave_out_partial_reruns(tmp_path):
+    root = write_collection(tmp_path)
+    record = json.loads((root / "runs" / "2.json").read_text())
+    # Run 2, 20 min, becomes a partial re-run hours later: only run 1 times the group.
+    record["run"].update(run_attempt=2, run_started_at="2026-11-30T18:00:00Z")
+    record["jobs"][0]["created_at"] = "2026-11-30T18:00:05Z"
+    (root / "runs" / "2.json").write_text(json.dumps(record))
+    summary = cb.summarise(cb.load(root))
+    g = {g["shape"]: g for g in summary["groups"]}["build-and-test (3.13)"]
+    assert g["timed_runs"] == 2 and g["whole_attempts"] == 1
+    assert g["attempt_scopes"] == {"full": 1, "partial": 1}
+    assert g["wall_s"] == (620.0, 620.0)
+    assert g["runner_minutes"] == {"linux": (10, 10)}
+    # Its job still counts its execution, but not a queue time.
+    assert g["jobs"]["build-and-test (3.13)"]["execution_s"] == (900.0, pytest.approx(1170.0))
+    assert g["jobs"]["build-and-test (3.13)"]["queue_s"] == (20.0, 20.0)
+    text = cb.markdown(summary)
+    assert "come from the 1 whose latest attempt ran every job, not from 1 partial re-run (see Attempts above)" in text
+    assert "| [2](https://github.com/o/r/actions/runs/2) | 2 (partial: 1 jobs carried over) |" in text
 
 
 def log(*lines):
@@ -391,18 +465,35 @@ class fake_history:
 
 
 def history(*spans):
-    """Runs newest first: each span is (count, event, head_branch)."""
+    """Runs newest first: each span is (count, event, head_branch[, evidence]).
+
+    `evidence` is what the run's own log shows of its ref type (`classify`
+    below reads it): by default "branch" for a push, None (an expired log)
+    when given so.
+    """
     out = []
-    for count, event, branch in spans:
+    for count, event, branch, *rest in spans:
+        evidence = rest[0] if rest else ("branch" if event == "push" else None)
         for _ in range(count):
-            out.append({"id": len(out) + 1, "event": event, "head_branch": branch})
+            out.append({"id": len(out) + 1, "event": event, "head_branch": branch, "evidence": evidence})
     return out
 
 
-def kept_by_kind(selected, refs=None):
+class classify:
+    """`select_runs`'s `classify`: the run's own evidence, counting each lookup."""
+
+    def __init__(self):
+        self.asked = []
+
+    def __call__(self, run):
+        self.asked.append(run["id"])
+        return run["evidence"]
+
+
+def kept_by_kind(selected):
     counts = {}
     for run in selected:
-        kind = cb.run_kind(run, "main", refs)
+        kind = cb.run_kind(run, "main", run["evidence"])
         counts[kind] = counts.get(kind, 0) + 1
     return counts
 
@@ -413,47 +504,84 @@ def coverage_of(coverage):
 
 def test_select_runs_finds_main_runs_behind_many_pull_request_runs():
     # 400 newer PR runs used to fill a shared 300-run scan, leaving no main run.
-    runs = history((400, "pull_request", "feature"), (25, "push", "main"), (2, "push", "v0.1.0"), (3, "schedule", "main"))
-    selected, coverage = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=300, refs=REFS)
-    assert kept_by_kind(selected, REFS) == {"pr": 10, "main": 10, "tag": 2, "schedule": 3}
+    runs = history((400, "pull_request", "feature"), (25, "push", "main"), (2, "push", "v0.1.0", "tag"), (3, "schedule", "main"))
+    selected, coverage = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=300, classify=classify())
+    assert kept_by_kind(selected) == {"pr": 10, "main": 10, "tag": 2, "schedule": 3}
     c = coverage_of(coverage)
-    assert c["main"] == {"kind": "main", "query": {"event": "push", "branch": "main"}, "available": 25, "scanned": 10, "kept": 10, "stopped": "found", "truncated": False}
+    assert c["main"] == {"kind": "main", "query": {"event": "push", "branch": "main"}, "available": 25, "scanned": 10, "seen": 10, "kept": 10, "others_seen": {}, "stopped": "found", "truncated": False}
     assert c["pr"]["available"] == 400 and c["pr"]["stopped"] == "found"
-    # Two tags exist behind 25 main pushes; reading every push finds both and
-    # stops there, since the API counts no other push to a ref but main.
-    assert c["push"] == {"kind": "push", "query": {"event": "push"}, "available": 2, "scanned": 27, "kept": 2, "stopped": "found", "truncated": False}
-    assert c["tag"] == {**c["push"], "kind": "tag", "available": None, "part_of": "push"}
+    # Two tags exist behind 25 main pushes; reading every push finds both, and
+    # the end of the history ends the read.
+    assert c["push"] == {"kind": "push", "query": {"event": "push"}, "available": None, "scanned": 27, "seen": 2, "kept": 2, "others_seen": {"main": 25}, "stopped": "end", "truncated": False}
+    assert c["tag"] == {**c["push"], "kind": "tag", "seen": 2, "others_seen": {}, "part_of": "push"}
     assert c["branch"]["kept"] == 0 and c["push-unknown"]["kept"] == 0
     assert c["dispatch"]["available"] == 0 and c["dispatch"]["stopped"] == "end"
     # Three scheduled runs, read on an `event=schedule` query of their own.
-    assert c["schedule"] == {"kind": "schedule", "query": {"event": "schedule"}, "available": 3, "scanned": 3, "kept": 3, "stopped": "end", "truncated": False}
+    assert c["schedule"] == {"kind": "schedule", "query": {"event": "schedule"}, "available": 3, "scanned": 3, "seen": 3, "kept": 3, "others_seen": {}, "stopped": "end", "truncated": False}
     # No run of an event outside the known list: the unfiltered query reads nothing.
     assert c["other"]["available"] == 0 and c["other"]["scanned"] == 0 and c["other"]["stopped"] == "end"
     assert len({r["id"] for r in selected}) == len(selected)
 
 
 def test_select_runs_reports_a_kind_its_budget_did_not_reach_as_truncated():
-    runs = history((30, "push", "main"), (4, "push", "v0.1.0"))
-    selected, coverage = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=20, refs=REFS)
+    runs = history((30, "push", "main"), (4, "push", "v0.1.0", "tag"))
+    selected, coverage = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=20, classify=classify())
     c = coverage_of(coverage)
     # main found its ten; the tags sit behind 30 pushes, past the 20-run budget.
     assert c["main"]["stopped"] == "found" and not c["main"]["truncated"]
-    assert c["push"] == {"kind": "push", "query": {"event": "push"}, "available": 4, "scanned": 20, "kept": 0, "stopped": "max_scan", "truncated": True}
+    assert c["push"] == {"kind": "push", "query": {"event": "push"}, "available": None, "scanned": 20, "seen": 0, "kept": 0, "others_seen": {"main": 20}, "stopped": "max_scan", "truncated": True}
     assert c["tag"]["truncated"] and c["tag"]["part_of"] == "push"
     assert kept_by_kind(selected) == {"main": 10}
 
 
 def test_select_runs_keeps_branch_pushes_apart_from_tags():
     # An earlier ci.yml ran on pushes to `cudf`: those are branch runs, not tags (R2-F2).
-    runs = history((5, "push", "main"), (12, "push", "cudf"), (2, "push", "v0.1.0"), (3, "push", "deleted"))
-    selected, coverage = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=300, refs=REFS)
-    assert kept_by_kind(selected, REFS) == {"main": 5, "branch": 10, "tag": 2, "push-unknown": 3}
+    runs = history((5, "push", "main"), (12, "push", "cudf"), (2, "push", "v0.1.0", "tag"), (3, "push", "deleted", None))
+    selected, coverage = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=300, classify=classify())
+    assert kept_by_kind(selected) == {"main": 5, "branch": 10, "tag": 2, "push-unknown": 3}
     c = coverage_of(coverage)
-    assert c["push"]["available"] == 17 and c["push"]["kept"] == 15 and c["push"]["stopped"] == "found"
+    assert c["push"]["kept"] == 15 and c["push"]["stopped"] == "end"
     assert (c["branch"]["kept"], c["tag"]["kept"], c["push-unknown"]["kept"]) == (10, 2, 3)
-    # Without the refs no push to another ref is called a tag.
+    assert (c["branch"]["seen"], c["tag"]["seen"], c["push-unknown"]["seen"]) == (12, 2, 3)
+    # Without evidence no push is called a tag, a branch or main.
     selected, _ = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=300)
-    assert kept_by_kind(selected) == {"main": 5, "push-unknown": 10}
+    assert kept_by_kind({**r, "evidence": None} for r in selected) == {"push-unknown": 10}
+
+
+def test_select_runs_classifies_each_push_before_it_counts_against_a_quota():
+    # R3-F2: pushes whose names say nothing reliable. Ten newer pushes have
+    # expired logs (unknown), then branch pushes, then tag pushes, one of them
+    # named like the default branch, and a push of `main` whose log shows a
+    # tag. A kind decided by name, or by the refs of today, would fill the
+    # unknown quota with the branch pushes and drop the tags.
+    runs = history(
+        (12, "push", "gone", None),
+        (3, "push", "main", "tag"),
+        (11, "push", "feature", "branch"),
+        (4, "push", "main", None),
+        (6, "push", "v1", "tag"),
+        (5, "push", "main", "branch"),
+    )
+    ask = classify()
+    selected, coverage = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=300, classify=ask)
+    assert kept_by_kind(selected) == {"push-unknown": 10, "tag": 9, "branch": 10, "main": 5}
+    c = coverage_of(coverage)
+    # The main query reads the pushes named `main`: three are tags, four unknown.
+    assert c["main"]["seen"] == 5 and c["main"]["others_seen"] == {"push-unknown": 4, "tag": 3}
+    assert (c["tag"]["seen"], c["branch"]["seen"], c["push-unknown"]["seen"]) == (9, 11, 16)
+    assert c["push"]["others_seen"] == {"main": 5} and c["push"]["stopped"] == "end"
+    # Every push is classified once, though both the main and the push query read it.
+    assert sorted(ask.asked) == [r["id"] for r in runs]
+
+
+def test_select_runs_stops_a_push_query_once_every_push_kind_is_found():
+    runs = history((10, "push", "a", None), (10, "push", "b", "branch"), (10, "push", "c", "tag"), (50, "push", "d", "tag"))
+    ask = classify()
+    _, coverage = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=300, classify=ask)
+    c = coverage_of(coverage)
+    assert c["push"]["stopped"] == "found" and c["push"]["scanned"] == 30
+    # Only the pushes read were classified (and the main query read none).
+    assert len(ask.asked) == 30
 
 
 def test_select_runs_tells_an_api_limit_from_the_end_of_the_history():
@@ -462,7 +590,7 @@ def test_select_runs_tells_an_api_limit_from_the_end_of_the_history():
     assert coverage_of(coverage)["pr"]["stopped"] == "api_limit"
     assert coverage_of(coverage)["pr"]["truncated"] is True
     _, coverage = cb.select_runs(fake_history(runs), "main", runs=200, max_scan=1000)
-    assert coverage_of(coverage)["pr"] == {"kind": "pr", "query": {"event": "pull_request"}, "available": 150, "scanned": 150, "kept": 150, "stopped": "end", "truncated": False}
+    assert coverage_of(coverage)["pr"] == {"kind": "pr", "query": {"event": "pull_request"}, "available": 150, "scanned": 150, "seen": 150, "kept": 150, "others_seen": {}, "stopped": "end", "truncated": False}
 
 
 def test_select_runs_does_not_page_a_kind_the_api_counts_none_of():
@@ -482,7 +610,7 @@ def test_select_runs_reports_an_unlisted_event_behind_its_budget_as_truncated():
     runs = history((400, "pull_request", "feature"), (3, "future_event", "main"))
     selected, coverage = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=300)
     c = coverage_of(coverage)
-    assert c["other"] == {"kind": "other", "query": {}, "available": 3, "scanned": 300, "kept": 0, "stopped": "max_scan", "truncated": True}
+    assert c["other"] == {"kind": "other", "query": {}, "available": 3, "scanned": 300, "seen": 0, "kept": 0, "others_seen": {"pr": 300}, "stopped": "max_scan", "truncated": True}
     _, coverage = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=1000)
     c = coverage_of(coverage)
     assert c["other"]["stopped"] == "found" and c["other"]["kept"] == 3
@@ -491,13 +619,16 @@ def test_select_runs_reports_an_unlisted_event_behind_its_budget_as_truncated():
 
 def test_markdown_reports_collection_coverage_and_truncation(tmp_path):
     root = write_collection(tmp_path)
-    runs = history((30, "push", "main"), (4, "push", "v0.1.0"))
-    _, coverage = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=20, refs=REFS)
+    runs = history((30, "push", "main"), (3, "push", "x", None), (4, "push", "v0.1.0", "tag"))
+    _, coverage = cb.select_runs(fake_history(runs), "main", runs=10, max_scan=33, classify=classify())
     (root / "scan.json").write_text(json.dumps({"CI": coverage}))
     text = cb.markdown(cb.summarise(cb.load(root)))
-    assert "| CI | main | 10 | 30 | 10 | found |" in text
-    assert "| CI | push | 0 | 4 | 20 | **max_scan (truncated)** |" in text
-    assert "| CI | tag (of push) | 0 | ? | 20 | **max_scan (truncated)** |" in text
+    assert "| CI | main | 10 | 10 | 30 | 10 | found | - |" in text
+    assert "| CI | push | 3 | 3 | ? | 33 | **max_scan (truncated)** | main 30 |" in text
+    assert "| CI | tag (of push) | 0 | 0 | ? | 33 | **max_scan (truncated)** | - |" in text
+    assert "| CI | push-unknown (of push) | 3 | 3 | ? | 33 | **max_scan (truncated)** | - |" in text
+    # The pushes no evidence classified are reported, not silently sampled as a kind.
+    assert "Pushes whose ref type no evidence shows: CI 3." in text
     # The query is counted once, not once per kind it reads.
     assert "1 truncated kind(s)." in text
     (root / "scan.json").unlink()
@@ -614,7 +745,7 @@ def test_markdown_says_a_404_branch_protection_cannot_tell_unprotected_from_unre
     assert "both when the branch is not protected and when the token may not read its protection" in text
 
 
-def push_collection(tmp_path: Path, refs=None) -> Path:
+def push_collection(tmp_path: Path) -> Path:
     """Two pushes to `cudf` and one to tag v0.1.0; only one cudf run kept its log."""
     root = write_collection(tmp_path)
     for run_id, branch in ((11, "cudf"), (12, "cudf"), (13, "v0.1.0")):
@@ -624,8 +755,6 @@ def push_collection(tmp_path: Path, refs=None) -> Path:
         (root / "runs" / f"{run_id}.json").write_text(json.dumps({"run": r, "jobs": [j], "artifacts": {}}))
     (root / "logs" / "11").mkdir(parents=True)
     (root / "logs" / "11" / "110.txt").write_text(checkout_log("refs/remotes/origin/cudf"))
-    if refs is not None:
-        (root / "refs.json").write_text(json.dumps(refs))
     return root
 
 
@@ -633,21 +762,49 @@ def kinds_of(summary):
     return {r["id"]: (g["kind"], r["ref_evidence"]) for g in summary["groups"] for r in g["provenance"] if r["event"] == "push"}
 
 
-def test_a_report_tells_branch_pushes_from_tags_by_log_and_refs(tmp_path):
-    # Without refs.json only the run whose log survived is known (a branch);
-    # the others are unknown, never tags.
+def test_a_report_of_an_older_collection_tells_branch_pushes_from_tags_by_log(tmp_path):
+    # A collection from before the evidence was recorded: only the run whose
+    # log survived is known (a branch); the others are unknown, never tags.
     summary = cb.summarise(cb.load(push_collection(tmp_path)))
     assert kinds_of(summary) == {11: ("branch", "log"), 12: ("push-unknown", None), 13: ("push-unknown", None)}
     text = cb.markdown(summary)
     assert "## CI · push-unknown · build-and-test (3.13)" in text
-    assert "This collection holds no `refs.json`" in text
+    assert "the repository's refs today are not evidence" in text
     assert "· tag ·" not in text
 
 
-def test_a_report_uses_the_collected_refs_where_no_log_says(tmp_path):
-    summary = cb.summarise(cb.load(push_collection(tmp_path, REFS)))
-    assert kinds_of(summary) == {11: ("branch", "log"), 12: ("branch", "refs"), 13: ("tag", "refs")}
-    assert "`refs.json` held 1 tag(s) and 3 branch(es)." in cb.markdown(summary)
+def test_a_report_takes_a_pushs_kind_from_the_evidence_recorded_when_it_was_selected(tmp_path):
+    root = push_collection(tmp_path)
+    for run_id, found in ((12, "branch"), (13, "tag")):
+        record = json.loads((root / "runs" / f"{run_id}.json").read_text())
+        record["ref_evidence"] = {"type": found, "job": run_id * 10, "read": [run_id * 10]}
+        (root / "runs" / f"{run_id}.json").write_text(json.dumps(record))
+    # Recorded as no evidence: a log saved later does not change the kind it was sampled as.
+    record = json.loads((root / "runs" / "11.json").read_text())
+    record["ref_evidence"] = {"type": None, "job": None, "read": []}
+    (root / "runs" / "11.json").write_text(json.dumps(record))
+    summary = cb.summarise(cb.load(root))
+    assert kinds_of(summary) == {11: ("push-unknown", None), 12: ("branch", "log"), 13: ("tag", "log")}
+
+
+def test_push_evidence_reads_the_shortest_jobs_first_and_stops_at_the_first_checkout_of_the_head():
+    run = {"event": "push", "head_branch": "v1", "head_sha": SHA}
+    long = dict(job("long", "2026-11-30T10:00:00Z", "2026-11-30T10:00:10Z", "2026-11-30T11:00:00Z"), id=1)
+    short = dict(job("short", "2026-11-30T10:00:00Z", "2026-11-30T10:00:10Z", "2026-11-30T10:01:00Z"), id=2)
+    expired = dict(job("expired", "2026-11-30T10:00:00Z", "2026-11-30T10:00:10Z", "2026-11-30T10:00:20Z"), id=3)
+    skipped = dict(job("skipped", "2026-11-30T10:00:00Z", None, "2026-11-30T10:00:00Z", "skipped"), id=4)
+    logs = {1: checkout_log("refs/tags/v1"), 2: log("no checkout"), 3: None}
+    read = []
+
+    def read_log(j):
+        read.append(j["id"])
+        return logs[j["id"]]
+
+    assert cb.push_evidence(run, [long, short, expired, skipped], read_log) == {"type": "tag", "job": 1, "read": [2, 1]}
+    assert read == [3, 2, 1]
+    assert cb.push_evidence({**run, "event": "pull_request"}, [long], read_log)["type"] is None
+    logs[1] = None
+    assert cb.push_evidence(run, [long, short], read_log) == {"type": None, "job": None, "read": [2]}
 
 
 def test_load_reads_only_the_runs_the_collection_lists(tmp_path):
@@ -662,14 +819,22 @@ def test_load_reads_only_the_runs_the_collection_lists(tmp_path):
 
 
 class fake_github:
-    """`GitHub.request` over a tiny repository: one workflow, one main and one cudf push."""
+    """`GitHub.request` over a tiny repository: one workflow and four pushes.
+
+    101 pushed `main`, 102 the `cudf` branch, 103 a tag named `main`, and
+    104 a ref whose logs have expired. Each run has a long job, whose log
+    shows no checkout, and a short one, whose log shows the checkout of the
+    run's head.
+    """
 
     def __init__(self):
         self.calls = []
-        self.runs = [
-            {"id": 101, "name": "CI", "event": "push", "head_branch": "main", "head_sha": "1" * 40, "conclusion": "success", "created_at": "2026-11-30T10:00:00Z", "run_attempt": 1},
-            {"id": 102, "name": "CI", "event": "push", "head_branch": "cudf", "head_sha": "2" * 40, "conclusion": "success", "created_at": "2026-04-10T07:00:00Z", "run_attempt": 1},
-        ]
+
+        def push(run_id, branch, sha):
+            return {"id": run_id, "name": "CI", "event": "push", "head_branch": branch, "head_sha": sha, "conclusion": "success", "created_at": "2026-11-30T10:00:00Z", "run_attempt": 1}
+
+        self.runs = [push(101, "main", "1" * 40), push(102, "cudf", "2" * 40), push(103, "main", "3" * 40), push(104, "gone", "4" * 40)]
+        self.targets = {101: "refs/remotes/origin/main", 102: "refs/remotes/origin/cudf", 103: "refs/tags/main"}
 
     def __call__(self, gh, url, raw=False):
         self.calls.append(url)
@@ -677,10 +842,6 @@ class fake_github:
         params = dict(p.split("=", 1) for p in query.split("&") if p)
         if path == "/repos/o/r":
             return {"default_branch": "main"}
-        if path == "/repos/o/r/tags":
-            return []
-        if path == "/repos/o/r/branches":
-            return [{"name": "main"}, {"name": "cudf"}]
         if path == "/repos/o/r/actions/workflows":
             return {"workflows": [{"id": 7, "name": "CI", "path": ".github/workflows/ci.yml", "state": "active"}]}
         if path == "/repos/o/r/actions/workflows/7/runs":
@@ -688,13 +849,19 @@ class fake_github:
             return {"total_count": len(match), "workflow_runs": match if params["page"] == "1" else []}
         if path.endswith("/jobs") and path.startswith("/repos/o/r/actions/runs/"):
             run_id = int(path.split("/")[-2])
-            j = job("build-and-test (3.13)", "2026-11-30T10:00:00Z", "2026-11-30T10:00:10Z", "2026-11-30T10:10:00Z")
-            j["id"] = run_id * 10
-            return {"jobs": [j]}
+            long = dict(job("build-and-test (3.13)", "2026-11-30T10:00:00Z", "2026-11-30T10:00:10Z", "2026-11-30T10:50:00Z"), id=run_id * 10)
+            short = dict(job("platform-skips (3.13)", "2026-11-30T10:00:00Z", "2026-11-30T10:00:10Z", "2026-11-30T10:01:00Z"), id=run_id * 10 + 1)
+            return {"jobs": [long, short]}
         if path.endswith("/artifacts"):
             return {"artifacts": []}
         if path.endswith("/logs"):
-            return b"no checkout here\n"
+            job_id = int(path.split("/")[-2])
+            run = next(r for r in self.runs if r["id"] == job_id // 10)
+            if run["id"] not in self.targets:
+                raise cb.urllib.error.HTTPError(url, 410, "Gone", None, None)  # type: ignore[arg-type]
+            if job_id % 10 == 0:
+                return b"no checkout here\n"
+            return log("##[group]Run actions/checkout@v7", f"git fetch --depth=1 origin +{run['head_sha']}:{self.targets[run['id']]}").encode()
         if path in ("/repos/o/r/actions/caches", "/repos/o/r/actions/cache/usage", "/repos/o/r/rulesets", "/repos/o/r/rules/branches/main"):
             return {}
         raise cb.urllib.error.HTTPError(url, 404, "Not Found", None, None)  # type: ignore[arg-type]
@@ -707,10 +874,9 @@ def test_collect_writes_one_collection_and_refuses_to_reuse_its_directory(tmp_pa
     out = tmp_path / "ci-baseline"
     assert cb.main(["collect", "--repo", "o/r", "--out", str(out)]) == 0
     meta = json.loads((out / "meta.json").read_text())
-    assert sorted(meta["run_ids"]) == [101, 102]
-    assert json.loads((out / "refs.json").read_text())["branches"] == ["main", "cudf"]
+    assert sorted(meta["run_ids"]) == [101, 102, 103, 104]
     summary = cb.summarise(cb.load(out))
-    assert {g["kind"] for g in summary["groups"]} == {"main", "branch"}
+    assert {g["kind"] for g in summary["groups"]} == {"main", "branch", "tag", "push-unknown"}
     # The documented command, repeated into the same directory, is refused
     # before it reads anything, so no older run, log or report can join a new one.
     calls = len(fake.calls)
@@ -727,9 +893,48 @@ def test_collect_writes_one_collection_and_refuses_to_reuse_its_directory(tmp_pa
     assert cb.main(["collect", "--repo", "o/r", "--out", str(empty)]) == 0
 
 
+def test_collect_selects_each_push_as_the_kind_its_report_gives_it(tmp_path, monkeypatch):
+    # R3-F2, R3-F3: the evidence read while selecting is recorded with the run
+    # and decides its kind in the report; no current-refs snapshot is read.
+    fake = fake_github()
+    monkeypatch.setattr(cb.GitHub, "request", lambda gh, url, raw=False: fake(gh, url, raw))
+    monkeypatch.setenv("GH_TOKEN", "test")
+    out = tmp_path / "ci-baseline"
+    assert cb.main(["collect", "--repo", "o/r", "--out", str(out)]) == 0
+    assert not (out / "refs.json").exists()
+    assert not any(u.partition("?")[0] in ("/repos/o/r/tags", "/repos/o/r/branches") for u in fake.calls)
+    recorded = {run_id: json.loads((out / "runs" / f"{run_id}.json").read_text())["ref_evidence"] for run_id in (101, 102, 103, 104)}
+    assert {k: v["type"] for k, v in recorded.items()} == {101: "branch", 102: "branch", 103: "tag", 104: None}
+    # The short job's log decided; the long one was not read to classify.
+    assert recorded[101] == {"type": "branch", "job": 1011, "read": [1011]}
+    summary = cb.summarise(cb.load(out))
+    kinds = {r["id"]: g["kind"] for g in summary["groups"] for r in g["provenance"]}
+    assert kinds == {101: "main", 102: "branch", 103: "tag", 104: "push-unknown"}
+    scan = json.loads((out / "scan.json").read_text())["CI"]
+    by_kind = {c["kind"]: c for c in scan}
+    assert by_kind["main"]["others_seen"] == {"tag": 1}
+    assert (by_kind["tag"]["kept"], by_kind["branch"]["kept"], by_kind["push-unknown"]["kept"]) == (1, 1, 1)
+    # Each log is downloaded once, though the run was classified before it was saved.
+    logs = [u for u in fake.calls if u.endswith("/logs")]
+    assert len(logs) == len(set(logs))
+    assert (out / "logs" / "101" / "1010.txt").exists()
+
+
+def test_collect_without_logs_keeps_the_logs_that_decided_a_pushs_kind(tmp_path, monkeypatch):
+    fake = fake_github()
+    monkeypatch.setattr(cb.GitHub, "request", lambda gh, url, raw=False: fake(gh, url, raw))
+    monkeypatch.setenv("GH_TOKEN", "test")
+    out = tmp_path / "ci-baseline"
+    assert cb.main(["collect", "--repo", "o/r", "--out", str(out), "--no-logs"]) == 0
+    assert sorted(p.name for p in (out / "logs" / "101").iterdir()) == ["1011.txt"]
+    kinds = {r["id"]: g["kind"] for g in cb.summarise(cb.load(out))["groups"] for r in g["provenance"]}
+    assert kinds == {101: "main", 102: "branch", 103: "tag", 104: "push-unknown"}
+
+
 def test_markdown_relabels_an_older_collections_push_query_recorded_as_tag(tmp_path):
     root = write_collection(tmp_path)
     old = {"kind": "tag", "query": {"event": "push"}, "available": 11, "scanned": 180, "kept": 10, "stopped": "found", "truncated": False}
     (root / "scan.json").write_text(json.dumps({"CI": [old]}))
     text = cb.markdown(cb.summarise(cb.load(root)))
-    assert "| CI | push (recorded as `tag` by an older collector) | 10 | 11 | 180 | found |" in text
+    # An older scan.json counted no runs seen: shown as unknown.
+    assert "| CI | push (recorded as `tag` by an older collector) | 10 | ? | 11 | 180 | found | - |" in text

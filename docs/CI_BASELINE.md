@@ -25,8 +25,10 @@ size limit:
 
 [Collected baseline](#collected-baseline-2026-12-01) below lists the exact
 runs and head commits each of those groups was computed from, corrects
-their run kinds, and records the limitations of the collection. This page
-itself repeats none of the figures. The change also provides:
+their run kinds and the figures of the one group that holds re-runs
+(Release, group 6), and records the limitations of the collection. Apart
+from that correction, this page repeats none of the figures. The change
+also provides:
 
 - `tools/ci_baseline.py`, which collects them from GitHub and computes
   every figure the issue lists from the raw data it saves, so that anyone
@@ -68,12 +70,59 @@ which a version tag runs, counted no push outside `main`.
   `push: branches: [scratch/259-macos-probe]`.
 
 Re-running today's `report --provenance` on the same directory gives these
-kinds without any change to the data: the probe runs read `branch`, from
-their logs. The `cudf` runs read `push-unknown`: their logs have expired,
-and the directory predates `refs.json`. None reads `tag`. The coverage
-rows the published report shows as `CI · tag` (11 available, 180 scanned)
-and `macOS writer probe · tag` (2 available) are the query of every push
-to a ref other than `main`.
+kinds without any change to the data: the probe runs and every `main` run
+read `branch` (shown as `main`) from their logs. The `cudf` runs read
+`push-unknown`: their logs have expired, and a push's kind comes only from
+the run's own evidence (see [Collecting the baseline](#collecting-the-baseline)).
+None reads `tag`. The coverage rows the published report shows as
+`CI · tag` (11 available, 180 scanned) and `macOS writer probe · tag`
+(2 available) are the query of every push to a ref other than `main`.
+
+### Correction: Release · pr (group 6), re-run attempts
+
+Two of the five runs of group 6 are re-runs of only their failed jobs:
+[46379139300](https://github.com/Lychee-Technology/ltseq/actions/runs/46379139300)
+(attempt 2, 22 of its 27 jobs carried over from attempt 1) and
+[46544448413](https://github.com/Lychee-Technology/ltseq/actions/runs/46544448413)
+(attempt 3, 24 of 27 carried over). The collector at `c29a31c` timed them
+from the run's first creation, so their wall time and first feedback
+included the hours between the attempts, and it counted the carried-over
+jobs' queue time from the re-run's copy of them, which is negative (the
+copy is created after the job first started). **The published wall time,
+first feedback and runner minutes of group 6, and the queue times of its
+macOS jobs, are wrong.** The other groups hold first attempts only and are
+unchanged.
+
+`report` now measures a run by its latest attempt, from that attempt's own
+start, and leaves a partial re-run out of the run-level figures (see
+[Collecting the baseline](#collecting-the-baseline)). Recomputed by it from
+the same collected directory, read-only, so the run-level figures of group
+6 come from its three first-attempt runs:
+
+| Figure, group 6 | Published P50 / P95 | Corrected P50 / P95 |
+| --- | --- | --- |
+| Wall time | 281.2 / 640.2 min | 257.9 / 278.9 min (3 runs) |
+| First useful feedback | 155.5 / 639.8 min | 123.8 / 152.4 min (3 runs) |
+| Runner minutes, linux | 203 / 207 | 196 / 202 (3 runs) |
+| Runner minutes, macos | 371 / 393 | 370 / 392 (3 runs) |
+| Queue, `test (abi3, macos-15, 3.13)` | 4 s / 84.5 min | 63.2 / 87.2 min |
+| Queue, `test (abi3, macos-15, 3.14)` | 5.1 / 67.1 min | 31.2 / 67.7 min |
+| Queue, `test (abi3, macos-15-intel, 3.13)` | 3 s / 110.1 min | 73.9 / 114.7 min |
+| Queue, `test (abi3, macos-15-intel, 3.14)` | 9.8 / 112.4 min | 86.7 / 115.6 min |
+| Queue, `test (abi3, ubuntu-24.04, 3.13)` | 2 s / 3 s | 3 s / 3 s |
+| Queue, `test (cp, macos-15, 3.14)` | 9.5 / 144.4 min | 88.5 / 151.4 min |
+| Queue, `test (cp, macos-15-intel, 3.13)` | 4 s / 91.1 min | 69.0 / 93.9 min |
+| Queue, `test (cp, macos-15-intel, 3.14)` | 12.2 / 98.4 min | 84.4 / 100.1 min |
+| Queue, `wheels (abi3, macos-15, aarch64)` | 4 s / 83.3 min | 5 s / 93.7 min |
+| Queue, `wheels (abi3, macos-15-intel, x86_64)` | 3.4 / 92.6 min | 60.3 / 96.7 min |
+| Queue, `wheels (cp, macos-15, aarch64)` | 3 s / 76.9 min | 33.8 / 82.3 min |
+| Queue, `wheels (cp, macos-15-intel, x86_64)` | 4 s / 34.5 min | 4 s / 38.8 min |
+| Queue, `wheels (cp, ubuntu-24.04, x86_64, 2_28)` | 3 s / 20 s | 3 s / 22 s |
+
+Every other figure of group 6 (each job's execution and step times) is
+unchanged: a carried-over job's execution is a real run of it. The macOS
+test jobs of the Release workflow waited for a runner for an hour or more
+at the median; the published figures hid that.
 
 ### Runs and head commits per group
 
@@ -122,10 +171,10 @@ to a ref other than `main`.
 | 5 | [24230738529](https://github.com/Lychee-Technology/ltseq/actions/runs/24230738529) | 1 | `cudf` | `3229a65a06d98fdea3801f00985bc5ba6c82976a` | failure |
 | 5 | [24230870814](https://github.com/Lychee-Technology/ltseq/actions/runs/24230870814) | 1 | `cudf` | `1ede42e40cbd4dc6000d4aaf3228c76617e9eb09` | success |
 | 6 | [46351668780](https://github.com/Lychee-Technology/ltseq/actions/runs/46351668780) | 1 | `autoforge/328` | `62ce6b1f3c2f32e3f39d3b3de398228d0aff269c` | failure |
-| 6 | [46379139300](https://github.com/Lychee-Technology/ltseq/actions/runs/46379139300) | 2 | `autoforge/328` | `6892622e596be225149496512dd9ce360f753fea` | success |
+| 6 | [46379139300](https://github.com/Lychee-Technology/ltseq/actions/runs/46379139300) | 2 (partial: 22 jobs carried over) | `autoforge/328` | `6892622e596be225149496512dd9ce360f753fea` | success |
 | 6 | [46540892922](https://github.com/Lychee-Technology/ltseq/actions/runs/46540892922) | 1 | `autoforge/329` | `95c02d639d9dbf0e405b9c3654b67d0d3b8766a5` | failure |
 | 6 | [46544080111](https://github.com/Lychee-Technology/ltseq/actions/runs/46544080111) | 1 | `autoforge/329` | `5153269e21deeb892bf05e0c9504d9bbccb29c57` | failure |
-| 6 | [46544448413](https://github.com/Lychee-Technology/ltseq/actions/runs/46544448413) | 3 | `autoforge/329` | `f28d1f3ea7b2d144783a645ea335ae2475399643` | failure |
+| 6 | [46544448413](https://github.com/Lychee-Technology/ltseq/actions/runs/46544448413) | 3 (partial: 24 jobs carried over) | `autoforge/329` | `f28d1f3ea7b2d144783a645ea335ae2475399643` | failure |
 | 7 | [46348459267](https://github.com/Lychee-Technology/ltseq/actions/runs/46348459267) | 1 | `autoforge/328` | `2b5301a90adb5909066e7637da29be5ee76ee3ea` | failure |
 | 8 | [39523192101](https://github.com/Lychee-Technology/ltseq/actions/runs/39523192101) | 1 | `scratch/259-macos-probe` | `148c07a170d7e5bad0ffae730e647a30f3ef7ecf` | success |
 | 9 | [39520661712](https://github.com/Lychee-Technology/ltseq/actions/runs/39520661712) | 1 | `scratch/259-macos-probe` | `89616fae9d5687b82054bec7dc7669b6874a40d5` | success |
@@ -138,8 +187,10 @@ to a ref other than `main`.
   and are reported apart.
 - The logs of the `cudf` runs returned HTTP 410 (expired), and some Release
   job logs HTTP 404, so their cache, compile and pytest figures are `n/a`.
-- A Release run is reported by its latest attempt (attempts 2 and 3 of two
-  runs above).
+- Two Release runs of group 6 are partial re-runs (attempts 2 and 3).
+  They give no wall time, first feedback or runner minutes, so those of
+  group 6 are three runs'; see the
+  [correction above](#correction-release--pr-group-6-re-run-attempts).
 - Rulesets and the rules that apply to `main` read as empty lists. Classic
   branch protection on `main` returned HTTP 404. GitHub returns 404 both
   for an unprotected branch and for a token without admin rights on the
@@ -169,23 +220,47 @@ steps, every job's log, the `pytest-*` JUnit artifacts (`--junit`), the
 repository's Actions caches and cache usage, its rulesets, the rules that
 apply to `main` and `main`'s branch protection. Each kind is read on a
 query of its own (`event=push&branch=main`, `event=pull_request`, every
-push for the pushes to other refs, `event=workflow_dispatch`, then every
+push for the other push kinds, `event=workflow_dispatch`, then every
 run for other events),
 each with its own `--max-scan` budget (default 300 runs), so a busy kind
 cannot crowd out a quiet one. `scan.json` and the report's *Collection
 coverage* table record per workflow and kind how many runs were kept, how
-many the API holds, how many were read and why reading stopped; a kind
-whose budget, or the API's 1000-run limit on a filtered list, ran out
+many of the kind were seen, how many the API holds, how many were read,
+how many runs of other kinds each query read and why reading stopped; a
+kind whose budget, or the API's 1000-run limit on a filtered list, ran out
 before its history ended is marked truncated rather than reported as
 having no more runs.
 
 A run record names a push's ref (`head_branch`) but not whether it is a
-tag or a branch. `collect` therefore saves the repository's tags and
-branches as they stand (`refs.json`). `report` takes a push's type from the
-ref the run's checkout step fetched (`refs/tags/…` or
-`refs/remotes/origin/…` in its log), else from `refs.json`, and otherwise
-calls it `push-unknown`, never a tag. A branch deleted since the run, with
-its log expired, is unknown.
+tag or a branch, and the repository's refs today do not say what a ref was
+when a run started: a branch can be deleted and a tag of the same name
+created later. So a push's kind comes only from the run's own evidence,
+the ref its checkout step fetched (`refs/tags/…` or
+`refs/remotes/origin/…` in its log). A branch push named like the default
+branch is `main`; a tag push is `tag`, whatever its name; a push whose
+logs show neither, or both, is `push-unknown`, never a guess. `collect`
+reads that evidence for each push a query reads, before the run counts
+against any kind's quota: it reads the logs of the run's jobs, shortest
+job first, until one shows the checkout of the run's head, and records
+the result in the run's file (`ref_evidence`). `report` takes the kind from
+that record, so a run is sampled as the kind it is reported as, and a
+kind is never filled by runs that the report then moves elsewhere. Pushes
+with expired logs are counted in the coverage (*Seen* of `push-unknown`),
+and the report says that the kinds could not be sampled among them.
+`--no-logs` still reads and keeps the logs that decided a push's kind. A
+collection made before this evidence was recorded is classified from all
+of its saved logs; a `refs.json` an earlier collector wrote is ignored.
+
+A run is measured by its latest attempt, the jobs `filter=latest` lists.
+A first attempt starts at the run's `created_at`, a re-run at its
+`run_started_at`. A re-run of only the failed jobs lists the others too,
+carried over with their first `started_at` and `completed_at` and a
+`created_at` of the re-run; `report` recognises a job that started before
+it was created, or before its attempt began, as carried over. Such a
+partial attempt has no wall time, first feedback or runner minutes, since
+its jobs ran in different attempts with idle time between them, and its
+provenance row says how many jobs were carried over. Each job keeps its
+own execution and step times; a carried-over job has no queue time.
 
 `report` lists, for each group, every run it holds: the run (linked), its
 attempt, event, ref, where its ref type came from, its full head commit,
@@ -209,8 +284,9 @@ short:
 | --- | --- |
 | Queue | job `started_at` − job `created_at` |
 | Execution | job `completed_at` − job `started_at` |
-| Wall | last job `completed_at` − run `created_at` |
-| First useful feedback | first failed job's `completed_at` − run `created_at`; for a green run, the wall time |
+| Attempt start | run `created_at` for a first attempt, `run_started_at` for a re-run; a partial re-run gives no run-level figure |
+| Wall | last job `completed_at` − attempt start |
+| First useful feedback | first failed job's `completed_at` − attempt start; for a green run, the wall time |
 | Runner minutes | per job, execution rounded up to the minute; summed per runner OS, no multiplier |
 | Cache state | `exact` (primary key restored), `partial` (a restore key), `cold` (the cache step ran and restored nothing); from the `ci-metrics:` line also `unattempted` (the cache step was skipped, e.g. after a failed checkout) and `unknown` (the cache step failed or was cancelled), which are never counted as cold |
 | Crates built | `Compiling` plus `Checking` lines per cargo step of the log |
@@ -406,8 +482,9 @@ the suite in parallel needs the node ID above made deterministic first.
 
 ## Limitations
 
-- This page repeats no GitHub figure. They are in the two comments on #434
-  linked above, with the provenance and limitations listed under
+- This page repeats no GitHub figure but the corrected ones of group 6.
+  They are in the two comments on #434 linked above, with the provenance,
+  corrections and limitations listed under
   [Collected baseline](#collected-baseline-2026-12-01).
 - The local run is one machine and one run, cold `target/`, warm registry,
   on a machine other work shared; the suite's per-test times are from a
@@ -418,4 +495,6 @@ the suite in parallel needs the node ID above made deterministic first.
 - The cache state comes from the `ci-metrics:` line only for runs after
   this change; before it, `report` reads the `actions/cache` messages in
   the log, which name a restored key but not why a save was skipped.
-- A run re-attempted on GitHub is reported by its latest attempt only.
+- A run re-attempted on GitHub is reported by its latest attempt only;
+  earlier attempts are not read. A partial re-run adds its jobs' times but
+  no run-level figure.
