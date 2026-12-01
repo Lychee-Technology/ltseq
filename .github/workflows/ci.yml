@@ -96,23 +96,34 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v10.0.1
 
+      # The job builds the extension once (#435). `uv sync` installs the
+      # locked dependencies without the project: installing it would build
+      # the extension through maturin's PEP 517 backend in the release
+      # profile, and maturin develop below would build it again in the debug
+      # profile the suite runs. Every later `uv run` passes --no-sync, since
+      # a sync would install the project and rebuild it the same way.
       - name: Install Python dependencies
-        run: uv sync --group dev
+        run: uv sync --locked --group dev --no-install-project
 
       - name: Build Rust extension
-        run: uv run maturin develop
+        run: uv run --no-sync maturin develop --locked
+
+      # The checkout's package and the debug build above are what Python
+      # imports; the last step checks again that nothing replaced them.
+      - name: Check the extension build
+        run: uv run --no-sync python tools/check_extension_build.py
 
       - name: Run pyright on library
-        run: uv run pyright py-ltseq/ltseq
+        run: uv run --no-sync pyright py-ltseq/ltseq
 
       - name: Run pyright on typecheck tests
-        run: uv run pyright py-ltseq/typecheck_tests
+        run: uv run --no-sync pyright py-ltseq/typecheck_tests
 
       # The report is the reference the macOS run's skips are checked
       # against (platform-skips). The report's per-test times and the 50
       # slowest tests in the log are the suite's profile (#434).
       - name: Run tests
-        run: uv run pytest py-ltseq/tests/ -v -rs --durations=50 --junitxml=pytest-results.xml
+        run: uv run --no-sync pytest py-ltseq/tests/ -v -rs --durations=50 --junitxml=pytest-results.xml
 
       - name: Upload the test report
         if: ${{ !cancelled() }}
@@ -122,14 +133,14 @@ jobs:
           path: pytest-results.xml
 
       - name: Check the tutorial Markdown matches the notebooks
-        run: uv run python tutorials/render_markdown.py --check
+        run: uv run --no-sync python tutorials/render_markdown.py --check
 
       # tutorials/conftest.py executes each notebook once, in a temporary
       # directory of its own, and fails when a code cell prints something
       # other than its expected-output block (#319). The same run collects
       # the tests in tutorials/.
       - name: Run tutorial notebooks and check their expected output
-        run: uv run pytest tutorials/ -v --durations=10 --junitxml=tutorials-results.xml
+        run: uv run --no-sync pytest tutorials/ -v --durations=10 --junitxml=tutorials-results.xml
 
       - name: Upload the tutorial test report
         if: ${{ !cancelled() }}
@@ -137,6 +148,14 @@ jobs:
         with:
           name: pytest-tutorials-linux-py${{ matrix.python-version }}
           path: tutorials-results.xml
+
+      # Every Python step ran against the one debug build and the locked
+      # dependencies: no step synced the environment or rebuilt the
+      # extension (#435).
+      - name: Check nothing resynced the environment or rebuilt the extension
+        run: |
+          uv sync --locked --group dev --no-install-project --inexact --check
+          uv run --no-sync python tools/check_extension_build.py
 
       # Build profile and cache size, the CI baseline's evidence (#434;
       # tools/ci_baseline.py reads the `ci-metrics:` line from the log).
@@ -243,10 +262,10 @@ jobs:
       # Without the project: maturin develop builds the extension below, and
       # installing the project would build it again in release mode.
       - name: Install Python dependencies
-        run: uv sync --group dev --no-install-project
+        run: uv sync --locked --group dev --no-install-project
 
       - name: Build Rust extension
-        run: uv run --no-sync maturin develop
+        run: uv run --no-sync maturin develop --locked
 
       - name: Import the package
         run: uv run --no-sync python -c "import ltseq, ltseq.ltseq_core; print(ltseq.__file__)"
@@ -359,14 +378,23 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v10.0.1
 
+      # One debug build, as in build-and-test (#435).
       - name: Install Python dependencies
-        run: uv sync --group dev
+        run: uv sync --locked --group dev --no-install-project
 
       - name: Build Rust extension
-        run: uv run maturin develop
+        run: uv run --no-sync maturin develop --locked
+
+      - name: Check the extension build
+        run: uv run --no-sync python tools/check_extension_build.py
 
       - name: Run memory harness
-        run: uv run pytest py-ltseq/tests/memory -m memory -v --durations=10 --junitxml=memory-results.xml
+        run: uv run --no-sync pytest py-ltseq/tests/memory -m memory -v --durations=10 --junitxml=memory-results.xml
+
+      - name: Check nothing resynced the environment or rebuilt the extension
+        run: |
+          uv sync --locked --group dev --no-install-project --inexact --check
+          uv run --no-sync python tools/check_extension_build.py
 
       # As in build-and-test (#434).
       - name: Upload the memory harness report
