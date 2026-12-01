@@ -62,11 +62,20 @@ def test_the_repositorys_refs_today_are_no_evidence_of_a_pushs_ref_type(tmp_path
 SHA = "a" * 40
 
 
-def checkout_log(target):
+def checkout_log(target, sha=SHA, extra=None, **inputs):
+    """The log of an actions/checkout step that fetched `target`; `extra` and `inputs` are its `with:` inputs besides the defaults (None: not listed)."""
+    given = {"repository": "o/r", "token": "***", "fetch-depth": "1", **(extra or {}), **inputs}
     return log(
         "##[group]Run actions/checkout@v7",
-        f"[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +{SHA}:{target}",
+        "with:",
+        *(f"  {k}: {v}" for k, v in given.items() if v is not None),
+        "##[endgroup]",
+        f"[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +{sha}:{target}",
     )
+
+
+def push_run(branch, sha=SHA):
+    return {"event": "push", "head_branch": branch, "head_sha": sha, "repository": {"full_name": "o/r"}}
 
 
 @pytest.mark.parametrize(
@@ -80,18 +89,95 @@ def checkout_log(target):
     ],
 )
 def test_the_checkout_log_tells_tag_from_branch_pushes(branch, target, evidence):
-    run = {"event": "push", "head_branch": branch, "head_sha": SHA}
+    run = push_run(branch)
     parsed = cb.parse_job_log(checkout_log(target))
     assert cb.ref_type_from_logs(run, [parsed]) == evidence
     assert cb.run_kind(run, "main", evidence) == (evidence or "push-unknown")
 
 
 def test_a_log_of_another_commit_or_of_conflicting_refs_is_no_evidence():
-    run = {"event": "push", "head_branch": "x", "head_sha": "b" * 40}
+    run = push_run("x", "b" * 40)
     assert cb.ref_type_from_logs(run, [cb.parse_job_log(checkout_log("refs/remotes/origin/x"))]) is None
     run["head_sha"] = SHA
     both = [cb.parse_job_log(checkout_log("refs/remotes/origin/x")), cb.parse_job_log(checkout_log("refs/tags/x"))]
     assert cb.ref_type_from_logs(run, both) is None
+    assert cb.event_ref_evidence(run, both) == {"type": None, "statements": 2, "conflict": True}
+
+
+def test_the_checkout_step_records_its_inputs_with_what_it_fetched():
+    text = checkout_log("refs/tags/x", ref="refs/heads/x", path="src")
+    text += "\n" + log("##[group]Run git fetch origin", f"git fetch --depth=1 origin +{SHA}:refs/remotes/origin/y")
+    fetched = cb.parse_job_log(text)["fetched"]
+    assert fetched == [
+        {"sha": SHA, "type": "tag", "name": "x", "inputs": {"repository": "o/r", "token": "***", "fetch-depth": "1", "ref": "refs/heads/x", "path": "src"}},
+        {"sha": SHA, "type": "branch", "name": "y", "inputs": None},
+    ]
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        # A checkout given a ref may fetch any ref: here a branch named like the
+        # tag that triggered the run (R4-F1).
+        {"ref": "refs/heads/v1"},
+        {"ref": "v1"},
+        # A checkout of another repository fetches that repository's refs.
+        {"repository": "other/r"},
+    ],
+)
+def test_a_checkout_given_a_ref_or_another_repository_is_no_evidence(inputs):
+    run = push_run("v1")
+    explicit = cb.parse_job_log(checkout_log("refs/remotes/origin/v1", **inputs))
+    assert cb.event_ref_statements(run, explicit) == []
+    assert cb.ref_type_from_logs(run, [explicit]) is None
+    # Nor does it contradict the step that checked out the event ref.
+    default = cb.parse_job_log(checkout_log("refs/tags/v1"))
+    assert cb.ref_type_from_logs(run, [explicit, default]) == "tag"
+    assert cb.ref_type_from_logs(run, [default, explicit]) == "tag"
+
+
+def test_only_a_checkout_of_the_runs_own_repository_without_a_ref_states_the_event_ref():
+    run = push_run("v1")
+    # The repository input defaults to the run's; it is matched without case.
+    for inputs in ({}, {"repository": None}, {"repository": "O/R"}, {"ref": ""}):
+        assert cb.ref_type_from_logs(run, [cb.parse_job_log(checkout_log("refs/tags/v1", extra=inputs))]) == "tag"
+    # A run record that names no repository cannot be matched to a named one.
+    bare = {k: v for k, v in run.items() if k != "repository"}
+    assert cb.ref_type_from_logs(bare, [cb.parse_job_log(checkout_log("refs/tags/v1"))]) is None
+    assert cb.ref_type_from_logs(bare, [cb.parse_job_log(checkout_log("refs/tags/v1", repository=None))]) == "tag"
+    # A fetch outside actions/checkout says nothing, whatever it fetched.
+    other = cb.parse_job_log(log("##[group]Run git fetch origin", f"git fetch --depth=1 origin +{SHA}:refs/tags/v1"))
+    assert cb.ref_type_from_logs(run, [other]) is None
+
+
+def metrics_log(ref, sha=SHA):
+    return log("##[group]Run rm -rf target/cargo-timings", f"ci-metrics: cargo-cache=exact target_kib=1 ref={ref} sha={sha}")
+
+
+@pytest.mark.parametrize(
+    "ref, sha, evidence",
+    [
+        ("refs/heads/main", SHA, "branch"),
+        ("refs/tags/main", SHA, "tag"),
+        # Another ref, another commit or a ref of another kind: the run's own
+        # statement of its event ref contradicts the run record.
+        ("refs/heads/other", SHA, None),
+        ("refs/heads/main", "c" * 40, None),
+        ("refs/pull/1/merge", SHA, None),
+    ],
+)
+def test_the_ci_metrics_line_states_the_event_ref(ref, sha, evidence):
+    run = push_run("main")
+    parsed = cb.parse_job_log(metrics_log(ref, sha))
+    assert cb.ref_type_from_logs(run, [parsed]) == evidence
+    assert cb.event_ref_evidence(run, [parsed])["conflict"] is (evidence is None)
+
+
+def test_the_ci_metrics_line_and_the_checkouts_must_agree():
+    run = push_run("main")
+    branch = cb.parse_job_log(checkout_log("refs/remotes/origin/main"))
+    assert cb.ref_type_from_logs(run, [cb.parse_job_log(metrics_log("refs/heads/main")), branch]) == "branch"
+    assert cb.ref_type_from_logs(run, [cb.parse_job_log(metrics_log("refs/tags/main")), branch]) is None
 
 
 def test_matrix_shape_separates_old_and_new_matrices():
@@ -749,7 +835,7 @@ def push_collection(tmp_path: Path) -> Path:
     """Two pushes to `cudf` and one to tag v0.1.0; only one cudf run kept its log."""
     root = write_collection(tmp_path)
     for run_id, branch in ((11, "cudf"), (12, "cudf"), (13, "v0.1.0")):
-        r = {"id": run_id, "name": "CI", "event": "push", "head_branch": branch, "head_sha": SHA, "conclusion": "success", "created_at": "2026-04-10T07:00:00Z", "run_attempt": 1}
+        r = {"id": run_id, "name": "CI", "event": "push", "head_branch": branch, "head_sha": SHA, "conclusion": "success", "created_at": "2026-04-10T07:00:00Z", "run_attempt": 1, "repository": {"full_name": "o/r"}}
         j = job("build-and-test (3.13)", "2026-04-10T07:00:00Z", "2026-04-10T07:00:10Z", "2026-04-10T07:10:00Z")
         j["id"] = run_id * 10
         (root / "runs" / f"{run_id}.json").write_text(json.dumps({"run": r, "jobs": [j], "artifacts": {}}))
@@ -777,34 +863,81 @@ def test_a_report_takes_a_pushs_kind_from_the_evidence_recorded_when_it_was_sele
     root = push_collection(tmp_path)
     for run_id, found in ((12, "branch"), (13, "tag")):
         record = json.loads((root / "runs" / f"{run_id}.json").read_text())
-        record["ref_evidence"] = {"type": found, "job": run_id * 10, "read": [run_id * 10]}
+        record["ref_evidence"] = {"rule": cb.EVIDENCE_RULE, "type": found, "conflict": False, "jobs": [run_id * 10], "read": [run_id * 10], "unread": []}
         (root / "runs" / f"{run_id}.json").write_text(json.dumps(record))
     # Recorded as no evidence: a log saved later does not change the kind it was sampled as.
     record = json.loads((root / "runs" / "11.json").read_text())
-    record["ref_evidence"] = {"type": None, "job": None, "read": []}
+    record["ref_evidence"] = {"rule": cb.EVIDENCE_RULE, "type": None, "conflict": False, "jobs": [], "read": [], "unread": [110]}
     (root / "runs" / "11.json").write_text(json.dumps(record))
     summary = cb.summarise(cb.load(root))
     assert kinds_of(summary) == {11: ("push-unknown", None), 12: ("branch", "log"), 13: ("tag", "log")}
 
 
-def test_push_evidence_reads_the_shortest_jobs_first_and_stops_at_the_first_checkout_of_the_head():
-    run = {"event": "push", "head_branch": "v1", "head_sha": SHA}
-    long = dict(job("long", "2026-11-30T10:00:00Z", "2026-11-30T10:00:10Z", "2026-11-30T11:00:00Z"), id=1)
-    short = dict(job("short", "2026-11-30T10:00:00Z", "2026-11-30T10:00:10Z", "2026-11-30T10:01:00Z"), id=2)
-    expired = dict(job("expired", "2026-11-30T10:00:00Z", "2026-11-30T10:00:10Z", "2026-11-30T10:00:20Z"), id=3)
-    skipped = dict(job("skipped", "2026-11-30T10:00:00Z", None, "2026-11-30T10:00:00Z", "skipped"), id=4)
-    logs = {1: checkout_log("refs/tags/v1"), 2: log("no checkout"), 3: None}
+def test_evidence_recorded_under_an_earlier_rule_is_read_again_from_the_saved_logs(tmp_path):
+    # A collector before R4-F1 recorded the first checkout of the head as
+    # evidence, an explicit one included; `report` reads such a run again.
+    root = push_collection(tmp_path)
+    (root / "logs" / "11" / "110.txt").write_text(checkout_log("refs/remotes/origin/cudf", ref="cudf"))
+    record = json.loads((root / "runs" / "11.json").read_text())
+    record["ref_evidence"] = {"type": "branch", "job": 110, "read": [110]}
+    (root / "runs" / "11.json").write_text(json.dumps(record))
+    assert kinds_of(cb.summarise(cb.load(root)))[11] == ("push-unknown", None)
+
+
+def evidence_jobs():
+    """Four jobs of one run, from the longest to the shortest, and a skipped one."""
+    return [
+        dict(job(f"job{i}", "2026-11-30T10:00:00Z", "2026-11-30T10:00:10Z", f"2026-11-30T10:0{5 - i}:00Z"), id=i) for i in range(1, 5)
+    ] + [dict(job("skipped", "2026-11-30T10:00:00Z", None, "2026-11-30T10:00:00Z", "skipped"), id=9)]
+
+
+def evidence_of(run, logs):
     read = []
 
     def read_log(j):
         read.append(j["id"])
-        return logs[j["id"]]
+        return logs.get(j["id"])
 
-    assert cb.push_evidence(run, [long, short, expired, skipped], read_log) == {"type": "tag", "job": 1, "read": [2, 1]}
-    assert read == [3, 2, 1]
-    assert cb.push_evidence({**run, "event": "pull_request"}, [long], read_log)["type"] is None
-    logs[1] = None
-    assert cb.push_evidence(run, [long, short], read_log) == {"type": None, "job": None, "read": [2]}
+    return cb.push_evidence(run, evidence_jobs(), read_log), read
+
+
+def test_push_evidence_reads_every_jobs_log_not_only_the_first_that_states_the_event_ref():
+    run = push_run("v1")
+    logs = {1: checkout_log("refs/tags/v1"), 2: log("no checkout"), 3: None, 4: checkout_log("refs/tags/v1")}
+    found, read = evidence_of(run, logs)
+    assert found == {"rule": cb.EVIDENCE_RULE, "type": "tag", "conflict": False, "jobs": [4, 1], "read": [4, 2, 1], "unread": [3]}
+    assert read == [4, 3, 2, 1]
+    assert cb.push_evidence({**run, "event": "pull_request"}, evidence_jobs(), lambda j: logs.get(j["id"]))["type"] is None
+    found, _ = evidence_of(run, {2: log("no checkout")})
+    assert (found["type"], found["jobs"], found["read"], found["unread"]) == (None, [], [2], [4, 3, 1])
+
+
+@pytest.mark.parametrize("order", [("refs/remotes/origin/x", "refs/tags/x"), ("refs/tags/x", "refs/remotes/origin/x")])
+def test_jobs_whose_checkouts_of_the_event_ref_disagree_make_a_push_unknown(order):
+    # R4-F1: a later job fetching the head as the other ref type is read, and
+    # the push is unknown in selection as in `ref_type_from_logs`, whichever
+    # job comes first.
+    run = push_run("x")
+    first, later = order
+    logs = {4: checkout_log(first), 3: log("no checkout"), 2: checkout_log(later), 1: checkout_log(first)}
+    found, read = evidence_of(run, logs)
+    assert (found["type"], found["conflict"], found["jobs"]) == (None, True, [4, 2])
+    # Reading stops at the conflict: no further log can resolve it.
+    assert read == [4, 3, 2]
+    assert cb.ref_type_from_logs(run, [cb.parse_job_log(t) for t in logs.values()]) is None
+    assert cb.run_kind(run, "main", found["type"]) == "push-unknown"
+
+
+def test_an_explicit_checkout_of_a_branch_does_not_make_a_tag_push_a_branch():
+    # R4-F1: a tag `x` triggered the run, and a job checks out the branch `x`
+    # at the same commit by name. Only the default checkout states the event ref.
+    run = push_run("x")
+    explicit = checkout_log("refs/remotes/origin/x", ref="refs/heads/x")
+    found, _ = evidence_of(run, {4: explicit, 1: checkout_log("refs/tags/x")})
+    assert (found["type"], found["jobs"]) == ("tag", [1])
+    # Without the default checkout nothing states the event ref.
+    found, _ = evidence_of(run, {4: explicit})
+    assert (found["type"], found["conflict"], found["jobs"]) == (None, False, [])
 
 
 def test_load_reads_only_the_runs_the_collection_lists(tmp_path):
@@ -831,7 +964,7 @@ class fake_github:
         self.calls = []
 
         def push(run_id, branch, sha):
-            return {"id": run_id, "name": "CI", "event": "push", "head_branch": branch, "head_sha": sha, "conclusion": "success", "created_at": "2026-11-30T10:00:00Z", "run_attempt": 1}
+            return {"id": run_id, "name": "CI", "event": "push", "head_branch": branch, "head_sha": sha, "conclusion": "success", "created_at": "2026-11-30T10:00:00Z", "run_attempt": 1, "repository": {"full_name": "o/r"}}
 
         self.runs = [push(101, "main", "1" * 40), push(102, "cudf", "2" * 40), push(103, "main", "3" * 40), push(104, "gone", "4" * 40)]
         self.targets = {101: "refs/remotes/origin/main", 102: "refs/remotes/origin/cudf", 103: "refs/tags/main"}
@@ -861,7 +994,7 @@ class fake_github:
                 raise cb.urllib.error.HTTPError(url, 410, "Gone", None, None)  # type: ignore[arg-type]
             if job_id % 10 == 0:
                 return b"no checkout here\n"
-            return log("##[group]Run actions/checkout@v7", f"git fetch --depth=1 origin +{run['head_sha']}:{self.targets[run['id']]}").encode()
+            return checkout_log(self.targets[run["id"]], sha=run["head_sha"]).encode()
         if path in ("/repos/o/r/actions/caches", "/repos/o/r/actions/cache/usage", "/repos/o/r/rulesets", "/repos/o/r/rules/branches/main"):
             return {}
         raise cb.urllib.error.HTTPError(url, 404, "Not Found", None, None)  # type: ignore[arg-type]
@@ -905,8 +1038,8 @@ def test_collect_selects_each_push_as_the_kind_its_report_gives_it(tmp_path, mon
     assert not any(u.partition("?")[0] in ("/repos/o/r/tags", "/repos/o/r/branches") for u in fake.calls)
     recorded = {run_id: json.loads((out / "runs" / f"{run_id}.json").read_text())["ref_evidence"] for run_id in (101, 102, 103, 104)}
     assert {k: v["type"] for k, v in recorded.items()} == {101: "branch", 102: "branch", 103: "tag", 104: None}
-    # The short job's log decided; the long one was not read to classify.
-    assert recorded[101] == {"type": "branch", "job": 1011, "read": [1011]}
+    # Every job's log was read; the short job's states the event ref, the long one's nothing.
+    assert recorded[101] == {"rule": cb.EVIDENCE_RULE, "type": "branch", "conflict": False, "jobs": [1011], "read": [1011, 1010], "unread": []}
     summary = cb.summarise(cb.load(out))
     kinds = {r["id"]: g["kind"] for g in summary["groups"] for r in g["provenance"]}
     assert kinds == {101: "main", 102: "branch", 103: "tag", 104: "push-unknown"}
@@ -920,13 +1053,66 @@ def test_collect_selects_each_push_as_the_kind_its_report_gives_it(tmp_path, mon
     assert (out / "logs" / "101" / "1010.txt").exists()
 
 
+class fake_github_with_misleading_checkouts(fake_github):
+    """`fake_github` and two pushes whose first-read checkout is not the event ref's (R4-F1).
+
+    105 pushed the ref `x`: its short job's checkout fetched `x` as a branch,
+    its long job's as a tag. 106 was a tag `y`: its short job checked out the
+    branch `y` by name, and its long job has no checkout.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.runs = [r for r in self.runs if r["id"] == 101]
+        self.runs += [dict(self.runs[0], id=105, head_branch="x", head_sha="5" * 40), dict(self.runs[0], id=106, head_branch="y", head_sha="6" * 40)]
+        self.special = {
+            1050: checkout_log("refs/tags/x", sha="5" * 40),
+            1051: checkout_log("refs/remotes/origin/x", sha="5" * 40),
+            1060: "no checkout here\n",
+            1061: checkout_log("refs/remotes/origin/y", sha="6" * 40, ref="refs/heads/y"),
+        }
+
+    def __call__(self, gh, url, raw=False):
+        path = url.partition("?")[0]
+        if path.endswith("/logs") and int(path.split("/")[-2]) in self.special:
+            self.calls.append(url)
+            return self.special[int(path.split("/")[-2])].encode()
+        return super().__call__(gh, url, raw)
+
+
+def test_collect_reads_a_pushs_kind_only_from_consistent_statements_of_its_event_ref(tmp_path, monkeypatch):
+    fake = fake_github_with_misleading_checkouts()
+    monkeypatch.setattr(cb.GitHub, "request", lambda gh, url, raw=False: fake(gh, url, raw))
+    monkeypatch.setenv("GH_TOKEN", "test")
+    out = tmp_path / "ci-baseline"
+    assert cb.main(["collect", "--repo", "o/r", "--out", str(out)]) == 0
+    recorded = {run_id: json.loads((out / "runs" / f"{run_id}.json").read_text())["ref_evidence"] for run_id in (101, 105, 106)}
+    assert {k: (v["type"], v["conflict"], v["jobs"]) for k, v in recorded.items()} == {
+        101: ("branch", False, [1011]),
+        # The short job's branch checkout alone said `branch`; the long job's tag checkout contradicts it.
+        105: (None, True, [1051, 1050]),
+        # A checkout given a ref is no statement of the event ref, so nothing states it.
+        106: (None, False, []),
+    }
+    scan = {c["kind"]: c for c in json.loads((out / "scan.json").read_text())["CI"]}
+    assert (scan["branch"]["kept"], scan["tag"]["kept"], scan["push-unknown"]["kept"]) == (0, 0, 2)
+    # The report gives each push the kind it was selected as, and agrees with
+    # reading all of the run's saved logs.
+    data = cb.load(out)
+    kinds = {r["id"]: g["kind"] for g in cb.summarise(data)["groups"] for r in g["provenance"]}
+    assert kinds == {101: "main", 105: "push-unknown", 106: "push-unknown"}
+    for record in data["runs"]:
+        assert cb.ref_type_from_logs(record["run"], record["parsed_logs"].values()) == record["ref_evidence"]["type"]
+
+
 def test_collect_without_logs_keeps_the_logs_that_decided_a_pushs_kind(tmp_path, monkeypatch):
     fake = fake_github()
     monkeypatch.setattr(cb.GitHub, "request", lambda gh, url, raw=False: fake(gh, url, raw))
     monkeypatch.setenv("GH_TOKEN", "test")
     out = tmp_path / "ci-baseline"
     assert cb.main(["collect", "--repo", "o/r", "--out", str(out), "--no-logs"]) == 0
-    assert sorted(p.name for p in (out / "logs" / "101").iterdir()) == ["1011.txt"]
+    # Every log read for the evidence is kept; that is every job's log of a push.
+    assert sorted(p.name for p in (out / "logs" / "101").iterdir()) == ["1010.txt", "1011.txt"]
     kinds = {r["id"]: g["kind"] for g in cb.summarise(cb.load(out))["groups"] for r in g["provenance"]}
     assert kinds == {101: "main", 102: "branch", 103: "tag", 104: "push-unknown"}
 

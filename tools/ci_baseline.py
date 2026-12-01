@@ -15,20 +15,22 @@ that one directory holds one collection; `meta.json` lists its runs, and
 the latest completed runs of every workflow, `--runs` of each kind (push to
 the default branch, pull request, push to a tag, push to another branch, a
 push whose ref type is unknown, manual, and any other event) where that
-many exist. The run record names a push's ref but not whether it is a tag
-or a branch, and today's refs cannot say what it was then, so a push's
-kind comes from the run's own log: the ref its checkout step fetched
-(`push_evidence`). `collect` reads that evidence for each push it looks
-at, before the run counts against any kind, and records it in the run's
-file; `report` takes the kind from the same record, so a run is sampled as
-the kind it is reported as. A push the evidence does not show (expired
-logs, say) is "push-unknown" (`run_kind`). Each kind is paged through on
+many exist. The run record names a push's ref but not whether it is a
+tag or a branch, and today's refs cannot say what it was then, so a push's
+kind comes from what the run's own logs state about the ref that
+triggered it, its event ref (`event_ref_evidence`), and from nothing
+else: a checkout of some other ref is no evidence. `collect` reads every
+job log of each push it looks at, before the run counts against any kind,
+and records the result in the run's file (`push_evidence`); `report` takes
+the kind from the same record, so a run is sampled as the kind it is
+reported as. A push the logs do not show (expired logs, say), or show
+inconsistently, is "push-unknown" (`run_kind`). Each kind is paged through on
 its own query, with its own `--max-scan` budget, so a busy kind cannot
 crowd out a quiet one; `scan.json` records per workflow and kind how many
 runs were kept and seen, how many the API holds, how many runs of other
 kinds each query read, and whether the budget ran out before `--runs`
 were found. It saves each run's jobs, steps, artifacts and, unless
-`--no-logs`, each job's log (with it, only the logs read as evidence).
+`--no-logs`, each job's log (with it, only the logs read for a push's evidence).
 With `--junit` it also downloads the pytest JUnit reports the runs
 uploaded. It records the repository's Actions caches, rulesets and branch
 protection as far as the token may read them. Everything is written as raw
@@ -126,19 +128,19 @@ def percentile(values: Iterable[float], p: float) -> float | None:
 # (`head_branch`) but not whether it is a tag or a branch, and neither the
 # name nor the repository's refs today say what it was when the run started
 # (a branch can be deleted and a tag of its name created later). So a push's
-# kind comes only from the run's own evidence: the ref its checkout step
-# fetched (`ref_type_from_logs`). Without it, or with conflicting evidence,
-# the push is "push-unknown", whatever its name, the default branch's
-# included.
+# kind comes only from what the run's own logs state about its event ref
+# (`event_ref_evidence`). Without such a statement, or with statements that
+# disagree, the push is "push-unknown", whatever its name, the default
+# branch's included.
 PUSH_KINDS = ("tag", "branch", "push-unknown")
 
 
 def run_kind(run: dict[str, Any], default_branch: str = "main", ref_evidence: str | None = None) -> str:
     """What triggered a run: "main", "pr", "tag", "branch", "push-unknown", "dispatch", or the raw event.
 
-    A push's kind is decided by `ref_evidence` alone, the ref type the run's
-    own log shows it checked out ("tag" or "branch", see
-    `ref_type_from_logs`): a branch push named like the default branch is
+    A push's kind is decided by `ref_evidence` alone, the type of the ref
+    that triggered the run as the run's own logs state it ("tag" or
+    "branch", see `event_ref_evidence`): a branch push named like the default branch is
     "main", any other branch push "branch", a tag push "tag" (even one named
     like the default branch). Without evidence it is "push-unknown".
     """
@@ -322,6 +324,10 @@ _METRICS = re.compile(r"^ci-metrics: (.*)$")
 # actions/checkout fetches a branch as `+SHA:refs/remotes/origin/NAME` and a
 # tag as `+SHA:refs/tags/NAME`.
 _FETCH = re.compile(r"\bfetch\b.* origin \+([0-9a-f]{40}):refs/(remotes/origin|tags)/(\S+)\s*$")
+# An action step's header lists its inputs under `with:` (and its
+# environment under `env:`), one `  name: value` line each, before the
+# group ends. An input left empty is not listed.
+_INPUT = re.compile(r"^\s+([\w-]+): ?(.*?)\s*$")
 _PYTEST = re.compile(r"^=+ (.*\b(?:passed|failed|error|errors)\b.*) in ([\d.]+)s\b")
 
 
@@ -339,6 +345,11 @@ def parse_job_log(text: str) -> dict[str, Any]:
     is a cold cache, and neither is counted as one. Each step reports how many crates it
     compiled (a build) and checked (clippy or check), and cargo's own
     `Finished` lines.
+
+    `fetched` lists the refs a checkout fetched (`+SHA:refs/...`), each
+    with `inputs`: the `with:` inputs of the `actions/checkout` step that
+    fetched it, or None when the fetch was made by any other step.
+    `event_ref_evidence` decides which of them name the run's event ref.
     """
     steps: list[dict[str, Any]] = []
     current: dict[str, Any] = {"step": "(setup)", "compiled": 0, "checked": 0, "compiled_crates": [], "finished": [], "pytest": []}
@@ -347,6 +358,11 @@ def parse_job_log(text: str) -> dict[str, Any]:
     metrics: dict[str, str] = {}
     fetched: list[dict[str, str]] = []
     in_cache_header = False
+    # The header of an actions/checkout step: its `with:` inputs are read
+    # into `checkout`, which the step's fetches then carry.
+    in_checkout_header = False
+    section: str | None = None
+    checkout: dict[str, str] | None = None
     last_size: int | None = None
     for raw in text.splitlines():
         line = _STAMP.sub("", raw.lstrip("﻿"))
@@ -355,7 +371,19 @@ def parse_job_log(text: str) -> dict[str, Any]:
             current = {"step": step.group(1).strip(), "compiled": 0, "checked": 0, "compiled_crates": [], "finished": [], "pytest": []}
             steps.append(current)
             in_cache_header = step.group(1).startswith("actions/cache@")
+            in_checkout_header = step.group(1).startswith("actions/checkout@")
+            checkout = {} if in_checkout_header else None
+            section = None
             continue
+        if in_checkout_header and checkout is not None:
+            if line.startswith("##[endgroup]"):
+                in_checkout_header = False
+            elif line.rstrip() in ("with:", "env:"):
+                section = line.rstrip()[:-1]
+            elif section == "with":
+                given = _INPUT.match(line)
+                if given:
+                    checkout[given.group(1)] = given.group(2)
         if in_cache_header:
             key = _CACHE_KEY.match(line)
             if key and cache["primary_key"] is None:
@@ -397,7 +425,12 @@ def parse_job_log(text: str) -> dict[str, Any]:
                     metrics[key] = value
         fetch = _FETCH.search(line)
         if fetch:
-            ref = {"sha": fetch.group(1), "type": "branch" if fetch.group(2) == "remotes/origin" else "tag", "name": fetch.group(3)}
+            ref = {
+                "sha": fetch.group(1),
+                "type": "branch" if fetch.group(2) == "remotes/origin" else "tag",
+                "name": fetch.group(3),
+                "inputs": dict(checkout) if checkout is not None else None,
+            }
             if ref not in fetched:
                 fetched.append(ref)
         summary = _PYTEST.match(line)
@@ -416,47 +449,131 @@ def parse_job_log(text: str) -> dict[str, Any]:
     return {"cache": cache, "cargo": cargo_steps, "pytest": pytest_runs, "metrics": metrics, "fetched": fetched}
 
 
-def ref_type_from_logs(run: dict[str, Any], parsed_logs: Iterable[dict[str, Any]]) -> str | None:
-    """The ref type of the run's head, "tag" or "branch", when its checkout steps fetched it as exactly that; else None.
+# The version of the rule that turns logs into a push's evidence, recorded
+# with it. A record of an earlier rule (which took any checkout of the run's
+# head as evidence) is not trusted: `record_evidence` reads such a run's
+# saved logs again under this one.
+EVIDENCE_RULE = "event-ref/2"
 
-    Only a fetch of the run's `head_sha` under the run's `head_branch`
-    counts, so a job that checks out another repository or ref says nothing.
+
+def _ref_type(ref: str) -> tuple[str, str] | None:
+    """("branch" or "tag", short name) of a full ref name, or None for any other ref."""
+    for prefix, kind in (("refs/heads/", "branch"), ("refs/tags/", "tag")):
+        if ref.startswith(prefix) and len(ref) > len(prefix):
+            return kind, ref[len(prefix) :]
+    return None
+
+
+def event_ref_statements(run: dict[str, Any], parsed_log: dict[str, Any]) -> list[dict[str, Any]]:
+    """What one job log states about the ref that triggered the run, its event ref.
+
+    Two things in a log name the event ref, and nothing else is read as
+    naming it:
+
+    - the `ci-metrics:` line of ci.yml's jobs, which states the runner's
+      `GITHUB_REF` and `GITHUB_SHA` (`ref=` and `sha=`): the event ref and
+      commit themselves;
+    - a fetch by an `actions/checkout` step whose inputs name no `ref`, in
+      the run's own repository (no `repository` input, or the run's). By
+      that action's contract such a step checks out the event's ref and
+      commit (`github.ref`, `github.sha`), so the ref it fetched, and
+      whether it fetched it as a branch or a tag, is the event ref.
+
+    A checkout given a `ref`, or of another repository, may fetch any ref,
+    a branch of the same name as a tag that triggered the run included, and
+    a fetch outside actions/checkout (a `git fetch` of a later step) may
+    too; neither states anything about the event ref, so neither is
+    returned. Each statement is {"source": "ci-metrics" or "checkout",
+    "type": "branch", "tag" or None (another kind of ref), "name", "sha",
+    "head": whether it names the run's own `head_branch` and `head_sha`}.
     """
-    types = {
-        ref["type"]
-        for log in parsed_logs
-        for ref in log.get("fetched") or []
-        if ref["sha"] == run.get("head_sha") and ref["name"] == run.get("head_branch")
-    }
-    return types.pop() if len(types) == 1 else None
+    out: list[dict[str, Any]] = []
+    metrics = parsed_log.get("metrics") or {}
+    if metrics.get("ref"):
+        typed = _ref_type(metrics["ref"])
+        kind, name = typed if typed else (None, metrics["ref"])
+        sha = metrics.get("sha")
+        out.append({"source": "ci-metrics", "type": kind, "name": name, "sha": sha})
+    repository = ((run.get("repository") or {}).get("full_name") or "").lower()
+    for ref in parsed_log.get("fetched") or []:
+        inputs = ref.get("inputs")
+        if inputs is None or inputs.get("ref"):
+            continue
+        named = inputs.get("repository")
+        if named is not None and (not repository or named.lower() != repository):
+            continue
+        out.append({"source": "checkout", "type": ref["type"], "name": ref["name"], "sha": ref["sha"]})
+    for statement in out:
+        statement["head"] = (
+            statement["type"] is not None
+            and statement["name"] == run.get("head_branch")
+            and statement["sha"] == run.get("head_sha")
+        )
+    return out
+
+
+def event_ref_evidence(run: dict[str, Any], parsed_logs: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """The type of the ref that triggered the run, from every statement of it in the given logs.
+
+    The event ref is one ref for the whole run, so every true statement of
+    it (`event_ref_statements`) names the same ref, the run's head, as the
+    same type. The result is that type only when there is at least one
+    statement and all of them agree on it and name the run's head; a
+    statement of another ref, of another commit, or of the other type
+    makes the evidence a conflict, and a conflict is never resolved by a
+    majority or by the order of the jobs. Returns {"type": "tag", "branch"
+    or None, "statements": how many, "conflict": bool}.
+    """
+    statements = [st for log in parsed_logs for st in event_ref_statements(run, log)]
+    types = {st["type"] for st in statements}
+    conflict = bool(statements) and (len(types) != 1 or not all(st["head"] for st in statements))
+    found = types.pop() if statements and not conflict else None
+    return {"type": found, "statements": len(statements), "conflict": conflict}
+
+
+def ref_type_from_logs(run: dict[str, Any], parsed_logs: Iterable[dict[str, Any]]) -> str | None:
+    """The type of the run's event ref, "tag" or "branch", from the logs' consistent statements of it (`event_ref_evidence`); else None."""
+    return event_ref_evidence(run, parsed_logs)["type"]
 
 
 def push_evidence(run: dict[str, Any], jobs: list[dict[str, Any]], read_log: Any) -> dict[str, Any]:
     """The evidence that decides a push's kind, as `collect` records it in the run's file.
 
     `read_log(job)` returns the job's log text, or None when it cannot be
-    read (expired, or never written). The jobs that ran are read shortest
-    first, since a short job has a short log, until one log shows the
-    checkout of the run's head (`ref_type_from_logs`); that log's ref type
-    is the evidence. Returns {"type": "tag", "branch" or None, "job": the
-    deciding job's id or None, "read": the ids of the logs read}. Selection
-    (`select_runs`) and `report` both take a push's kind from this one
-    record, so a run is sampled as the kind it is reported as.
+    read (expired, or never written). The log of every job that ran is
+    read (shortest job first), not only the first that states the event
+    ref, since a later one may contradict it; reading stops early only at
+    a conflict, which no further log can resolve. The type is then
+    `event_ref_evidence` over all the logs read. Returns {"rule":
+    `EVIDENCE_RULE`, "type": "tag", "branch" or None, "conflict": bool,
+    "jobs": the ids of the jobs whose logs state the event ref, "read": the
+    ids of the logs read, "unread": the ids of jobs that ran but whose log
+    could not be read}. Selection (`select_runs`) and `report` both take a
+    push's kind from this one record, so a run is sampled as the kind it is
+    reported as.
     """
+    empty = {"rule": EVIDENCE_RULE, "type": None, "conflict": False, "jobs": [], "read": [], "unread": []}
     if run.get("event") != "push":
-        return {"type": None, "job": None, "read": []}
+        return empty
     ran = [j for j in jobs if j.get("started_at") and j.get("completed_at") and j.get("conclusion") != "skipped"]
     ran.sort(key=lambda j: (seconds(j["started_at"], j["completed_at"]) or 0, j.get("id") or 0))
-    read: list[Any] = []
+    parsed: list[dict[str, Any]] = []
+    out = dict(empty, jobs=[], read=[], unread=[])
     for job in ran:
         text = read_log(job)
         if text is None:
+            out["unread"].append(job.get("id"))
             continue
-        read.append(job.get("id"))
-        found = ref_type_from_logs(run, [parse_job_log(text)])
-        if found:
-            return {"type": found, "job": job.get("id"), "read": read}
-    return {"type": None, "job": None, "read": read}
+        out["read"].append(job.get("id"))
+        log = parse_job_log(text)
+        parsed.append(log)
+        if event_ref_statements(run, log):
+            out["jobs"].append(job.get("id"))
+        if event_ref_evidence(run, parsed)["conflict"]:
+            break
+    found = event_ref_evidence(run, parsed)
+    out["type"], out["conflict"] = found["type"], found["conflict"]
+    return out
 
 
 def junit_summary(xml_text: str, slowest: int = 25) -> dict[str, Any]:
@@ -729,13 +846,16 @@ def load(data_dir: Path) -> dict[str, Any]:
 def record_evidence(record: dict[str, Any]) -> str | None:
     """A collected run's push evidence: what `collect` recorded when it selected the run, the same that decided its kind then.
 
-    A collection from before `collect` recorded it (`ref_evidence` in the
-    run's file) is read from all of the run's saved logs, conflicting ones
-    being no evidence. A collection's `refs.json`, written by an earlier
-    collector, is never evidence: today's refs do not say what a ref was.
+    Only a record made under the current rule (`EVIDENCE_RULE`) is taken
+    as it is. A collection from before `collect` recorded evidence, or one
+    recorded under an earlier rule (which took any checkout of the run's
+    head as evidence, see `event_ref_statements`), is read again from all
+    of the run's saved logs under the current rule. A collection's
+    `refs.json`, written by an earlier collector, is never evidence:
+    today's refs do not say what a ref was.
     """
     recorded = record.get("ref_evidence")
-    if isinstance(recorded, dict):
+    if isinstance(recorded, dict) and recorded.get("rule") == EVIDENCE_RULE:
         return recorded.get("type")
     return ref_type_from_logs(record["run"], record["parsed_logs"].values())
 
@@ -883,9 +1003,11 @@ def markdown(summary: dict[str, Any], slowest: int = 15, provenance_only: bool =
         f"(at most {meta['runs_per_kind']} completed runs per workflow and kind; logs: {meta['logs']}, JUnit: {meta['junit']}).",
         "P50 / P95 per group; `n/a` means the data does not contain the figure." if not provenance_only else "Each group lists the runs it is computed from, with their exact head commits; the figures are in the full report.",
         "",
-        "Run kinds: `pr`, `dispatch`, an event's own name, and for a push `main`, `branch` or `tag` only on the run's own evidence, "
-        "the ref its checkout step fetched as its log shows (a branch named like the default branch is `main`). "
-        "Without that evidence, as when the logs have expired, a push is `push-unknown`, whatever its ref's name; "
+        "Run kinds: `pr`, `dispatch`, an event's own name, and for a push `main`, `branch` or `tag` only on the run's own evidence "
+        "of the ref that triggered it: the `ref=` of ci.yml's `ci-metrics:` line, or a fetch by an `actions/checkout` step given "
+        "no `ref` in the run's own repository, which by that action's contract checks out the triggering ref (a branch named like "
+        "the default branch is `main`). A checkout given a `ref`, of another repository, or a fetch by any other step is no evidence. "
+        "Without evidence, as when the logs have expired, or when the logs' statements disagree, a push is `push-unknown`, whatever its ref's name; "
         "the repository's refs today are not evidence of what a ref was when the run started.",
         "",
         "Attempts: a run is measured by its latest attempt. Its wall time and first feedback count from that attempt's start "
@@ -1142,7 +1264,7 @@ def collect(args: argparse.Namespace) -> int:
             query = urllib.parse.urlencode({**params, "status": "completed", "per_page": 100, "page": page})
             return gh.request(f"/repos/{repo}/actions/workflows/{wf_id}/runs?{query}")
 
-        # A push's kind comes from its own log (`push_evidence`), read while
+        # A push's kind comes from its own logs (`push_evidence`), read while
         # selecting, before the run counts against a kind; the jobs and
         # logs read for it are kept and saved with the run if it is selected.
         files = _RunFiles(gh, repo)

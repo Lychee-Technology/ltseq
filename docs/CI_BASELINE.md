@@ -69,9 +69,15 @@ which a version tag runs, counted no push outside `main`.
   fetched that branch, and the `probe.yml` of both commits runs only on
   `push: branches: [scratch/259-macos-probe]`.
 
-Re-running today's `report --provenance` on the same directory gives these
-kinds without any change to the data: the probe runs and every `main` run
-read `branch` (shown as `main`) from their logs. The `cudf` runs read
+Re-running `report --provenance` of `d7c499f` on the same directory gave
+these kinds without any change to the data: the probe runs and every
+`main` run read `branch` (shown as `main`) from their logs. The later
+rule, which takes only a checkout given no `ref` as evidence (see
+[Collecting the baseline](#collecting-the-baseline)), has not been re-run
+on the operator's directory. Every checkout in the `ci.yml` and
+`probe.yml` of those runs' head commits is an `actions/checkout@v7` step
+given no `ref` or `repository`, so their logs' fetches count under it as
+well. The `cudf` runs read
 `push-unknown`: their logs have expired, and a push's kind comes only from
 the run's own evidence (see [Collecting the baseline](#collecting-the-baseline)).
 None reads `tag`. The coverage rows the published report shows as
@@ -234,22 +240,41 @@ having no more runs.
 A run record names a push's ref (`head_branch`) but not whether it is a
 tag or a branch, and the repository's refs today do not say what a ref was
 when a run started: a branch can be deleted and a tag of the same name
-created later. So a push's kind comes only from the run's own evidence,
-the ref its checkout step fetched (`refs/tags/…` or
-`refs/remotes/origin/…` in its log). A branch push named like the default
-branch is `main`; a tag push is `tag`, whatever its name; a push whose
-logs show neither, or both, is `push-unknown`, never a guess. `collect`
+created later. So a push's kind comes only from what the run's own logs
+state about the ref that triggered it, its event ref. Two things in a log
+state it, and nothing else counts:
+
+- the `ref=` and `sha=` of ci.yml's `ci-metrics:` line, the runner's own
+  `GITHUB_REF` and `GITHUB_SHA` (runs from this change on);
+- a fetch by an `actions/checkout` step whose inputs (the `with:` lines of
+  its log) name no `ref`, in the run's own repository. By that action's
+  contract such a step checks out the event's ref and commit, so whether
+  it fetched `refs/tags/NAME` or `refs/remotes/origin/NAME` is the event
+  ref's type.
+
+A checkout given a `ref`, a checkout of another repository, or a `git
+fetch` in any other step can fetch any ref, a branch named like the tag
+that triggered the run included, so none of them is evidence, for or
+against. The event ref is one ref for the whole run, so every statement of
+it names the run's head (`head_branch` at `head_sha`) as the same type. A
+push is `branch` (`main` when named like the default branch) or `tag`
+only when at least one statement exists and all agree; a push whose logs
+state nothing, or whose statements disagree or name another ref or
+commit, is `push-unknown`, never a guess and never a majority. `collect`
 reads that evidence for each push a query reads, before the run counts
-against any kind's quota: it reads the logs of the run's jobs, shortest
-job first, until one shows the checkout of the run's head, and records
-the result in the run's file (`ref_evidence`). `report` takes the kind from
-that record, so a run is sampled as the kind it is reported as, and a
-kind is never filled by runs that the report then moves elsewhere. Pushes
-with expired logs are counted in the coverage (*Seen* of `push-unknown`),
-and the report says that the kinds could not be sampled among them.
-`--no-logs` still reads and keeps the logs that decided a push's kind. A
-collection made before this evidence was recorded is classified from all
-of its saved logs; a `refs.json` an earlier collector wrote is ignored.
+against any kind's quota: it reads the log of every job that ran (it stops
+early only at a conflict, which no further log can resolve) and records
+the result in the run's file (`ref_evidence`, with the rule's version,
+the jobs whose logs stated the event ref, and the logs it could not
+read). `report` takes the kind from that record, so a run is sampled as
+the kind it is reported as, and a kind is never filled by runs that the
+report then moves elsewhere. Pushes with expired logs are counted in the
+coverage (*Seen* of `push-unknown`), and the report says that the kinds
+could not be sampled among them. `--no-logs` still reads and keeps the
+logs read for a push's evidence. A collection made before this evidence
+was recorded, or recorded under an earlier rule (which took any checkout
+of the run's head as evidence), is classified again from all of its saved
+logs; a `refs.json` an earlier collector wrote is ignored.
 
 A run is measured by its latest attempt, the jobs `filter=latest` lists.
 A first attempt starts at the run's `created_at`, a re-run at its
@@ -313,9 +338,10 @@ matrix entry or required check changed.
 - The last step of each job that restores the cargo cache prints a
   `ci-metrics:` line with the cache state, from `actions/cache`'s own
   `cache-hit` output and the cache step's outcome (so a cache step skipped
-  after an earlier failure reads `unattempted`, not `cold`), and the size of `target/`, `~/.cargo/registry` and
-  `~/.cargo/git`, both to the log, where `report` reads it, and to the
-  job summary.
+  after an earlier failure reads `unattempted`, not `cold`), the size of `target/`, `~/.cargo/registry` and
+  `~/.cargo/git`, and the ref and commit that triggered the run (`ref=`
+  and `sha=`, the runner's `GITHUB_REF` and `GITHUB_SHA`), both to the
+  log, where `report` reads it, and to the job summary.
 
 `release.yml` is not instrumented: any change to it runs the whole release
 matrix (8 wheel builds and 16 test jobs on four platforms) on the pull request that

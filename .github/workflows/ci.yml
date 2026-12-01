@@ -167,7 +167,7 @@ jobs:
             *) state=unknown ;;
           esac
           kib() { if [ -e "$1" ]; then du -sk "$1" | cut -f1; else echo 0; fi; }
-          line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git)"
+          line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git) ref=$GITHUB_REF sha=$GITHUB_SHA"
           echo "$line"
           echo "\`$line\`" >> "$GITHUB_STEP_SUMMARY"
 
@@ -291,7 +291,7 @@ jobs:
             *) state=unknown ;;
           esac
           kib() { if [ -e "$1" ]; then du -sk "$1" | cut -f1; else echo 0; fi; }
-          line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git)"
+          line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git) ref=$GITHUB_REF sha=$GITHUB_SHA"
           echo "$line"
           echo "\`$line\`" >> "$GITHUB_STEP_SUMMARY"
 
@@ -392,6 +392,6 @@ jobs:
             *) state=unknown ;;
           esac
           kib() { if [ -e "$1" ]; then du -sk "$1" | cut -f1; else echo 0; fi; }
-          line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git)"
+          line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git) ref=$GITHUB_REF sha=$GITHUB_SHA"
           echo "$line"
           echo "\`$line\`" >> "$GITHUB_STEP_SUMMARY"
