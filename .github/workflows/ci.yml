@@ -218,9 +218,9 @@ jobs:
 
   platform-skips:
     # A test may skip on macOS only when it also skipped on Linux, on the
-    # same Python version, or when its reason names a Linux-only facility
-    # (#329). The peak-memory harness is Linux-only too; it is deselected
-    # from both runs and has a job of its own.
+    # same Python version and with the same reason, or when its reason names
+    # a Linux-only facility (#329). The peak-memory harness is Linux-only
+    # too; it is deselected from both runs and has a job of its own.
     needs: [build-and-test, macos]
     strategy:
       fail-fast: false
