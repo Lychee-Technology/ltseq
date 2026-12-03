@@ -7,14 +7,18 @@ This is the foundation for state-aware grouping without explicit sorting.
 
 import pytest
 import csv
-import os
 from ltseq import LTSeq
 
 
 @pytest.fixture
-def sample_csv():
-    """Create a temporary CSV with stock data showing price trends."""
-    csv_file = "/tmp/phase7_sample.csv"
+def sample_csv(tmp_path):
+    """Create a temporary CSV with stock data showing price trends.
+
+    The file is the test's own: under pytest-xdist a fixed path is shared
+    by every worker, and one test's teardown could remove it while another
+    worker reads it (#436).
+    """
+    csv_file = str(tmp_path / "phase7_sample.csv")
     with open(csv_file, "w") as f:
         writer = csv.writer(f)
         writer.writerow(["date", "price", "is_up"])
@@ -32,9 +36,7 @@ def sample_csv():
         writer.writerow(["2024-01-09", "110", "1"])
         # Group 4: 1 day down
         writer.writerow(["2024-01-10", "108", "0"])
-    yield csv_file
-    if os.path.exists(csv_file):
-        os.remove(csv_file)
+    return csv_file
 
 
 class TestGroupOrderedBasic:
