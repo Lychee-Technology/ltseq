@@ -16,6 +16,7 @@ jobs:
       matrix:
         python-version: ["3.13", "3.14"]
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     env:
       # uv uses this interpreter for the venv, not another one on the runner.
       UV_PYTHON: ${{ matrix.python-version }}
@@ -123,7 +124,9 @@ jobs:
       # against (platform-skips). The report's per-test times and the 50
       # slowest tests in the log are the suite's profile (#434).
       - name: Run tests
-        run: uv run --no-sync pytest py-ltseq/tests/ -v -rs --durations=50 --junitxml=pytest-results.xml
+        run: |
+          uv pip install pytest-timeout
+          uv run --no-sync pytest py-ltseq/tests/ -v -rs --durations=50 --junitxml=pytest-results.xml --timeout=1200 --timeout-method=thread
 
       - name: Upload the test report
         if: ${{ !cancelled() }}
@@ -203,6 +206,7 @@ jobs:
       matrix:
         python-version: ["3.13", "3.14"]
     runs-on: macos-15
+    timeout-minutes: 180
     env:
       UV_PYTHON: ${{ matrix.python-version }}
     steps:
@@ -275,7 +279,9 @@ jobs:
       # the LD_PRELOAD shim, mount namespaces) skip here with a reason that
       # names Linux, and no other test may skip only here.
       - name: Run tests
-        run: uv run --no-sync pytest py-ltseq/tests/ -v -rs --durations=50 --junitxml=pytest-results.xml
+        run: |
+          uv pip install pytest-timeout
+          uv run --no-sync pytest py-ltseq/tests/ -v -rs --durations=50 --junitxml=pytest-results.xml --timeout=1200 --timeout-method=thread
 
       - name: Upload the test report
         if: ${{ !cancelled() }}
@@ -325,6 +331,7 @@ jobs:
       matrix:
         python-version: ["3.13", "3.14"]
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
 
@@ -345,6 +352,7 @@ jobs:
     # Peak-memory harness (#274): each run reads an input of ten budgets in a
     # process of its own, so it runs beside the main job, not inside it.
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
 
