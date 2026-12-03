@@ -126,7 +126,17 @@ jobs:
       - name: Run tests
         run: |
           uv pip install pytest-timeout
-          uv run --no-sync pytest py-ltseq/tests/ -v -rs --durations=50 --junitxml=pytest-results.xml --timeout=1200 --timeout-method=thread
+          # Diagnostic (#457): stop pytest gracefully after 100 minutes so it
+          # still prints its summary and slowest tests and writes the report.
+          ( sleep 6000; pkill -INT -f "bin/pytest py-ltseq/tests" ) &
+          uv run --no-sync pytest py-ltseq/tests/ -v -rs --durations=100 --junitxml=pytest-results.xml --timeout=1200 --timeout-method=thread -o faulthandler_timeout=600 2>&1 | tee pytest-progress.log
+
+      - name: Upload the progress log (diagnostic)
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: pytest-progress-${{ runner.os }}-py${{ matrix.python-version }}
+          path: pytest-progress.log
 
       - name: Upload the test report
         if: ${{ !cancelled() }}
@@ -281,7 +291,17 @@ jobs:
       - name: Run tests
         run: |
           uv pip install pytest-timeout
-          uv run --no-sync pytest py-ltseq/tests/ -v -rs --durations=50 --junitxml=pytest-results.xml --timeout=1200 --timeout-method=thread
+          # Diagnostic (#457): stop pytest gracefully after 100 minutes so it
+          # still prints its summary and slowest tests and writes the report.
+          ( sleep 6000; pkill -INT -f "bin/pytest py-ltseq/tests" ) &
+          uv run --no-sync pytest py-ltseq/tests/ -v -rs --durations=100 --junitxml=pytest-results.xml --timeout=1200 --timeout-method=thread -o faulthandler_timeout=600 2>&1 | tee pytest-progress.log
+
+      - name: Upload the progress log (diagnostic)
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: pytest-progress-${{ runner.os }}-py${{ matrix.python-version }}
+          path: pytest-progress.log
 
       - name: Upload the test report
         if: ${{ !cancelled() }}
