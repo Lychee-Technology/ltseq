@@ -231,7 +231,18 @@ def test_the_suggested_rewrite_runs():
         ([1.0, 3.5], [True, False, False, None]),
         ([LiteralExpr(2), 3], [False, True, True, None]),
     ],
-    ids=repr,
+    # repr spells a LiteralExpr with its address, which differs between
+    # processes; pytest-xdist refuses to run when its workers collect
+    # different node IDs (#436), so each ID is spelled out.
+    ids=[
+        "[1, 3]-[True, False, True, None]",
+        "[2]-[False, True, False, None]",
+        "[9]-[False, False, False, None]",
+        "[1, None]-[True, None, None, None]",
+        "[None]-[None, None, None, None]",
+        "[1.0, 3.5]-[True, False, False, None]",
+        "[LiteralExpr(2), 3]-[False, True, True, None]",
+    ],
 )
 def test_a_literal_list_is_unchanged(items, expected):
     t = table()
