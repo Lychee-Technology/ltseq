@@ -131,7 +131,13 @@ def test_the_debug_build_imported_from_the_checkout_passes(tmp_path):
     assert found(package, package / "__init__.py", ext, library) == []
 
 
-@pytest.mark.parametrize("extension", [b"debuG", b"release", b"debug" * 2_000_000])
+# Explicit ids: without them pytest builds the third test's ID from its 10 MB
+# value, and `pytest -v` printing that line stops the GitHub Actions runner.
+@pytest.mark.parametrize(
+    "extension",
+    [b"debuG", b"release", b"debug" * 2_000_000],
+    ids=["same-size", "different-size", "longer-than-one-read"],
+)
 def test_an_extension_another_build_replaced_fails(tmp_path, extension):
     # Same size and different bytes, a different size, and a file longer than one read.
     package, ext, library = layout(tmp_path, extension=extension)
