@@ -10,9 +10,9 @@ the kernel's accounting of reaped children, so a test's own subprocesses
 count), the peak of the tree's summed resident memory and of any one
 process's, the peak number of processes and threads, the CPU affinity, the
 load average before and after, the Python version and the commit. The
-command's own output goes to `DIR/LABEL.log`. Sampling needs psutil (a
-dependency of ipykernel, so the `dev` group has it); a summed RSS counts
-pages shared between processes once per process.
+command's own output goes to `DIR/LABEL.log`. Sampling needs psutil (the
+`bench` group) beside pytest-xdist; a summed RSS counts pages shared
+between processes once per process.
 
 `compare` reads every `LABEL.json` and `LABEL.xml` in DIR and prints a
 Markdown table of the runs, then checks each run's JUnit report against the
