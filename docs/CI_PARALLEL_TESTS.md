@@ -3,24 +3,46 @@
 Issue #436 (CI-03 of EPIC #433) asked whether CI can run the Python suite
 in pytest-xdist workers safely, how many workers, and with which
 scheduler. Run serially, the suite now takes about 75 minutes on four
-CPUs, and CI ran it serially in every Linux and macOS job. This page
-records what was measured, the policy CI adopted from it, what the suite
-had to change to run in parallel, and what the measurements do not show.
+CPUs, and CI runs it serially in every Linux and macOS job. This page
+records what was measured, the policy the measurements point to, why CI
+does not adopt it yet, what the suite had to change to run in parallel, and
+what the measurements do not show.
 
-## Decision
+## Decision: no change to CI yet
 
-CI runs `pytest py-ltseq/tests/` with `-n 4 --dist worksteal` in the Linux
-jobs and `-n 3 --dist worksteal` in the macOS jobs, one worker per CPU of
-GitHub's standard runners (`ubuntu-latest` has 4 vCPUs, `macos-15` 3
-cores). `pytest-xdist` is in the `dev` group. Nothing else changed: the
-same tests run with the same parameters, the same reporting flags
-(`-v -rs --durations=50 --junitxml=…`) and the same artifacts, so the
-`platform-skips` comparison and `tools/ci_baseline.py` read the reports as
-before.
+CI keeps running `pytest py-ltseq/tests/` serially in every Linux and
+macOS job. #436 adopts a worker policy only where it has been verified, on
+the supported platforms (Linux and macOS) and both supported Python
+versions (3.13 and 3.14), with repeated runs and with the resource and
+outcome checks below. What exists is one measurement of each configuration
+on one Linux machine (below): nothing from GitHub's runners, nothing from
+macOS or arm64, and no repeated run. So no configuration is verified, and
+none is adopted.
 
-On four CPUs this cut the suite's wall time to 33 min on Python 3.13 and
-27 min on 3.14, from 75 and 73 min serially, with every test's outcome and
-skip reason unchanged.
+What the measurements recommend, for when that evidence exists:
+
+- **Linux (`ubuntu-latest`, 4 vCPUs):** `-n 4 --dist worksteal`, one
+  worker per CPU. On four CPUs this cut the suite's wall time to 33 min on
+  Python 3.13 and 27 min on 3.14, from 75 and 73 min serially, with every
+  test's outcome and skip reason unchanged.
+- **macOS (`macos-15`, 3 cores, arm64):** `-n 3 --dist worksteal`, by the
+  same rule. Not measured at all: the `-n 3` run below ran on four Linux
+  CPUs.
+
+Either would change only the two `Run tests` steps of `ci.yml`, adding `-n`
+and `--dist`: the same tests with the same parameters, the same reporting
+flags (`-v -rs --durations=50 --junitxml=…`) and the same artifacts, so the
+`platform-skips` comparison and `tools/ci_baseline.py` would read the
+reports as before.
+
+To verify a configuration, run the suite on the runner (or a machine of
+its size) serially and in parallel, at least twice each, on both Python
+versions, under `tools/xdist_bench.py run`, and check every parallel run
+with `tools/xdist_bench.py compare --reference <serial label>`: it fails
+unless every run exited 0 with its own report and the same node IDs,
+outcomes and skip reasons as the reference. The spread between repeated
+runs is the noise against which the speed-up and the CPU and memory peaks
+are read.
 
 The counts are given rather than `-n auto`: `auto` counts physical cores
 when psutil is installed and logical CPUs when it is not, so the same
@@ -29,11 +51,14 @@ one. More workers than CPUs was not tried; with each worker's DataFusion
 engine already starting one thread per CPU (below), it can only add
 contention.
 
-Still serial, and unchanged: the memory harness (`-m memory`, its own job,
+Serial in any case: the memory harness (`-m memory`, its own job,
 deselected from the suite by `addopts`), which measures peak memory and
 must not share the machine with other tests; the tutorials, which take
 under two minutes; and `release.yml`'s suite on the built wheels, which
 installs no pytest-xdist and gates releases rather than pull requests.
+
+`pytest-xdist` is in the `dev` group, for running the suite in parallel
+locally (`AGENTS.md`) and for the tests of `tools/xdist_bench.py`.
 
 ## How it was measured
 
@@ -44,7 +69,12 @@ threads, the CPU affinity, the load average and the commit.
 `tools/xdist_bench.py compare` tabulates the runs of one directory and
 checks every run's JUnit report against a reference run: the same node
 IDs, each with the same outcome, and every skip and xfail with the same
-reason.
+reason. It fails a run, the reference included, that exited with a
+nonzero status even when its report shows every test passing, and one
+whose report is missing or is not the one its run wrote: `run` removes an
+earlier report for the label before it starts and records the SHA-256 of
+the report the command wrote. The runs below were taken before `compare`
+made those checks; every one of them exited 0 and wrote its own report.
 
 Machine: Intel i7-8700K (6 cores, 12 threads), 23 GiB of memory, Linux
 7.0, a debug build of the extension (as CI builds it). Each run was pinned
@@ -154,21 +184,20 @@ The rest of the suite was checked for what workers share:
 
 ## Limitations
 
+These are why no configuration is adopted (see the decision above):
+
 - These are measurements on one machine, not on GitHub's runners, whose
-  CPUs, memory bandwidth and neighbours differ. The first CI runs of the
-  change are the first evidence from the runners themselves, and the
-  first from macOS and arm64 at all; `ci_baseline.py` collects their
-  timings.
+  CPUs, memory bandwidth and neighbours differ. Nothing was measured on
+  macOS or arm64.
 - Each configuration ran once, `-n 2` only on 3.13 and `-n 3` only on
   3.14 (the time available allowed one more pair of runs). Repeatability
-  was not measured beyond what the two versions show, and two runs shared the
-  machine (on disjoint CPUs, but with one memory bus and L3 cache), so
-  their absolute times carry that noise. The difference between `load`
-  and `worksteal` (8–10 min) is larger than anything that noise plausibly
-  explains; the difference between Python versions is not established.
+  was not measured, and two runs shared the machine (on disjoint CPUs, but
+  with one memory bus and L3 cache), so their absolute times carry that
+  noise. The difference between `load` and `worksteal` (8–10 min) is
+  larger than anything that noise plausibly explains; the difference
+  between Python versions is not established.
 - The `-n 2` and `-n 3` runs were taken on four CPUs, to show how the time
   scales with the workers, so the `-n 3` figure is not what a 3-core
   macOS runner will see.
-- No required check or branch-protection setting changed: the jobs keep
-  their names and steps. Going back to a serial run is removing `-n` and
-  `--dist` from the two `Run tests` steps.
+- The checks for shared state above are a reading of the suite plus these
+  Linux runs; a macOS run is the first test of them there.

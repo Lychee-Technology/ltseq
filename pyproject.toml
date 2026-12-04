@@ -65,7 +65,8 @@ python-source = "./py-ltseq"
 dev = [
     "maturin>=1.14.1",
     "pytest>=9.1.1",
-    # CI runs the suite in worker processes (#436; docs/CI_PARALLEL_TESTS.md).
+    # For running the suite in worker processes locally and measuring it
+    # (#436; docs/CI_PARALLEL_TESTS.md). CI still runs it serially.
     "pytest-xdist>=3.8.0",
     "pandas>=3.0.5",
     "ipdb>=0.13.13",  # Helpful for debugging
