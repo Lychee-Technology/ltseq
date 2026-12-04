@@ -368,7 +368,8 @@ def _require_sorted_sample(path):
             f"Sample at {path} is not sorted by ({ORDER_BY}): "
             f"{report.intra_violations} order break(s) inside row groups, "
             f"{report.seam_violations} at row-group seams, "
-            f"{len(report.read_errors) + len(report.seam_errors)} unchecked part(s). "
+            f"{len(report.read_errors) + len(report.seam_errors)} unchecked part(s), "
+            f"{len(report.missing_keys)} missing key column(s). "
             "It was not installed."
         )
 

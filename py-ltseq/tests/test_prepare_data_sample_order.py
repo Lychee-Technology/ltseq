@@ -202,6 +202,29 @@ def test_sample_without_a_key_column_counts_as_unsorted(prepare_data, tmp_path):
     assert not prepare_data._is_sorted_sample(str(path))
 
 
+@pytest.mark.parametrize("n_rows", [0, 1])
+def test_small_sample_without_key_columns_is_regenerated(prepare_data, monkeypatch, n_rows):
+    """A file with no pair of rows to compare still needs every key column."""
+    pq.write_table(SORTED.select(["userid"]).slice(0, n_rows), prepare_data.HITS_SAMPLE)
+    assert not prepare_data._is_sorted_sample(prepare_data.HITS_SAMPLE)
+
+    stub = use_stub(prepare_data, monkeypatch, SORTED)
+    prepare_data.create_sample()
+    assert len(stub.copies) == 1
+    assert pq.read_table(prepare_data.HITS_SAMPLE).equals(SORTED)
+
+
+def test_existing_sample_with_null_hiding_a_break_is_regenerated(prepare_data, monkeypatch):
+    """(2, NULL, 0) then (1, 0, 0): the first key decides, the NULL must not hide it."""
+    existing = rows([1, 2, 1, 1], [0, None, 0, 1], [0, 0, 0, 1])
+    pq.write_table(existing, prepare_data.HITS_SAMPLE, row_group_size=2)
+    assert not prepare_data._is_sorted_sample(prepare_data.HITS_SAMPLE)
+
+    stub = use_stub(prepare_data, monkeypatch, SORTED)
+    prepare_data.create_sample()
+    assert len(stub.copies) == 1
+
+
 def test_real_duckdb_sample_is_sorted_first_rows(tmp_path, monkeypatch):
     """End to end on DuckDB: a shuffled PascalCase source with many row groups.
 

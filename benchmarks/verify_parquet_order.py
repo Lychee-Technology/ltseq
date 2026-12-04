@@ -27,10 +27,17 @@ Compound lexicographic violation condition for keys (k0, k1, ..., kn):
 
 where ⊳ means < for ASC columns and > for DESC columns.
 
-NULL handling: NULLs propagate through Arrow comparisons as NULL (not True),
-so they are treated as non-violations.  This matches the common convention
-that NULL is considered "not out of order" — flag them separately with
---report-nulls if needed.
+NULL handling: NULLs sort last for every key, ASC and DESC alike, which is
+DuckDB's default (``default_null_order = 'nulls_last'``) and so the order
+``prepare_data.py`` writes its files in.  Two NULLs are equal, a NULL after a
+value is in order, and a value after a NULL is a violation.  Each per-key
+comparison is resolved to True or False before the keys are combined, so a
+NULL in a later key never hides a break an earlier key already shows: with
+Arrow's plain ``or_``, ``(2, NULL)`` followed by ``(1, 0)`` gave NULL rather
+than a violation.
+
+A file that lacks one of the key columns fails the check, whatever its number
+of rows.
 
 Usage
 -----
@@ -148,26 +155,42 @@ def _build_violation_mask(
     #   violation |= (eq_prefix & key_k_bad)
     #   eq_prefix &= key_k_eq
 
-    def _less(cur: pa.Array, prev: pa.Array) -> pa.Array:
-        return pc.less(cur, prev)
-
-    def _greater(cur: pa.Array, prev: pa.Array) -> pa.Array:
-        return pc.greater(cur, prev)
-
     key0 = keys[0]
-    cur0, prev0 = cols[key0.name]
-    bad_fn = _less if key0.asc else _greater
-    violation: pa.Array = bad_fn(cur0, prev0)
-    eq_prefix: pa.Array = pc.equal(cur0, prev0)
+    violation, eq_prefix = _compare_key(*cols[key0.name], key0.asc)
 
     for key in keys[1:]:
-        cur_k, prev_k = cols[key.name]
-        bad_k = (_less if key.asc else _greater)(cur_k, prev_k)
-        eq_k = pc.equal(cur_k, prev_k)
+        bad_k, eq_k = _compare_key(*cols[key.name], key.asc)
         violation = pc.or_(violation, pc.and_(eq_prefix, bad_k))
         eq_prefix = pc.and_(eq_prefix, eq_k)
 
     return violation
+
+
+def _compare_key(
+    cur: pa.Array, prev: pa.Array, asc: bool
+) -> tuple[pa.Array, pa.Array]:
+    """Return ``(bad, eq)`` for one key, as BooleanArrays with no NULLs.
+
+    ``bad`` is True where *cur* must not follow *prev*; ``eq`` is True where
+    the two tie, so the next key decides.  NULLs sort last in both directions
+    (DuckDB's default): NULL ties with NULL, a value after a NULL is bad, and
+    a NULL after a value is in order.  Arrow's comparisons return NULL when
+    either side is NULL, and a NULL would survive the ``or_``/``and_`` that
+    combine the keys, hiding a break an earlier key decided; they are
+    resolved here instead.
+    """
+    cur_null = pc.is_null(cur)
+    prev_null = pc.is_null(prev)
+    cmp = pc.less(cur, prev) if asc else pc.greater(cur, prev)
+    bad = pc.or_(
+        pc.fill_null(cmp, False),
+        pc.and_(prev_null, pc.invert(cur_null)),
+    )
+    eq = pc.or_(
+        pc.fill_null(pc.equal(cur, prev), False),
+        pc.and_(cur_null, prev_null),
+    )
+    return bad, eq
 
 
 def _collect_samples(
@@ -544,6 +567,12 @@ def verify_file(
     # Full data scan
     # ------------------------------------------------------------------
     report = check_order(path, keys, workers, max_samples)
+    if report.missing_keys:
+        print(
+            "  FAIL — key column(s) not in the file: "
+            + ", ".join(report.missing_keys)
+        )
+        return False
 
     status_intra = (
         "FAIL" if (report.intra_violations > 0 or report.read_errors) else "OK"
@@ -597,6 +626,7 @@ class OrderReport:
     seam_errors: list[str]
     intra_seconds: float = 0.0
     seam_seconds: float = 0.0
+    missing_keys: list[str] = field(default_factory=list)
 
     @property
     def violations(self) -> int:
@@ -605,8 +635,14 @@ class OrderReport:
 
     @property
     def passed(self) -> bool:
-        """True only when every row and every seam was checked and none broke."""
-        return self.violations == 0 and not self.read_errors and not self.seam_errors
+        """True only when every key exists and every row and seam was checked
+        and none broke."""
+        return (
+            self.violations == 0
+            and not self.read_errors
+            and not self.seam_errors
+            and not self.missing_keys
+        )
 
 
 def check_order(
@@ -619,7 +655,26 @@ def check_order(
 
     Prints nothing; ``verify_file`` is the reporting wrapper.  Other scripts
     (``prepare_data.py``) call this to check a file they wrote.
+
+    Every key must be a column of the file's schema.  A missing one is reported
+    in ``missing_keys`` and fails the check before any row is read, so an empty
+    or one-row file, which has no pair of rows to compare, cannot pass without
+    the columns the order is declared on.
     """
+    with pq.ParquetFile(path) as pf:
+        columns = set(pf.schema_arrow.names)
+    missing = [k.name for k in keys if k.name not in columns]
+    if missing:
+        return OrderReport(
+            intra_violations=0,
+            intra_samples=[],
+            seam_violations=0,
+            seam_samples=[],
+            read_errors=[],
+            seam_errors=[],
+            missing_keys=missing,
+        )
+
     t0 = time.perf_counter()
     rg_results = check_intra_rg(path, keys, workers, max_samples)
     t1 = time.perf_counter()
