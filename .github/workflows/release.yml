@@ -127,7 +127,7 @@ jobs:
           - { os: macos-15-intel, target: x86_64 }
     runs-on: ${{ matrix.platform.os }}
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: sdist
           path: sdist
@@ -197,7 +197,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: wheels-${{ matrix.kind }}-${{ matrix.os }}
           path: dist
@@ -268,13 +268,13 @@ jobs:
           sparse-checkout: tools
           persist-credentials: false
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: sdist
           path: dist
 
       # Only the release kind; a tag builds no other.
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           pattern: wheels-cp-*
           path: dist
@@ -312,13 +312,13 @@ jobs:
           sparse-checkout: tools
           persist-credentials: false
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: sdist
           path: dist
 
       # Only the release kind; a tag builds no other.
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           pattern: wheels-cp-*
           path: dist

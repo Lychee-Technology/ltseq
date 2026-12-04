@@ -328,12 +328,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: pytest-linux-py${{ matrix.python-version }}
           path: linux
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: pytest-macos-py${{ matrix.python-version }}
           path: macos
