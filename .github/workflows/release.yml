@@ -105,7 +105,7 @@ jobs:
           python -m pip install twine
           twine check --strict dist/*
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: sdist
           path: dist/*.tar.gz
@@ -127,7 +127,7 @@ jobs:
           - { os: macos-15-intel, target: x86_64 }
     runs-on: ${{ matrix.platform.os }}
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: sdist
           path: sdist
@@ -172,7 +172,7 @@ jobs:
           /tmp/twine/bin/twine check --strict build/dist/*.whl
           ls -l build/dist
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.kind }}-${{ matrix.platform.os }}
           path: build/dist/*.whl
@@ -197,7 +197,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: wheels-${{ matrix.kind }}-${{ matrix.os }}
           path: dist
@@ -268,13 +268,13 @@ jobs:
           sparse-checkout: tools
           persist-credentials: false
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: sdist
           path: dist
 
       # Only the release kind; a tag builds no other.
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           pattern: wheels-cp-*
           path: dist
@@ -312,13 +312,13 @@ jobs:
           sparse-checkout: tools
           persist-credentials: false
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: sdist
           path: dist
 
       # Only the release kind; a tag builds no other.
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           pattern: wheels-cp-*
           path: dist
