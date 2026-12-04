@@ -56,6 +56,14 @@ MIN_ELAPSED_S = 0.03
 # With the GIL released a 30 ms call yields ~25 ticks; held, at most ~2.
 MIN_TICKS = 5
 
+# The heartbeat tests are skipped (#460): release wheels on arm64 finish some
+# calls under MIN_ELAPSED_S, and on the 3-core macOS runner the heartbeat gets
+# too few ticks while the query holds every core, though the GIL is released.
+# #460 replaces the timing with a deterministic check in the kernel.
+heartbeat_timing = pytest.mark.skip(
+    reason="heartbeat timing is unreliable on fast or busy runners (#460)"
+)
+
 
 def _arrow_events() -> pa.Table:
     """Session-like events sorted by (userid, eventtime), ~1.5M rows."""
@@ -161,6 +169,7 @@ def assert_releases_gil(fn):
 # ---------------------------------------------------------------------------
 
 
+@heartbeat_timing
 def test_count_releases_gil(events):
     # Pre-existing control: count() already used py.detach before #142.
     # A filter over the scan alone finishes in under 10 ms in a release build,
@@ -173,26 +182,31 @@ def test_count_releases_gil(events):
     assert 0 < n < N_ROWS
 
 
+@heartbeat_timing
 def test_materialize_releases_gil(events):
     t = assert_releases_gil(events.sort("value").collect)
     assert t.count() == N_ROWS
 
 
+@heartbeat_timing
 def test_to_arrow_releases_gil(events):
     tbl = assert_releases_gil(events.sort("value").to_arrow)
     assert tbl.num_rows == N_ROWS
 
 
+@heartbeat_timing
 def test_show_releases_gil(events):
     assert_releases_gil(lambda: events.sort("value").show(5))
 
 
+@heartbeat_timing
 def test_write_parquet_releases_gil(events, tmp_path):
     out = str(tmp_path / "out.parquet")
     assert_releases_gil(lambda: events.write_parquet(out))
     assert pq.read_metadata(out).num_rows == N_ROWS
 
 
+@heartbeat_timing
 def test_write_csv_releases_gil(events, tmp_path):
     out = str(tmp_path / "out.csv")
     assert_releases_gil(lambda: events.write_csv(out))
@@ -204,6 +218,7 @@ def test_write_csv_releases_gil(events, tmp_path):
 # ---------------------------------------------------------------------------
 
 
+@heartbeat_timing
 def test_rvs_releases_gil(events):
     # The snapshot (collect + concat) happens inside rvs() itself; the count
     # afterwards is a statistics lookup on the snapshot and proves nothing.
@@ -211,11 +226,13 @@ def test_rvs_releases_gil(events):
     assert reversed_t.count() == N_ROWS
 
 
+@heartbeat_timing
 def test_keyed_distinct_releases_gil(events):
     distinct_t = assert_releases_gil(lambda: events.distinct("userid"))
     assert distinct_t.count() == N_USERS
 
 
+@heartbeat_timing
 def test_is_subset_releases_gil(events):
     smaller = events.filter(lambda r: r.value > 0.9)
     assert assert_releases_gil(lambda: smaller.is_subset(events)) is True
@@ -235,6 +252,7 @@ def _funnel(t: LTSeq) -> int:
     )
 
 
+@heartbeat_timing
 def test_search_pattern_count_parquet_parallel_releases_gil(single_rg_parquet_path):
     # The parallel Parquet path, which needs a Parquet source, a declared
     # order and partition_by. `_funnel` over the eight-row-group file takes
@@ -260,10 +278,12 @@ def test_search_pattern_count_parquet_parallel_releases_gil(single_rg_parquet_pa
     assert count == _funnel(events) > 0
 
 
+@heartbeat_timing
 def test_search_pattern_count_datafusion_fallback_releases_gil(events_mem):
     assert assert_releases_gil(lambda: _funnel(events_mem)) > 0
 
 
+@heartbeat_timing
 def test_search_pattern_releases_gil(events_mem):
     matches = assert_releases_gil(
         lambda: events_mem.search_pattern(
@@ -275,11 +295,13 @@ def test_search_pattern_releases_gil(events_mem):
     assert matches.count() > 0
 
 
+@heartbeat_timing
 def test_group_ordered_count_releases_gil(events_mem):
     groups = events_mem.group_ordered(lambda r: r.userid != r.userid.shift(1))
     assert assert_releases_gil(groups.first().count) == N_USERS
 
 
+@heartbeat_timing
 def test_asof_join_releases_gil(events):
     left = events.select("eventtime", "value").sort("eventtime")
     right = events.select("eventtime", "url").sort("eventtime")
@@ -289,6 +311,7 @@ def test_asof_join_releases_gil(events):
     assert result.count() == N_ROWS
 
 
+@heartbeat_timing
 def test_pivot_releases_gil(events):
     result = assert_releases_gil(
         lambda: events.pivot(index="userid", columns="url", values="value", agg_fn="sum")
@@ -301,17 +324,20 @@ def test_pivot_releases_gil(events):
 # ---------------------------------------------------------------------------
 
 
+@heartbeat_timing
 def test_insert_row_releases_gil(events):
     row = {"userid": -1, "eventtime": -1, "value": 0.0, "url": "landing/gil"}
     t = assert_releases_gil(lambda: events.insert(0, row))
     assert t.count() == N_ROWS + 1
 
 
+@heartbeat_timing
 def test_delete_row_releases_gil(events):
     t = assert_releases_gil(lambda: events.delete(0))
     assert t.count() == N_ROWS - 1
 
 
+@heartbeat_timing
 def test_modify_row_releases_gil(events):
     t = assert_releases_gil(lambda: events.modify(0, value=42.0))
     assert t.count() == N_ROWS
