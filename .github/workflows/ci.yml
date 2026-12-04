@@ -127,7 +127,7 @@ jobs:
 
       - name: Upload the test report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: pytest-linux-py${{ matrix.python-version }}
           path: pytest-results.xml
@@ -144,7 +144,7 @@ jobs:
 
       - name: Upload the tutorial test report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: pytest-tutorials-linux-py${{ matrix.python-version }}
           path: tutorials-results.xml
@@ -163,7 +163,7 @@ jobs:
       # are not saved into the cargo cache.
       - name: Upload the cargo timings
         if: ${{ !cancelled() && matrix.python-version == '3.13' }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: cargo-timings-linux
           path: target/cargo-timings/cargo-timing-*.html
@@ -279,7 +279,7 @@ jobs:
 
       - name: Upload the test report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: pytest-macos-py${{ matrix.python-version }}
           path: pytest-results.xml
@@ -287,7 +287,7 @@ jobs:
       # As in build-and-test (#434).
       - name: Upload the cargo timings
         if: ${{ !cancelled() && matrix.python-version == '3.13' }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: cargo-timings-macos
           path: target/cargo-timings/cargo-timing-*.html
@@ -399,7 +399,7 @@ jobs:
       # As in build-and-test (#434).
       - name: Upload the memory harness report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: pytest-memory
           path: memory-results.xml
