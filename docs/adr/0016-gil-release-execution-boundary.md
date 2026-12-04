@@ -35,7 +35,7 @@ Two op shapes follow from this. When the whole impl is pure Rust (`materialize`,
 
 ## Consequences
 
-- A heavy call on one thread no longer stalls the interpreter for other threads. `py-ltseq/tests/test_gil_release.py` measures this with a heartbeat thread across every detached path.
+- A heavy call on one thread no longer stalls the interpreter for other threads. `py-ltseq/tests/test_gil_release.py` measures this with a heartbeat thread across every detached path. Those timing tests are skipped until #460 replaces them with a deterministic check, because fast and busy runners broke their thresholds.
 - Adding an execution path means writing its pure-Rust half with `Result<_, LtseqError>` and wrapping it in `detached`; adding a plan-only transform needs no `block_on` at all.
 - `format_table` is infallible and returns `String`. The Arrow boundary paths (`to_arrow_reader`, `from_arrow`, `__arrow_c_stream__`, the cursor's `next_batch`) follow the same shape: execution or stream draining runs detached, only the pyarrow hand-off happens under the GIL ([ADR 0017](0017-arrow-c-data-interface-boundary.md) replaced the IPC encoding this ADR originally listed).
 - Not changed: `get_schema_dict`/`preview_join_schema` call `Python::attach` from an already-attached pymethod, which is harmless. (An internal method that awaited `session.sql()` under the GIL only to parse a WHERE clause was also left unchanged here; #348 removed it.)
