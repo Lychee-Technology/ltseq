@@ -14,16 +14,24 @@ command's own output goes to `DIR/LABEL.log`. Sampling needs psutil (the
 `bench` group) beside pytest-xdist; a summed RSS counts pages shared
 between processes once per process.
 
+`run` removes an earlier `DIR/LABEL.xml` before it starts the command, and
+records the SHA-256 of the report the command wrote (`junit_sha256`, null
+when it wrote none), so a report left by an earlier run with the same label
+is never read as this run's.
+
 `compare` reads every `LABEL.json` and `LABEL.xml` in DIR and prints a
 Markdown table of the runs, then checks each run's JUnit report against the
 reference run's: the same node IDs, each with the same outcome, and every
 skip and xfail with the same reason. A run that differs is listed with its
-differences, and the exit status is 1.
+differences, and the exit status is 1. So is it when the reference or any
+run exited with a nonzero status, whatever its report says, or when a run's
+report is missing or is not the one its run wrote.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -80,6 +88,38 @@ def _outcome(value: tuple[str, str | None]) -> str:
     return f"{status} ({reason})" if reason else status
 
 
+def _digest(path: Path) -> str | None:
+    """The SHA-256 of a file, or None when there is none."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def report_problem(record: dict[str, Any], xml: Path) -> str | None:
+    """Why a run's record and report cannot count as a successful run, or None.
+
+    A nonzero exit fails the run even when its report shows every test
+    passing (pytest exits 1 for a failure outside a test, such as a worker
+    crash or an internal error, and 2-5 when it is interrupted, misused or
+    collects nothing). The report must be the one `run` hashed when the run
+    ended: a record without a hash means pytest wrote none, and a different
+    hash means the file was replaced since.
+    """
+    returncode = record.get("returncode")
+    if returncode != 0:
+        return f"exit {returncode}"
+    expected = record.get("junit_sha256")
+    if expected is None:
+        return "no report written"
+    actual = _digest(xml)
+    if actual is None:
+        return "report missing"
+    if actual != expected:
+        return "report is not this run's"
+    return None
+
+
 def _commit() -> str | None:
     try:
         return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, cwd=HERE).stdout.strip()
@@ -104,6 +144,9 @@ def run(args: argparse.Namespace) -> int:
         sys.exit("run: give the command after --")
     junit = out / f"{args.label}.xml"
     command = [*command, f"--junitxml={junit}"]
+    # A report an earlier run left under this label must not pass for this
+    # run's when pytest exits before writing one.
+    junit.unlink(missing_ok=True)
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     load_before = os.getloadavg()
     peak_rss = peak_one = peak_procs = peak_threads = 0
@@ -138,6 +181,7 @@ def run(args: argparse.Namespace) -> int:
         "label": args.label,
         "command": command,
         "returncode": proc.returncode,
+        "junit_sha256": _digest(junit),
         "wall_s": round(wall, 1),
         "user_s": round(after.ru_utime - before.ru_utime, 1),
         "system_s": round(after.ru_stime - before.ru_stime, 1),
@@ -171,11 +215,14 @@ def compare(args: argparse.Namespace) -> int:
     )
     if not any(r["label"] == args.reference for r in records):
         sys.exit(f"compare: no run labelled {args.reference!r} in {out}")
-    cases = {}
+    problems: dict[str, str | None] = {}
+    cases: dict[str, dict[str, tuple[str, str | None]] | None] = {}
     for r in records:
         xml = out / f"{r['label']}.xml"
+        problems[r["label"]] = report_problem(r, xml)
         cases[r["label"]] = _junit_cases(xml.read_text()) if xml.exists() else None
     reference = cases[args.reference]
+    ref_problem = problems[args.reference]
     ref_wall = next(r["wall_s"] for r in records if r["label"] == args.reference)
     print("| Run | Python | Exit | Wall (min) | Speed-up | CPU user+sys (min) | Peak tree RSS (MiB) | Peak process RSS (MiB) | Peak threads | Tests | Same outcomes as reference |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
@@ -183,8 +230,15 @@ def compare(args: argparse.Namespace) -> int:
     details = []
     for r in records:
         mine = cases[r["label"]]
-        if mine is None or reference is None:
-            same = "no report"
+        problem = problems[r["label"]]
+        if problem is not None:
+            same = f"no ({problem})"
+            failed = True
+        elif ref_problem is not None or reference is None:
+            same = f"no (reference: {ref_problem or 'report missing'})"
+            failed = True
+        elif mine is None:
+            same = "no (report missing)"
             failed = True
         else:
             diffs = outcome_differences(reference, mine)
