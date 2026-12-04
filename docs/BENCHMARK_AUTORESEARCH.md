@@ -44,8 +44,9 @@ Run the scripts with `uv run --group bench` (`--group autoresearch` for
 profiling) so `duckdb` and `psutil` are in the environment, as
 `benchmarks/README.md` explains. The ClickBench data goes under
 `benchmarks/data/`, from `uv run --group bench python benchmarks/prepare_data.py`. Decisions need the full sorted dataset;
-`--sample` is a smoke test only, and the sample currently has order breaks
-that make Round 2 wrong (#336).
+`--sample` is a smoke test only. A sample written before #336 has order breaks
+that make Round 2 wrong; `prepare_data.py` now detects such a sample and
+writes it again, sorted.
 
 The capture scripts rebuild the extension with `maturin develop --release`
 into the active environment, so run all three steps from one checkout:
@@ -202,8 +203,6 @@ the run, so the evaluator never parses stdout.
 
 ## Known limitations
 
-- The sample is not sorted although the benchmark declares it sorted, and the
-  Parquet order verifier skips row-group seams (#336).
 - There is no published comparative claim; the numbers in
   `CLICKBENCH_MAPPING.md` predate several changes (#331).
 - Only the three ClickBench rounds are gated. `bench_core.py` runs through

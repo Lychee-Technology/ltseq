@@ -68,14 +68,24 @@ available:
 
 - `benchmarks/data/hits.parquet`: downloaded source dataset
 - `benchmarks/data/hits_sorted.parquet`: sorted by `userid`, `eventtime`, and `watchid`
-- `benchmarks/data/hits_sample.parquet`: 1M-row validation dataset
+- `benchmarks/data/hits_sample.parquet`: 1M-row validation dataset, the first
+  1M rows in `userid`, `eventtime`, `watchid` order
 
-Verify the physical ordering before running ordered workloads:
+`bench_vs.py` declares both files sorted by those keys with `assume_sorted`, and
+LTSeq trusts the declaration, so a file with an order break gives wrong counts
+rather than an error. `prepare_data.py` checks the sample for order breaks
+before installing it, and writes an existing sample again when it finds one
+(samples written before #336 were not sorted). Verify the physical ordering of
+the full dataset before running ordered workloads:
 
 ```bash
 uv run --group bench python benchmarks/verify_parquet_order.py \
   benchmarks/data/hits_sorted.parquet userid eventtime watchid
 ```
+
+The verifier compares neighbouring rows inside each row group and the last
+row of each row group with the first row of the next, so it also finds row
+groups that are each sorted but out of order.
 
 ## Core Operation Benchmark
 
