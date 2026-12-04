@@ -14,9 +14,13 @@ Usage:
     cgroup/host memory ceiling and spills to ``benchmarks/data/.duckdb_spill``
     so it does not get OOM-killed on the ~14GB dataset.
 
+The sample is the first 1M rows in the order bench_vs.py declares with
+``assume_sorted`` (``SORT_KEYS``), and is checked for order breaks with
+``verify_parquet_order.py`` before it is installed.
+
 Requirements:
     duckdb (in the optional ``bench`` dependency group; activate it with
-    ``uv run --group bench`` so it is synced into the venv).
+    ``uv run --group bench`` so it is synced into the venv) and pyarrow.
 """
 
 import os
@@ -29,6 +33,14 @@ HITS_URL = "https://datasets.clickhouse.com/hits_compatible/hits.parquet"
 HITS_RAW = os.path.join(DATA_DIR, "hits.parquet")
 HITS_SORTED = os.path.join(DATA_DIR, "hits_sorted.parquet")
 HITS_SAMPLE = os.path.join(DATA_DIR, "hits_sample.parquet")
+SAMPLE_ROWS = 1_000_000
+
+# The order both data files are written in, and the order bench_vs.py declares
+# with ``assume_sorted("userid", "eventtime", "watchid")``. LTSeq trusts that
+# declaration without checking it, so a file that breaks it gives wrong
+# results rather than an error.
+SORT_KEYS = ("userid", "eventtime", "watchid")
+ORDER_BY = ", ".join(SORT_KEYS)
 
 
 def _memory_ceiling_bytes():
@@ -139,14 +151,13 @@ def _has_lowercase_columns(path):
     next data-prep run. Unreadable → treated as not-lowercase so the caller
     regenerates rather than trusting a suspect file.
     """
-    import duckdb
+    import pyarrow.parquet as pq
 
     try:
-        con = duckdb.connect()
-        cols = con.execute(f"DESCRIBE SELECT * FROM '{path}'").fetchall()
+        names = pq.read_schema(path).names
     except Exception:
         return False
-    return bool(cols) and all(col[0] == col[0].lower() for col in cols)
+    return bool(names) and all(name == name.lower() for name in names)
 
 
 def _is_complete_parquet(path):
@@ -172,7 +183,7 @@ def _is_complete_parquet(path):
         return f.read(4) == b"PAR1"
 
 
-def _atomic_copy_parquet(con, select_sql, dest, what):
+def _atomic_copy_parquet(con, select_sql, dest, what, params=None, validate=None):
     """Run ``COPY (select_sql) TO dest`` with crash-safe temp handling.
 
     Writes to ``dest + '.tmp'`` and atomically renames on success. Two failure
@@ -186,6 +197,11 @@ def _atomic_copy_parquet(con, select_sql, dest, what):
       into the error message *before* removing it, and never rename an empty
       file into place. Any failure (including from validation or ``os.replace``)
       removes the ``.tmp`` so it cannot poison a later run.
+
+    ``params`` are bound to ``$name`` placeholders in *select_sql*.
+    ``validate``, when given, is called with the complete ``.tmp`` path before
+    the rename and raises to reject the file, which is then removed like any
+    other failure.
     """
     tmp = dest + ".tmp"
     if os.path.exists(tmp):
@@ -199,7 +215,11 @@ def _atomic_copy_parquet(con, select_sql, dest, what):
         except OSError:
             pass
     try:
-        con.execute(f"COPY ({select_sql}) TO '{tmp}' (FORMAT 'parquet')")
+        copy_sql = f"COPY ({select_sql}) TO '{tmp}' (FORMAT 'parquet')"
+        if params:
+            con.execute(copy_sql, params)
+        else:
+            con.execute(copy_sql)
         if not _is_complete_parquet(tmp):
             size = os.path.getsize(tmp) if os.path.exists(tmp) else 0
             raise RuntimeError(
@@ -208,6 +228,8 @@ def _atomic_copy_parquet(con, select_sql, dest, what):
                 "`dmesg | grep -i 'killed process'` and lower --mem-limit or free "
                 "disk on the spill volume."
             )
+        if validate is not None:
+            validate(tmp)
         os.replace(tmp, dest)
     except BaseException:
         # Includes KeyboardInterrupt: never leave a half-written tmp behind.
@@ -291,8 +313,7 @@ def sort_data(mem_limit=None):
     con = _connect_duckdb(mem_limit)
     select_str = _lowercase_projection(con, HITS_RAW)
     select_sql = (
-        f"SELECT {select_str} FROM '{HITS_RAW}' "
-        "ORDER BY userid, eventtime, watchid"
+        f"SELECT {select_str} FROM '{HITS_RAW}' ORDER BY {ORDER_BY}"
     )
     _atomic_copy_parquet(con, select_sql, HITS_SORTED, "Sort")
     elapsed = time.perf_counter() - t0
@@ -300,18 +321,119 @@ def sort_data(mem_limit=None):
     print(f"  Sorted in {elapsed:.1f}s ({size_gb:.1f} GB)")
 
 
+def _load_order_verifier():
+    """Import ``verify_parquet_order.py`` from this directory by path.
+
+    Loading by path works whether this file runs as a script or is loaded by
+    path from the tests, where ``benchmarks/`` is not on ``sys.path``.
+    """
+    import importlib.util
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, "verify_parquet_order.py")
+    spec = importlib.util.spec_from_file_location("ltseq_verify_parquet_order", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _sample_order_report(path):
+    """Check *path* against ``SORT_KEYS``, inside and across row groups."""
+    verifier = _load_order_verifier()
+    keys = [verifier.SortKey(name) for name in SORT_KEYS]
+    return verifier.check_order(path, keys)
+
+
+def _is_sorted_sample(path):
+    """Return True if *path* is sorted by ``SORT_KEYS`` with no order break.
+
+    A sample written before the sample was sorted has order breaks that make
+    the ``assume_sorted`` rounds of ``bench_vs.py`` wrong. ``create_sample``
+    uses this to regenerate such a sample in place. A file that cannot be read
+    or lacks a key column counts as unsorted, so it is regenerated too.
+    """
+    try:
+        return _sample_order_report(path).passed
+    except Exception:
+        return False
+
+
+def _require_sorted_sample(path):
+    """Raise unless the sample at *path* is sorted by ``SORT_KEYS``."""
+    report = _sample_order_report(path)
+    if not report.passed:
+        raise RuntimeError(
+            f"Sample at {path} is not sorted by ({ORDER_BY}): "
+            f"{report.intra_violations} order break(s) inside row groups, "
+            f"{report.seam_violations} at row-group seams, "
+            f"{len(report.read_errors) + len(report.seam_errors)} unchecked part(s), "
+            f"{len(report.missing_keys)} missing key column(s). "
+            "It was not installed."
+        )
+
+
+def _sample_cutoff(con, source):
+    """Return the ``SAMPLE_ROWS``-th smallest ``SORT_KEYS`` tuple of *source*.
+
+    Ranking only the three key columns is cheap; ranking whole rows is not:
+    ``ORDER BY ... LIMIT 1000000`` over every column of the ~17GB sorted file
+    was still running after nine minutes on an 8-CPU machine, where this
+    query and the filtered copy took under 30 seconds together. Returns None when *source* has fewer rows
+    than the sample, or when the cutoff holds a NULL (NULLs sort last, and a
+    comparison with NULL selects nothing), so the caller sorts without it.
+    """
+    row = con.execute(
+        f"SELECT {ORDER_BY} FROM '{source}' "
+        f"ORDER BY {ORDER_BY} LIMIT 1 OFFSET {SAMPLE_ROWS - 1}"
+    ).fetchone()
+    if row is None or any(value is None for value in row):
+        return None
+    return dict(zip(SORT_KEYS, row))
+
+
+def _at_or_before_cutoff():
+    """SQL predicate: the row's ``SORT_KEYS`` tuple is <= the ``$``-bound cutoff.
+
+    The leading ``userid <= $userid`` conjunct is there so DuckDB can skip
+    row groups by their statistics; on the sorted file only the first ones
+    hold rows that pass.
+    """
+    first, *_ = SORT_KEYS
+    expr = f"{SORT_KEYS[-1]} <= ${SORT_KEYS[-1]}"
+    for key in reversed(SORT_KEYS[:-1]):
+        expr = f"({key} < ${key} OR ({key} = ${key} AND {expr}))"
+    return f"{first} <= ${first} AND {expr}"
+
+
+def _sample_select_sql(select_str, source, cutoff):
+    """The query the sample is copied from: the first rows in benchmark order.
+
+    The ``ORDER BY`` is what makes the sample sorted. Without it ``LIMIT``
+    keeps whichever rows DuckDB's parallel scan returns first, in the order it
+    returns them: with ``preserve_insertion_order=false`` that is not the
+    source file's order, even when the source is ``hits_sorted.parquet``.
+    Taking the first rows in key order also keeps every user but the last
+    whole. With a *cutoff* (``_sample_cutoff``) only the rows up to it are
+    read and sorted; the ``LIMIT`` still drops rows that tie with it.
+    """
+    where = f"WHERE {_at_or_before_cutoff()} " if cutoff is not None else ""
+    return (
+        f"SELECT {select_str} FROM '{source}' {where}"
+        f"ORDER BY {ORDER_BY} LIMIT {SAMPLE_ROWS}"
+    )
+
+
 def create_sample(mem_limit=None):
-    """Create a 1M-row sample for quick validation."""
+    """Create a 1M-row sample, sorted like the full dataset, for quick validation."""
     if os.path.exists(HITS_SAMPLE):
         if not _is_complete_parquet(HITS_SAMPLE):
             print(
                 "  hits_sample.parquet exists but is incomplete/corrupt; regenerating..."
             )
             os.remove(HITS_SAMPLE)
-        elif _has_lowercase_columns(HITS_SAMPLE):
-            print("  hits_sample.parquet already exists, skipping")
-            return
-        else:
+        elif not _has_lowercase_columns(HITS_SAMPLE):
             # Pre-fix sample built from the raw PascalCase file: it would fail
             # every LTSeq round. Regenerate in place so the fix is self-healing.
             print(
@@ -319,18 +441,35 @@ def create_sample(mem_limit=None):
                 "columns from a pre-fix run; regenerating..."
             )
             os.remove(HITS_SAMPLE)
+        elif not _is_sorted_sample(HITS_SAMPLE):
+            # Sample taken without ORDER BY by an earlier version: bench_vs.py
+            # declares it sorted, so its ordered rounds would count wrongly.
+            print(
+                f"  hits_sample.parquet exists but is not sorted by ({ORDER_BY}); "
+                "regenerating..."
+            )
+            os.remove(HITS_SAMPLE)
+        else:
+            print("  hits_sample.parquet already exists, skipping")
+            return
 
     source = HITS_SORTED if _is_complete_parquet(HITS_SORTED) else HITS_RAW
-    print(f"  Creating 1M-row sample from {os.path.basename(source)}...")
+    print(
+        f"  Creating {SAMPLE_ROWS:,}-row sample from {os.path.basename(source)}, "
+        f"sorted by ({ORDER_BY})..."
+    )
     con = _connect_duckdb(mem_limit)
     # Lowercase the columns so a sample taken from the raw PascalCase file still
     # matches bench_vs.py / LTSeq's case-sensitive lowercase column names.
     select_str = _lowercase_projection(con, source)
+    cutoff = _sample_cutoff(con, source)
     _atomic_copy_parquet(
         con,
-        f"SELECT {select_str} FROM '{source}' LIMIT 1000000",
+        _sample_select_sql(select_str, source, cutoff),
         HITS_SAMPLE,
         "Sample",
+        params=cutoff,
+        validate=_require_sorted_sample,
     )
     size_mb = os.path.getsize(HITS_SAMPLE) / (1024**2)
     print(f"  Sample created: {size_mb:.1f} MB")

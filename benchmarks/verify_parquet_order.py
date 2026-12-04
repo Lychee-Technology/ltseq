@@ -13,9 +13,10 @@ Two-phase vectorized scan using PyArrow:
              using Arrow compute kernels (no Python loop over rows).
              Row groups are processed in parallel (ThreadPoolExecutor).
 
-  Phase 2 — Cross-RG seam:  Compare the last row of RG[i] against the
-             first row of RG[i+1] for all adjacent pairs, sequentially
-             (only N-1 comparisons for N row groups).
+  Phase 2 — Cross-RG seam:  Compare the last row of each row group against
+             the first row of the next non-empty one, sequentially (at
+             most N-1 comparisons for N row groups).  A seam that cannot
+             be compared fails the check instead of being skipped.
 
 Compound lexicographic violation condition for keys (k0, k1, ..., kn):
 
@@ -26,10 +27,17 @@ Compound lexicographic violation condition for keys (k0, k1, ..., kn):
 
 where ⊳ means < for ASC columns and > for DESC columns.
 
-NULL handling: NULLs propagate through Arrow comparisons as NULL (not True),
-so they are treated as non-violations.  This matches the common convention
-that NULL is considered "not out of order" — flag them separately with
---report-nulls if needed.
+NULL handling: NULLs sort last for every key, ASC and DESC alike, which is
+DuckDB's default (``default_null_order = 'nulls_last'``) and so the order
+``prepare_data.py`` writes its files in.  Two NULLs are equal, a NULL after a
+value is in order, and a value after a NULL is a violation.  Each per-key
+comparison is resolved to True or False before the keys are combined, so a
+NULL in a later key never hides a break an earlier key already shows: with
+Arrow's plain ``or_``, ``(2, NULL)`` followed by ``(1, 0)`` gave NULL rather
+than a violation.
+
+A file that lacks one of the key columns fails the check, whatever its number
+of rows.
 
 Usage
 -----
@@ -62,7 +70,8 @@ import argparse
 import os
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -110,8 +119,8 @@ class RgResult:
     rg_idx: int
     violation_count: int
     samples: list[Violation] = field(default_factory=list)
-    last_row: pa.RecordBatch | None = None  # 1-row batch — last row of this RG
-    first_row: pa.RecordBatch | None = None  # 1-row batch — first row of this RG
+    last_row: pa.Table | None = None  # 1-row table — last row of this RG
+    first_row: pa.Table | None = None  # 1-row table — first row of this RG
     error: str | None = None
 
 
@@ -146,26 +155,42 @@ def _build_violation_mask(
     #   violation |= (eq_prefix & key_k_bad)
     #   eq_prefix &= key_k_eq
 
-    def _less(cur: pa.Array, prev: pa.Array) -> pa.Array:
-        return pc.less(cur, prev)
-
-    def _greater(cur: pa.Array, prev: pa.Array) -> pa.Array:
-        return pc.greater(cur, prev)
-
     key0 = keys[0]
-    cur0, prev0 = cols[key0.name]
-    bad_fn = _less if key0.asc else _greater
-    violation: pa.Array = bad_fn(cur0, prev0)
-    eq_prefix: pa.Array = pc.equal(cur0, prev0)
+    violation, eq_prefix = _compare_key(*cols[key0.name], key0.asc)
 
     for key in keys[1:]:
-        cur_k, prev_k = cols[key.name]
-        bad_k = (_less if key.asc else _greater)(cur_k, prev_k)
-        eq_k = pc.equal(cur_k, prev_k)
+        bad_k, eq_k = _compare_key(*cols[key.name], key.asc)
         violation = pc.or_(violation, pc.and_(eq_prefix, bad_k))
         eq_prefix = pc.and_(eq_prefix, eq_k)
 
     return violation
+
+
+def _compare_key(
+    cur: pa.Array, prev: pa.Array, asc: bool
+) -> tuple[pa.Array, pa.Array]:
+    """Return ``(bad, eq)`` for one key, as BooleanArrays with no NULLs.
+
+    ``bad`` is True where *cur* must not follow *prev*; ``eq`` is True where
+    the two tie, so the next key decides.  NULLs sort last in both directions
+    (DuckDB's default): NULL ties with NULL, a value after a NULL is bad, and
+    a NULL after a value is in order.  Arrow's comparisons return NULL when
+    either side is NULL, and a NULL would survive the ``or_``/``and_`` that
+    combine the keys, hiding a break an earlier key decided; they are
+    resolved here instead.
+    """
+    cur_null = pc.is_null(cur)
+    prev_null = pc.is_null(prev)
+    cmp = pc.less(cur, prev) if asc else pc.greater(cur, prev)
+    bad = pc.or_(
+        pc.fill_null(cmp, False),
+        pc.and_(prev_null, pc.invert(cur_null)),
+    )
+    eq = pc.or_(
+        pc.fill_null(pc.equal(cur, prev), False),
+        pc.and_(cur_null, prev_null),
+    )
+    return bad, eq
 
 
 def _collect_samples(
@@ -246,24 +271,39 @@ def _check_row_group(
 
 
 def check_intra_rg(
-    parquet_file: pq.ParquetFile,
+    path: str,
     keys: list[SortKey],
     workers: int,
     max_samples: int,
 ) -> list[RgResult]:
-    """Check all row groups in parallel. Returns results sorted by rg_idx."""
-    n_rg = parquet_file.metadata.num_row_groups
+    """Check all row groups in parallel. Returns results sorted by rg_idx.
 
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = {
-            executor.submit(_check_row_group, parquet_file, i, keys, max_samples): i
-            for i in range(n_rg)
-        }
-        results: list[RgResult] = []
-        for future in as_completed(futures):
-            results.append(future.result())
+    Each worker thread opens the file itself: concurrent ``read_row_group``
+    calls on one shared ``ParquetFile`` fail at random ("ReadRangeCache did
+    not find matching cache entry"), which reported a sorted file as FAIL, or
+    crash the process with a segmentation fault.
+    """
+    local = threading.local()
+    opened: list[pq.ParquetFile] = []
+    lock = threading.Lock()
 
-    results.sort(key=lambda r: r.rg_idx)
+    def check(rg_idx: int) -> RgResult:
+        pf = getattr(local, "pf", None)
+        if pf is None:
+            pf = local.pf = pq.ParquetFile(path)
+            with lock:
+                opened.append(pf)
+        return _check_row_group(pf, rg_idx, keys, max_samples)
+
+    with pq.ParquetFile(path) as pf:
+        n_rg = pf.metadata.num_row_groups
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
+            results = list(executor.map(check, range(n_rg)))
+    finally:
+        for pf in opened:
+            pf.close()
+
     return results
 
 
@@ -272,76 +312,95 @@ def check_intra_rg(
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class SeamResult:
+    violation_count: int = 0
+    samples: list[Violation] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
 def check_cross_rg_seams(
     rg_results: list[RgResult],
     keys: list[SortKey],
     max_samples: int,
-) -> list[Violation]:
+) -> SeamResult:
     """
-    For each adjacent pair (RG[i], RG[i+1]), check whether the last row of
-    RG[i] is ordered before the first row of RG[i+1].
+    For each pair of adjacent non-empty row groups, check whether the last row
+    of the earlier one is ordered before the first row of the later one.
+
+    Empty row groups are stepped over, so the seam around one is still checked.
+    A row group that failed to read (already reported by phase 1) ends the
+    chain: no seam is compared across it.  A seam whose two rows cannot be put
+    into one batch is recorded as an error rather than skipped, so it cannot
+    pass silently.
     """
-    violations: list[Violation] = []
+    result = SeamResult()
     col_names = [k.name for k in keys]
 
-    for i in range(len(rg_results) - 1):
-        last_row = rg_results[i].last_row
-        first_row = rg_results[i + 1].first_row
-        if last_row is None or first_row is None:
+    prev: RgResult | None = None
+    for curr in rg_results:
+        if curr.error is not None:
+            prev = None
             continue
-
-        # Combine into a 2-row batch and check
-        try:
-            combined = pa.concat_tables(
-                [
-                    pa.table({c: last_row.column(c) for c in col_names}),
-                    pa.table({c: first_row.column(c) for c in col_names}),
-                ]
-            ).to_batches()[0]
-        except pa.lib.ArrowInvalid:
-            # Schema mismatch between RGs — cast to common type
-            combined = _unify_and_concat(last_row, first_row, col_names)
-            if combined is None:
-                continue
-
-        if combined.num_rows < 2:
-            continue
-
-        violation_mask = _build_violation_mask(combined, keys)
-        is_violation = violation_mask[0]
-        if is_violation.is_valid and is_violation.as_py():
-            if len(violations) < max_samples:
-                prev_vals = {c: combined.column(c)[0].as_py() for c in col_names}
-                curr_vals = {c: combined.column(c)[1].as_py() for c in col_names}
-                violations.append(
-                    Violation(
-                        row_group=-1,  # cross-RG seam
-                        row_offset=i,  # boundary index between RG[i] and RG[i+1]
-                        prev_values=prev_vals,
-                        curr_values=curr_vals,
-                    )
+        if curr.first_row is None or curr.last_row is None:
+            continue  # empty row group
+        if prev is not None:
+            pair = _seam_batch(prev.last_row, curr.first_row, col_names)
+            if pair is None:
+                result.errors.append(
+                    f"seam between RG {prev.rg_idx} and RG {curr.rg_idx}: "
+                    "key columns have incompatible types"
                 )
+            else:
+                is_violation = _build_violation_mask(pair, keys)[0]
+                if is_violation.is_valid and is_violation.as_py():
+                    result.violation_count += 1
+                    if len(result.samples) < max_samples:
+                        result.samples.append(
+                            Violation(
+                                row_group=-1,  # cross-RG seam
+                                row_offset=prev.rg_idx,  # seam after this RG
+                                prev_values={
+                                    c: pair.column(c)[0].as_py() for c in col_names
+                                },
+                                curr_values={
+                                    c: pair.column(c)[1].as_py() for c in col_names
+                                },
+                            )
+                        )
+        prev = curr
 
-    return violations
+    return result
 
 
-def _unify_and_concat(
-    a: pa.RecordBatch,
-    b: pa.RecordBatch,
+def _seam_batch(
+    a: pa.RecordBatch | pa.Table,
+    b: pa.RecordBatch | pa.Table,
     col_names: list[str],
 ) -> pa.RecordBatch | None:
-    """Cast b's columns to a's schema and concatenate."""
+    """Return a two-row batch: *a*'s row, then *b*'s row cast to *a*'s types.
+
+    Concatenating two one-row tables and taking ``to_batches()[0]`` yields the
+    first one-row chunk only, which is how the seam check used to compare
+    nothing.  Concatenating the arrays column by column gives one contiguous
+    two-row batch.  Returns None when a column of *b* cannot be cast.
+    """
+    def _array(col):
+        # read_row_group returns a Table, whose columns are ChunkedArrays.
+        return col.combine_chunks() if isinstance(col, pa.ChunkedArray) else col
+
     try:
-        cast_cols = {}
+        cols = {}
         for c in col_names:
-            target_type = a.schema.field(c).type
-            col_b = b.column(c)
-            if col_b.type != target_type:
-                col_b = col_b.cast(target_type)
-            cast_cols[c] = pa.concat_arrays([a.column(c), col_b])
-        return pa.record_batch(cast_cols)
-    except Exception:
+            col_a = _array(a.column(c))
+            col_b = _array(b.column(c))
+            if col_b.type != col_a.type:
+                col_b = col_b.cast(col_a.type)
+            cols[c] = pa.concat_arrays([col_a, col_b])
+        batch = pa.record_batch(cols)
+    except (pa.ArrowException, KeyError):
         return None
+    return batch if batch.num_rows == 2 else None
 
 
 # ---------------------------------------------------------------------------
@@ -505,58 +564,136 @@ def verify_file(
             return True
 
     # ------------------------------------------------------------------
-    # Full data scan — Phase 1: intra-RG (parallel)
+    # Full data scan
     # ------------------------------------------------------------------
-    t0 = time.perf_counter()
-    rg_results = check_intra_rg(pf, keys, workers, max_samples)
-    t1 = time.perf_counter()
+    report = check_order(path, keys, workers, max_samples)
+    if report.missing_keys:
+        print(
+            "  FAIL — key column(s) not in the file: "
+            + ", ".join(report.missing_keys)
+        )
+        return False
 
-    intra_errors = [r for r in rg_results if r.error]
-    intra_violations = sum(r.violation_count for r in rg_results)
-    intra_samples: list[Violation] = []
-    for r in rg_results:
-        intra_samples.extend(r.samples)
-        if len(intra_samples) >= max_samples:
-            intra_samples = intra_samples[:max_samples]
-            break
-
-    status_intra = "FAIL" if (intra_violations > 0 or intra_errors) else "OK"
+    status_intra = (
+        "FAIL" if (report.intra_violations > 0 or report.read_errors) else "OK"
+    )
     print(
         f"  Intra-RG check ({workers} workers)...    "
-        f"{intra_violations:,} violations  [{t1 - t0:.2f}s]  {status_intra}"
+        f"{report.intra_violations:,} violations  [{report.intra_seconds:.2f}s]  "
+        f"{status_intra}"
     )
-    if intra_errors:
-        print(f"  WARNING: {len(intra_errors)} row group(s) failed to read:")
-        for r in intra_errors[:3]:
-            print(f"    RG {r.rg_idx}: {r.error}")
-    if intra_violations > 0 and intra_samples:
-        _print_samples(intra_samples[:max_samples], "intra-RG")
+    if report.read_errors:
+        print(f"  WARNING: {len(report.read_errors)} row group(s) failed to read:")
+        for err in report.read_errors[:3]:
+            print(f"    {err}")
+    if report.intra_samples:
+        _print_samples(report.intra_samples, "intra-RG")
 
-    # ------------------------------------------------------------------
-    # Phase 2: cross-RG seams (sequential, fast)
-    # ------------------------------------------------------------------
-    t0 = time.perf_counter()
-    cross_violations = check_cross_rg_seams(rg_results, keys, max_samples)
-    t1 = time.perf_counter()
-
-    status_cross = "FAIL" if cross_violations else "OK"
+    status_cross = "FAIL" if (report.seam_violations or report.seam_errors) else "OK"
     print(
         f"  Cross-RG seam check...           "
-        f"{len(cross_violations):,} violations  [{t1 - t0:.2f}s]  {status_cross}"
+        f"{report.seam_violations:,} violations  [{report.seam_seconds:.2f}s]  "
+        f"{status_cross}"
     )
-    if cross_violations:
-        _print_samples(cross_violations[:max_samples], "cross-RG seam")
+    if report.seam_errors:
+        print(f"  WARNING: {len(report.seam_errors)} seam(s) could not be compared:")
+        for err in report.seam_errors[:3]:
+            print(f"    {err}")
+    if report.seam_samples:
+        _print_samples(report.seam_samples, "cross-RG seam")
 
     # ------------------------------------------------------------------
     # Summary
     # ------------------------------------------------------------------
-    total = intra_violations + len(cross_violations)
-    passed = total == 0 and not intra_errors
-    if passed:
+    if report.passed:
         print(f"  PASS — file is sorted by [{key_str}]")
+    elif report.violations:
+        print(f"  FAIL — {report.violations:,} total violation(s) found")
     else:
-        print(f"  FAIL — {total:,} total violation(s) found")
-    return passed
+        print("  FAIL — part of the file could not be checked")
+    return report.passed
+
+
+@dataclass
+class OrderReport:
+    """Result of a full order check of one Parquet file."""
+
+    intra_violations: int
+    intra_samples: list[Violation]
+    seam_violations: int
+    seam_samples: list[Violation]
+    read_errors: list[str]
+    seam_errors: list[str]
+    intra_seconds: float = 0.0
+    seam_seconds: float = 0.0
+    missing_keys: list[str] = field(default_factory=list)
+
+    @property
+    def violations(self) -> int:
+        """Order breaks found: inside row groups plus at their seams."""
+        return self.intra_violations + self.seam_violations
+
+    @property
+    def passed(self) -> bool:
+        """True only when every key exists and every row and seam was checked
+        and none broke."""
+        return (
+            self.violations == 0
+            and not self.read_errors
+            and not self.seam_errors
+            and not self.missing_keys
+        )
+
+
+def check_order(
+    path: str,
+    keys: list[SortKey],
+    workers: int = 1,
+    max_samples: int = 5,
+) -> OrderReport:
+    """Check that a Parquet file is sorted by *keys*, inside and across row groups.
+
+    Prints nothing; ``verify_file`` is the reporting wrapper.  Other scripts
+    (``prepare_data.py``) call this to check a file they wrote.
+
+    Every key must be a column of the file's schema.  A missing one is reported
+    in ``missing_keys`` and fails the check before any row is read, so an empty
+    or one-row file, which has no pair of rows to compare, cannot pass without
+    the columns the order is declared on.
+    """
+    with pq.ParquetFile(path) as pf:
+        columns = set(pf.schema_arrow.names)
+    missing = [k.name for k in keys if k.name not in columns]
+    if missing:
+        return OrderReport(
+            intra_violations=0,
+            intra_samples=[],
+            seam_violations=0,
+            seam_samples=[],
+            read_errors=[],
+            seam_errors=[],
+            missing_keys=missing,
+        )
+
+    t0 = time.perf_counter()
+    rg_results = check_intra_rg(path, keys, workers, max_samples)
+    t1 = time.perf_counter()
+    seams = check_cross_rg_seams(rg_results, keys, max_samples)
+    t2 = time.perf_counter()
+
+    intra_samples: list[Violation] = []
+    for r in rg_results:
+        intra_samples.extend(r.samples)
+    return OrderReport(
+        intra_violations=sum(r.violation_count for r in rg_results),
+        intra_samples=intra_samples[:max_samples],
+        seam_violations=seams.violation_count,
+        seam_samples=seams.samples,
+        read_errors=[f"RG {r.rg_idx}: {r.error}" for r in rg_results if r.error],
+        seam_errors=seams.errors,
+        intra_seconds=t1 - t0,
+        seam_seconds=t2 - t1,
+    )
 
 
 # ---------------------------------------------------------------------------
