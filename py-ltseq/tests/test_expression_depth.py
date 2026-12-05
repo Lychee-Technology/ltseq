@@ -279,6 +279,40 @@ def test_deep_expressions_on_a_small_thread(stack_kib):
 # outran the subprocess timeout. The cost is in the sort's equivalence
 # properties (`extract_common_sort_prefix`, `reorder`), not in LTSeq.
 DISTINCT_DEEP = 100
+# The checks run in four subprocesses (#437): `align` and the other
+# operations, for each base. Run as one script, they took 294 s serially and
+# up to 594 s beside three other workers (#436), the longest test of the
+# suite. Split, they take about as long serially (300 s), and the longest
+# case is an `align`: about 110 s alone on a debug build, since planning
+# its sort over a DEEP-level projection grows about as the cube of the
+# depth, like `distinct` above. That is not a parallel run's wall time.
+# Under four workers on two physical cores the `align` cases took 197-206 s
+# from contention, and a run of the six slow files (24 minutes) ended long
+# after this test did, so the split shortens only a run of these files on
+# their own (docs/CI_TEST_PROFILE.md). The other operations take 35-45 s
+# per base alone. A subprocess per check (24) left the longest case at an
+# `align` and added 54 s to the serial run. Each case builds
+# both of its base's tables, at `depth` and at `distinct_depth`, before its
+# operations, as the single script did.
+DOWNSTREAM_BASES = ("sorted", "unsorted")
+DOWNSTREAM_CHECKS = (
+    "count",
+    "slice",
+    "explain_plan",
+    "rename",
+    "distinct",
+    "union",
+    "except_",
+    "is_subset",
+    "join",
+    "partition",
+    "align",
+    "pyarrow",
+)
+DOWNSTREAM_GROUPS = {
+    "align": ("align",),
+    "other_operations": tuple(name for name in DOWNSTREAM_CHECKS if name != "align"),
+}
 DOWNSTREAM = textwrap.dedent(
     """
     import sys
@@ -290,60 +324,63 @@ DOWNSTREAM = textwrap.dedent(
     sys.setrecursionlimit(20_000)
     depth = {depth}
     distinct_depth = min(depth, {distinct_depth})
+    base, names = {base!r}, {names!r}
     failures = []
 
     def body():
         t = LTSeq.from_dict({{"a": [1, 2, 3], "b": [1, 1, 2]}})
         s = [depth, depth + 1, depth + 2]
-        for base, d, shallow in (
-            (
-                "sorted",
+        d, shallow = {{
+            "sorted": lambda: (
                 t.sort("a").derive(s=sum_of_depth(depth)),
                 t.sort("a").derive(s=sum_of_depth(distinct_depth)),
             ),
-            (
-                "unsorted",
+            "unsorted": lambda: (
                 t.derive(s=sum_of_depth(depth)),
                 t.derive(s=sum_of_depth(distinct_depth)),
             ),
-        ):
-            checks = {{
-                "count": (lambda: d.count(), 3),
-                "slice": (
-                    lambda: d.slice(1, 1).to_arrow().column("s").to_pylist(),
-                    [depth + 1],
-                ),
-                "explain_plan": (lambda: all(d.explain_plan()), True),
-                "rename": (
-                    lambda: d.rename(s="z").to_arrow().column("z").to_pylist(), s
-                ),
-                "distinct": (lambda: shallow.distinct().count(), 3),
-                "union": (
-                    lambda: sorted(d.union(d).to_arrow().column("s").to_pylist()),
-                    sorted(s * 2),
-                ),
-                "except_": (lambda: d.except_(d).count(), 0),
-                "is_subset": (lambda: d.is_subset(d), True),
-                "join": (lambda: d.join(t, on=lambda x, y: x.a == y.a).count(), 3),
-                "partition": (
-                    lambda: sorted(p.count() for p in d.partition("b").values()),
-                    [1, 2],
-                ),
-                "align": (
-                    lambda: d.align([3, 1], key=lambda r: r.a)
-                    .to_arrow().column("s").to_pylist(),
-                    [depth + 2, depth],
-                ),
-                "pyarrow": (lambda: sorted(pa.table(d).column("s").to_pylist()), s),
-            }}
-            for name, (run, want) in checks.items():
-                try:
-                    got = run()
-                except Exception as e:
-                    failures.append(f"{{base}} {{name}}: {{type(e).__name__}}: {{e}}")
-                else:
-                    if got != want:
-                        failures.append(f"{{base}} {{name}}: {{got!r}} != {{want!r}}")
+        }}[base]()
+        checks = {{
+            "count": (lambda: d.count(), 3),
+            "slice": (
+                lambda: d.slice(1, 1).to_arrow().column("s").to_pylist(),
+                [depth + 1],
+            ),
+            "explain_plan": (lambda: all(d.explain_plan()), True),
+            "rename": (
+                lambda: d.rename(s="z").to_arrow().column("z").to_pylist(), s
+            ),
+            "distinct": (lambda: shallow.distinct().count(), 3),
+            "union": (
+                lambda: sorted(d.union(d).to_arrow().column("s").to_pylist()),
+                sorted(s * 2),
+            ),
+            "except_": (lambda: d.except_(d).count(), 0),
+            "is_subset": (lambda: d.is_subset(d), True),
+            "join": (lambda: d.join(t, on=lambda x, y: x.a == y.a).count(), 3),
+            "partition": (
+                lambda: sorted(p.count() for p in d.partition("b").values()),
+                [1, 2],
+            ),
+            "align": (
+                lambda: d.align([3, 1], key=lambda r: r.a)
+                .to_arrow().column("s").to_pylist(),
+                [depth + 2, depth],
+            ),
+            "pyarrow": (lambda: sorted(pa.table(d).column("s").to_pylist()), s),
+        }}
+        if tuple(checks) != {checks!r}:
+            failures.append(f"the script checks {{tuple(checks)}}")
+            return
+        for name in names:
+            run, want = checks[name]
+            try:
+                got = run()
+            except Exception as e:
+                failures.append(f"{{base}} {{name}}: {{type(e).__name__}}: {{e}}")
+            else:
+                if got != want:
+                    failures.append(f"{{base}} {{name}}: {{got!r}} != {{want!r}}")
 
     failures += run_on_a_thread(256 << 10, body)
     print(failures or "ok")
@@ -351,7 +388,9 @@ DOWNSTREAM = textwrap.dedent(
 )
 
 
-def test_operations_on_a_deep_plan_on_a_small_thread():
+@pytest.mark.parametrize("group", DOWNSTREAM_GROUPS)
+@pytest.mark.parametrize("base", DOWNSTREAM_BASES)
+def test_operations_on_a_deep_plan_on_a_small_thread(base, group):
     import os
 
     depth = int(os.environ.get("LTSEQ_DEPTH_TEST_LEVELS", DEEP))
@@ -359,6 +398,9 @@ def test_operations_on_a_deep_plan_on_a_small_thread():
         tests=os.path.dirname(os.path.abspath(__file__)),
         depth=depth,
         distinct_depth=DISTINCT_DEEP,
+        base=base,
+        names=DOWNSTREAM_GROUPS[group],
+        checks=DOWNSTREAM_CHECKS,
     )
     run = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=900

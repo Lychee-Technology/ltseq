@@ -123,7 +123,12 @@ What the numbers show:
   took 304 s serially and 346–594 s in the parallel runs, and the two
   `test_fast_count_matches_materialized_count` cases of
   `literal_grid/test_kernel_parity.py` 112 s each serially and 133–201 s in
-  parallel. Each of these runs whole on one worker.
+  parallel. Each of these runs whole on one worker. #437 has since split
+  both into cases with the same serial time; the longest is now about
+  110 s serially. Under `-n 4` that shortened a run of the two files by
+  about 15% but left a run of the six slowest files unchanged within
+  noise, since neither test was the floor of that run
+  (`docs/CI_TEST_PROFILE.md`).
 - **The workers contend for CPU.** With four workers the CPU time of the
   tree grew by half on 3.13 (86 to 131 min) and by a quarter on 3.14 (83
   to 104 min); with two or three, by 15–16%. Each worker's engine sizes
