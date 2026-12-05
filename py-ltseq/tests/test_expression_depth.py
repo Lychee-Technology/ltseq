@@ -282,12 +282,16 @@ DISTINCT_DEEP = 100
 # The checks run in four subprocesses (#437): `align` and the other
 # operations, for each base. Run as one script, they took 294 s serially and
 # up to 594 s beside three other workers (#436), the longest test of the
-# suite and a floor under any parallel run. Split, they take the same 294 s
-# serially, and a parallel run waits at most for one `align` case, about
-# 107 s on a debug build: planning its sort over a DEEP-level projection
-# grows about as the cube of the depth, like `distinct` above. The other
-# operations take 35-45 s per base. A subprocess per check (24) lowered
-# that floor no further and added 54 s to the serial run. Each case builds
+# suite. Split, they take about as long serially (300 s), and the longest
+# case is an `align`: about 110 s alone on a debug build, since planning
+# its sort over a DEEP-level projection grows about as the cube of the
+# depth, like `distinct` above. That is not a parallel run's wall time.
+# Under four workers on two physical cores the `align` cases took 197-206 s
+# from contention, and a run of the six slow files (24 minutes) ended long
+# after this test did, so the split shortens only a run of these files on
+# their own (docs/CI_TEST_PROFILE.md). The other operations take 35-45 s
+# per base alone. A subprocess per check (24) left the longest case at an
+# `align` and added 54 s to the serial run. Each case builds
 # both of its base's tables, at `depth` and at `distinct_depth`, before its
 # operations, as the single script did.
 DOWNSTREAM_BASES = ("sorted", "unsorted")
