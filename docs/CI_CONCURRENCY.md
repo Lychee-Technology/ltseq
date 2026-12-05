@@ -127,21 +127,43 @@ the same pull request was queued, and every other run finishes.
 
 These are the guarantees under GitHub's documented rule, as the model
 encodes it. They hold on GitHub only as far as GitHub follows that rule and
-evaluates the block afresh for each attempt, which is what the next list
-leaves to be observed.
+evaluates the block afresh for each attempt, which the next two sections
+address.
 
-Not yet observed on GitHub, because the change was made without access to
-it:
+## Observed on GitHub so far
+
+One observation has been reported, in the pull request that adds this
+block: re-run CI #661, a run of commit `7c807c9` (this block's first
+version), showed `This workflow is waiting for CI #662 to complete before
+running`, where #662 is the run of the pull request's head `e1e50d5` (the
+current version). This was reported, not checked from here, and it is not
+evidence about the current version's re-run groups. GitHub runs a re-run
+with the commit and ref of the original event, so it reads `ci.yml` as that
+commit had it: #661's re-run evaluated the first version, which keyed
+re-runs by the pull request's number with `cancel-in-progress` false. It
+therefore joined `CI-pull_request-463` and waited as that group's pending
+run, which is the first version's documented behaviour and the hazard the
+current version removes. Had GitHub evaluated `run_attempt` as 1 for that
+re-run, `cancel-in-progress` would have been true and it would have
+cancelled #662 instead of waiting; so the report, if #662 completed, also
+suggests that `run_attempt` is the new attempt's number when `concurrency`
+is evaluated.
+
+It follows that the guarantees above apply only to runs of commits whose
+`ci.yml` has the current block. A re-run of a run made before it, or under
+its first version, behaves as that commit's `ci.yml` says.
+
+## Not yet observed on GitHub
+
+The change was made without access to GitHub, so these remain open:
 
 - A superseded run cancelled by a newer push, and the newer run completing.
-  The pull request that adds this block shows it on its second push.
-- A re-run being evaluated with its new `run_attempt`, and so joining
-  `CI-pull_request-run-<run ID>`. GitHub documents `run_attempt` in the
-  `github` context that `concurrency` reads, but no re-run has been
-  observed under this block. Were GitHub to keep the first attempt's group
-  and `cancel-in-progress` for a re-run, re-running an old commit's run
-  would cancel the head's run; a re-run of a superseded commit while the
-  head's run is in progress shows which.
+- A re-run of a commit with the current block joining
+  `CI-pull_request-run-<run ID>`: started at once beside the head's run,
+  neither cancelling it nor waiting for it.
+- Required checks: the head commit's checks reported by its own completed
+  run, with no cancelled check left against it, while a superseded commit
+  shows its cancelled checks.
 - Resource savings. A cancelled run saves what its jobs would have spent
   after the cancellation, which depends on how soon the next push follows.
   `tools/ci_baseline.py collect` over pull-request runs made after this
@@ -152,3 +174,29 @@ it:
 - Fork pull requests from first-time contributors wait for approval before
   they run; whether such a run joins its group before or after approval
   was not checked.
+
+### How to observe them
+
+Each step needs push access to a pull request whose head has the current
+block, and records the run numbers, run IDs and head commits it shows.
+
+1. Push commit A, then, while A's run is in progress, push commit B. A's
+   run ends `cancelled`, with GitHub's annotation naming the group
+   `CI-pull_request-<number>`; B's run completes. The pull request's
+   checks show B's results, A's commit its cancelled ones.
+2. While B's run is in progress, re-run A's run. The re-run starts without
+   waiting, and B's run is not cancelled. Re-run B's run after it ends: it
+   starts at once too. (A re-run of a run from before the current block
+   does not test this; see above.)
+3. Push C while B's re-run is in progress: C's run starts, B's re-run is
+   not cancelled.
+4. Run `python tools/ci_baseline.py collect --repo <owner/name> --out <dir>`
+   and `python tools/ci_baseline.py report <dir>`. Each cancelled run saved
+   the baseline's runner minutes per pull-request run (`docs/CI_BASELINE.md`)
+   less the minutes its jobs ran before the cancellation, which the
+   collected jobs' start and end times give. That is the saving of those
+   pushes, not a rate: the saving per pull request depends on how often
+   its author pushes before a run ends.
+
+A fork pull request (step 1 from a fork, ideally a first-time contributor's)
+covers the last open point.
