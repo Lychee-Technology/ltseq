@@ -75,6 +75,7 @@ Start here:
 - `docs/BENCHMARK_AUTORESEARCH.md`: baseline/candidate benchmark comparison, keep/discard evaluation and profiling
 - `docs/CI_BASELINE.md`: how CI's run times, caches and test durations are collected (`tools/ci_baseline.py`), the workflow inventory and critical path, and the proposed CI targets
 - `docs/CI_PARALLEL_TESTS.md`: measurements of the Python suite in pytest-xdist workers (`tools/xdist_bench.py`), the recommended worker policy and why CI does not adopt it yet, and what a test must do to run safely in parallel
+- `docs/CI_TEST_PROFILE.md`: where the slowest test files spend their time (engine planning and execution), the two tests split into cases, and the larger savings left to the owner because they change coverage or the build
 
 ## 核心文档
 
@@ -89,6 +90,7 @@ Start here:
 - `docs/BENCHMARK_AUTORESEARCH.md`：baseline/candidate 基准对比、keep/discard 评估与性能剖析
 - `docs/CI_BASELINE.md`：CI 运行时间、缓存与测试耗时的采集方法（`tools/ci_baseline.py`）、工作流清单与关键路径，以及拟定的 CI 目标（仅有英文版）
 - `docs/CI_PARALLEL_TESTS.md`：以 pytest-xdist 并行运行 Python 测试套件的测量（`tools/xdist_bench.py`）、推荐的 worker 策略及 CI 暂不采用的原因，以及测试在并行下安全运行的要求（仅有英文版）
+- `docs/CI_TEST_PROFILE.md`：最慢的测试文件的耗时分布（引擎的规划与执行）、拆分为多个用例的两个测试，以及因会改变覆盖范围或构建方式而留给负责人决定的更大节省（仅有英文版）
 
 ## How These Documents Fit Together
 

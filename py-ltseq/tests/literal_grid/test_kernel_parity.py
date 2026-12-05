@@ -65,23 +65,44 @@ def count_outcome(fn):
         return ("error", type(error).__name__)
 
 
-@pytest.mark.parametrize("name,arrow", list(tables()), ids=lambda x: x if isinstance(x, str) else "")
-def test_fast_count_matches_materialized_count(name, arrow):
+TABLES = dict(tables())
+
+
+def table_columns():
+    """Every (table, column) the grid runs, in a fixed order.
+
+    Each is a test case of its own (#437): a table's cells took 110 s in
+    one case, the second-longest test of the suite and a bound on any
+    parallel run (#436). Split by column, the cells and their order within a
+    column are unchanged.
+    """
+    for name, arrow in TABLES.items():
+        for col in COLUMNS:
+            if col in arrow.column_names:
+                yield pytest.param(name, col, id=f"{name}-{col}")
+
+
+def test_every_pinned_cell_is_in_a_case():
+    """A pinned cell of a (table, column) no case runs would go unchecked."""
+    cases = {tuple(case.values) for case in table_columns()}
+    assert {(name, col) for name, col, _, _ in KNOWN} <= cases
+
+
+@pytest.mark.parametrize("name,col", list(table_columns()))
+def test_fast_count_matches_materialized_count(name, col):
     from ltseq import LTSeq
 
+    arrow = TABLES[name]
     t = LTSeq.from_arrow(arrow).sort("k")
     mismatches = {}
-    for col in COLUMNS:
-        if col not in arrow.column_names:
-            continue
-        for lit in LITERALS:
-            value = grid.literals()[lit]
-            for pred_name, pred in predicates(col, value).items():
-                reference = count_outcome(lambda: t.group_ordered(pred).first().to_arrow().num_rows)
-                fast = count_outcome(lambda: t.group_ordered(pred).first().count())
-                if reference != fast:
-                    mismatches[(name, col, lit, pred_name)] = (reference, fast)
-    known = {cell for cell in KNOWN if cell[0] == name}
+    for lit in LITERALS:
+        value = grid.literals()[lit]
+        for pred_name, pred in predicates(col, value).items():
+            reference = count_outcome(lambda: t.group_ordered(pred).first().to_arrow().num_rows)
+            fast = count_outcome(lambda: t.group_ordered(pred).first().count())
+            if reference != fast:
+                mismatches[(name, col, lit, pred_name)] = (reference, fast)
+    known = {cell for cell in KNOWN if cell[:2] == (name, col)}
     unexpected = {cell: outcome for cell, outcome in mismatches.items() if cell not in known}
     assert not unexpected, "\n".join(f"{cell}: reference={ref} fast={fast}" for cell, (ref, fast) in unexpected.items())
     fixed = known - set(mismatches)
