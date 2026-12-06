@@ -130,7 +130,32 @@ encodes it. They hold on GitHub only as far as GitHub follows that rule and
 evaluates the block afresh for each attempt, which the next two sections
 address.
 
-## Observed on GitHub so far
+## Observed on GitHub
+
+## Observed on GitHub
+
+Runs of commits that carry the current block, on pull request #463 (`autoforge/438`), in the order they were made. Times are UTC.
+
+| Run | Attempt | Commit | Outcome | What it shows |
+| --- | --- | --- | --- | --- |
+| [#662](https://github.com/Lychee-Technology/ltseq/actions/runs/47547646086) | 1 | `e1e50d5` | success | The first run of the current block on the head. Its jobs used 162 Linux and 124 macOS runner minutes, each job rounded up to the minute. |
+| [#663](https://github.com/Lychee-Technology/ltseq/actions/runs/47583580671) | 1 | `242a888` | cancelled 23:40:09 | Cancelled while in progress by the push of `8a874e9` (run #664). Each job's annotation reads "Canceling since a higher priority waiting request for CI-pull_request-463 exists". All six of its checks show cancelled. |
+| [#664](https://github.com/Lychee-Technology/ltseq/actions/runs/47583639879) | 1 | `8a874e9` | cancelled 23:40:32 | Cancelled while in progress by the push of `f18ea49` (run #665). |
+| #664 | 2 | `8a874e9` | success 01:03:51 | Re-run, started at 23:41:27 while #665 was in progress. It did not wait, and it did not cancel #665. Its results replaced the cancelled attempt-1 checks under the same names. |
+| [#665](https://github.com/Lychee-Technology/ltseq/actions/runs/47583678280) | 1 | `f18ea49` | success 01:06:04 | Ran to completion. |
+| #665 | 2 | `f18ea49` | success 02:34:30 | Re-run, started at 01:06:28. The push of `e1e56bf` at 01:06:42 did not cancel it. |
+| [#666](https://github.com/Lychee-Technology/ltseq/actions/runs/47591354374) | 1 | `e1e56bf` | success 02:21:28 | Started 12 seconds after its push, while #665's re-run was in progress. |
+
+What the runs show. GitHub names a run's group only when the run is cancelled, in the annotation, so the group a re-run joined is inferred from its starting at once beside the pull request's own run in progress, not seen.
+
+- A superseded run is cancelled by a newer push while in progress, and the newer run completes (#663 and #664 by the pushes after them, #665 completing).
+- A re-run starts at once beside the pull request's run in progress and cancels nothing (#664 and #665, attempt 2).
+- A push during a re-run leaves the re-run running (#665, attempt 2, when `e1e56bf` was pushed).
+- A cancelled attempt's checks show cancelled on its commit (`242a888`). A re-run of the same commit replaces them under the same names (`8a874e9` now shows the re-run's success). The repository has no required checks: `main` has no branch protection and no rulesets, so how required checks treat a cancelled run was not tested.
+
+Savings. #663 and #664 (attempt 1) used, before they were cancelled, 2.13 and 0.95 Linux runner minutes and 1.45 and 0.62 macOS minutes; rounded up per job, that is 3 and 2 minutes per run. A full run of the current block, #662 (`e1e50d5`), used 162 Linux and 124 macOS minutes with each job rounded up. Taking #662 as what a cancelled run would have used, each cancellation saved about 159 Linux and 122 macOS minutes. That compares with one run of another commit, so it is an estimate for one cancellation, not a rate. Across a pull request the saving depends on how often a push lands before the run ends.
+
+### Re-run CI #661
 
 One observation has been reported, in the pull request that adds this
 block: re-run CI #661, a run of commit `7c807c9` (this block's first
@@ -155,25 +180,9 @@ its first version, behaves as that commit's `ci.yml` says.
 
 ## Not yet observed on GitHub
 
-The change was made without access to GitHub, so these remain open:
-
-- A superseded run cancelled by a newer push, and the newer run completing.
-- A re-run of a commit with the current block joining
-  `CI-pull_request-run-<run ID>`: started at once beside the head's run,
-  neither cancelling it nor waiting for it.
-- Required checks: the head commit's checks reported by its own completed
-  run, with no cancelled check left against it, while a superseded commit
-  shows its cancelled checks.
-- Resource savings. A cancelled run saves what its jobs would have spent
-  after the cancellation, which depends on how soon the next push follows.
-  `tools/ci_baseline.py collect` over pull-request runs made after this
-  change saves the cancelled runs with their jobs' start and end times
-  (`report` counts them but does not time them); comparing the time they
-  ran with the baseline's runner minutes per run bounds the savings. No
-  such figure exists yet.
-- Fork pull requests from first-time contributors wait for approval before
-  they run; whether such a run joins its group before or after approval
-  was not checked.
+- Fork pull requests from first-time contributors, which wait for approval before they run. Whether such a run joins `CI-pull_request-<number>` before or after approval, and whether it cancels or is replaced by a later run in that group, was not tested: no fork pull request has run against this block (#464).
+- Required checks. None is configured on `main`, so how a required check treats a cancelled or superseded run remains untested.
+- A measured saving over many pull requests. The figure above is one cancellation, estimated against one full run of another commit.
 
 ### How to observe them
 
