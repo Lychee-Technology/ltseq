@@ -132,8 +132,6 @@ address.
 
 ## Observed on GitHub
 
-## Observed on GitHub
-
 Runs of commits that carry the current block, on pull request #463 (`autoforge/438`), in the order they were made. Times are UTC.
 
 | Run | Attempt | Commit | Outcome | What it shows |
@@ -180,32 +178,49 @@ its first version, behaves as that commit's `ci.yml` says.
 
 ## Not yet observed on GitHub
 
-- Fork pull requests from first-time contributors, which wait for approval before they run. Whether such a run joins `CI-pull_request-<number>` before or after approval, and whether it cancels or is replaced by a later run in that group, was not tested: no fork pull request has run against this block (#464).
-- Required checks. None is configured on `main`, so how a required check treats a cancelled or superseded run remains untested.
-- A measured saving over many pull requests. The figure above is one cancellation, estimated against one full run of another commit.
+Two of the behaviours #438 asks to verify cannot be observed with what this
+pull request was made with, and each needs a person to act.
 
-### How to observe them
+**Fork pull requests.** A fork pull request from a first-time contributor
+waits for a maintainer's approval before it runs. Whether that run joins
+`CI-pull_request-<number>` before or after approval, and whether it cancels
+or is replaced by a later run in that group, was not tested: no fork pull
+request has run against this block (#464). Testing it needs a second GitHub
+account that has not contributed to the repository (so that its run waits
+for approval), a fork of the repository from that account, and a maintainer
+to approve its runs.
 
-Each step needs push access to a pull request whose head has the current
-block, and records the run numbers, run IDs and head commits it shows.
+1. From the fork, open a pull request against `main` whose head has the
+   current block. Record whether its run waits for approval, and whether a
+   run is listed as pending or in progress before approval.
+2. Before approving, push commit B to the fork's branch. Record whether the
+   first run is cancelled (its annotation names the group) or still waits.
+3. Approve, and while B's run is in progress push commit C. B's run should
+   end `cancelled` with an annotation naming `CI-pull_request-<number>`,
+   and C's run should complete.
 
-1. Push commit A, then, while A's run is in progress, push commit B. A's
-   run ends `cancelled`, with GitHub's annotation naming the group
-   `CI-pull_request-<number>`; B's run completes. The pull request's
-   checks show B's results, A's commit its cancelled ones.
-2. While B's run is in progress, re-run A's run. The re-run starts without
-   waiting, and B's run is not cancelled. Re-run B's run after it ends: it
-   starts at once too. (A re-run of a run from before the current block
-   does not test this; see above.)
-3. Push C while B's re-run is in progress: C's run starts, B's re-run is
-   not cancelled.
-4. Run `python tools/ci_baseline.py collect --repo <owner/name> --out <dir>`
-   and `python tools/ci_baseline.py report <dir>`. Each cancelled run saved
-   the baseline's runner minutes per pull-request run (`docs/CI_BASELINE.md`)
-   less the minutes its jobs ran before the cancellation, which the
-   collected jobs' start and end times give. That is the saving of those
-   pushes, not a rate: the saving per pull request depends on how often
-   its author pushes before a run ends.
+**Required checks.** `main` has no branch protection and no rulesets, so no
+check is required and how a required check treats a cancelled run was not
+tested. Testing it means marking `ci.yml`'s checks (the `build-and-test`
+and `macos` matrix entries, the memory harness and `platform-skips`) as
+required. On this repository that is a change to required-check policy,
+which #433's guardrails forbid without the maintainers' authorization; the
+alternative is a scratch repository with a copy of `ci.yml` and a ruleset
+requiring those checks, which a person with rights to create one has to set
+up. Either way:
 
-A fork pull request (step 1 from a fork, ideally a first-time contributor's)
-covers the last open point.
+1. Push A, then B while A's run is in progress. A's run is cancelled; the
+   pull request's required checks should be B's and should pass when B's
+   run does.
+2. Close and reopen the pull request while B's run is in progress. B's own
+   run is cancelled by the reopen's run of the same commit; the required
+   checks should wait for that run and pass with it, not stay cancelled.
+3. Re-run a cancelled run of the head and record that its results satisfy
+   the required checks under the same names.
+
+**A measured saving over many pull requests.** The figure above is one
+cancellation, estimated against one full run of another commit.
+`python tools/ci_baseline.py collect` and `report` (`docs/CI_BASELINE.md`)
+give the measured figure once enough pull requests have run under this
+block: each cancelled run saved a full pull-request run less what its jobs
+ran before the cancellation.
