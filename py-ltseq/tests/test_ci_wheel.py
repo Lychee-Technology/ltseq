@@ -606,11 +606,17 @@ def runs(steps: list[dict]) -> list[str]:
     return [line.strip() for s in steps for line in str(s.get("run", "")).splitlines() if line.strip()]
 
 
-def test_the_probe_runs_only_when_dispatched():
-    # It must add no check to a push or a pull request, and gate nothing.
+PROBE_PATHS = [".github/workflows/wheel-reuse-probe.yml", "tools/ci_wheel.py", "tools/wheel_probe_report.py"]
+
+
+def test_the_probe_runs_when_dispatched_or_when_its_own_files_change():
+    # It gates nothing, so it is never a push trigger, and a pull request
+    # runs it only for the files it is made of.
     text = PROBE.read_text()
     on = text.split("\non:\n", 1)[1].split("\n\n", 1)[0]
-    assert re.findall(r"^  (\w+):", on, re.MULTILINE) == ["workflow_dispatch"]
+    assert re.findall(r"^  (\w+):", on, re.MULTILINE) == ["workflow_dispatch", "pull_request"]
+    pull_request = on.split("\n  pull_request:\n", 1)[1]
+    assert re.findall(r"^      - (.+)$", pull_request, re.MULTILINE) == PROBE_PATHS
     assert "\npermissions:\n  contents: read\n" in text
 
 
@@ -706,8 +712,11 @@ def test_the_reuse_layout_runs_every_step_of_cis_linux_313_job_but_the_build():
 
 def test_the_suite_layouts_run_only_when_asked_for():
     text = PROBE.read_text()
+    # A pull request run always includes the suite; a dispatch includes it on request.
+    gate = "inputs.suite || github.event_name == 'pull_request'"
     for job in ("rust-checks", "suite-built-here"):
-        assert f"\n  {job}:\n    if: inputs.suite\n" in text
+        assert f"\n  {job}:\n    if: {gate}\n" in text
+    assert f"tests: ${{{{ fromJSON(({gate}) && " in text
     suite_only = [s for s in probe_jobs()["from-wheel"] if s.get("if") == "matrix.tests == 'suite'"]
     assert [s["name"] for s in suite_only] == [
         "Run pyright on library",

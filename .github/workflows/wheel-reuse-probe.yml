@@ -28,17 +28,24 @@ name: Wheel reuse probe
 # tools/wheel_probe_report.py reads the run's jobs from the API and compares
 # the two layouts' critical paths, runner time and transfer.
 #
-# It runs only when dispatched: never on a push or a pull request, so it
-# adds no check to either. The cargo caches it reads are ci.yml's, and it
-# saves none.
+# It runs when dispatched by hand, and on a pull request that changes its own
+# files (this workflow, tools/ci_wheel.py, tools/wheel_probe_report.py), so
+# that change is measured on GitHub's runners. A pull request run always
+# includes the suite, the comparison the decision depends on. It gates
+# nothing, and the cargo caches it reads are ci.yml's; it saves none.
 
 on:
   workflow_dispatch:
     inputs:
       suite:
-        description: Also compare the Linux 3.13 suite's layouts (three jobs of about 75 minutes)
+        description: Also compare the Linux 3.13 suite's layouts (three jobs of about 75 minutes); a pull request run always does
         type: boolean
         default: false
+  pull_request:
+    paths:
+      - .github/workflows/wheel-reuse-probe.yml
+      - tools/ci_wheel.py
+      - tools/wheel_probe_report.py
 
 permissions:
   contents: read
@@ -105,7 +112,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tests: ${{ fromJSON(inputs.suite && '["memory", "suite"]' || '["memory"]') }}
+        tests: ${{ fromJSON((inputs.suite || github.event_name == 'pull_request') && '["memory", "suite"]' || '["memory"]') }}
     runs-on: ubuntu-latest
     env:
       UV_PYTHON: "3.13"
@@ -190,7 +197,7 @@ jobs:
   # build-and-test's Rust steps for Python 3.13, in a job of their own: the
   # reuse layout's critical path is the later of this job and from-wheel.
   rust-checks:
-    if: inputs.suite
+    if: inputs.suite || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     env:
       UV_PYTHON: "3.13"
@@ -277,7 +284,7 @@ jobs:
   # (test_ci_wheel.py checks its commands against ci.yml's), with the cargo
   # cache read and not saved, and its reports under names of their own.
   suite-built-here:
-    if: inputs.suite
+    if: inputs.suite || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     env:
       UV_PYTHON: "3.13"

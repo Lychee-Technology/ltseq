@@ -24,18 +24,20 @@ does not change yet, and what a run on GitHub has to show before it does.
   to refuse any wheel that is not exactly what it would have built
   (`verify`), and to check after the install that Python imports that
   wheel (`check-import`).
-- `.github/workflows/wheel-reuse-probe.yml`, which runs only when dispatched
-  by hand. One run holds ci.yml's Linux 3.13 work in both layouts, on one
-  commit and timed from one start. Reuse: `build-wheel` builds the Linux
-  3.13 debug wheel; `from-wheel` runs the memory harness from it, and when
-  the `suite` input is set, `build-and-test`'s Python steps too (pyright,
+- `.github/workflows/wheel-reuse-probe.yml`, which runs when dispatched by
+  hand, and on a pull request that changes its own files (the workflow,
+  `tools/ci_wheel.py`, `tools/wheel_probe_report.py`). One run holds ci.yml's
+  Linux 3.13 work in both layouts, on one commit and timed from one start.
+  Reuse: `build-wheel` builds the Linux 3.13 debug wheel; `from-wheel` runs
+  the memory harness from it, and when the `suite` input is set (a pull
+  request run always sets it), `build-and-test`'s Python steps too (pyright,
   the suite, the tutorials), in jobs that have no Rust toolchain and no
   cargo cache; with `suite`, `rust-checks` runs `build-and-test`'s Rust
   steps in a job of their own. Today's layout: `memory-harness-built-here`
   is ci.yml's `memory-harness` and, with `suite`, `suite-built-here` is
   ci.yml's `build-and-test` for 3.13, each step for step, with the cargo
-  cache read but not saved. The probe adds no check to a push or a pull
-  request and saves no cache.
+  cache read but not saved. The probe gates nothing, is not a push trigger,
+  and saves no cache.
 - `tools/wheel_probe_report.py`, which reads a probe run's jobs from the
   API and compares the two layouts
   ([What a run on GitHub has to show](#what-a-run-on-github-has-to-show)).
@@ -68,8 +70,8 @@ entry per lockfile, but not wall time. Whether the minutes saved (a Rust
 toolchain install, a cache restore, a build) exceed the transfer is what the
 probe measures.
 
-So the prototype is a workflow the operator can dispatch, not a change to
-`ci.yml`. The adoption criteria are under
+So the prototype is a workflow that runs by hand or on a pull request that
+changes it, not a change to `ci.yml`. The adoption criteria are under
 [What a run on GitHub has to show](#what-a-run-on-github-has-to-show).
 
 ## What a consumer checks
@@ -92,9 +94,9 @@ manifest is not signed.
 | Clean import path | As in `release.yml`, the checkout's `py-ltseq/ltseq` becomes a link to the installed package, since pytest puts `py-ltseq/` on `sys.path` and some tests read the sources by path. `check-import` runs with `py-ltseq/` first on `sys.path`, as pytest does. It requires `ltseq` and its extension to load from this environment's site-packages through that link, the extension to be the manifest's by hash, and no second `ltseq_core` extension in the package. It runs after the install and again after the last test step, after `uv sync --check` has confirmed nothing resynced the environment. |
 
 `py-ltseq/tests/test_ci_wheel.py` builds small wheels and checkouts and
-checks each refusal. It also checks the probe's shape: it is dispatch-only,
-saves no cache, verifies before it installs, and its consumers run no
-cargo or maturin.
+checks each refusal. It also checks the probe's shape: its triggers are
+dispatch and a pull request touching its own files, it saves no cache, it
+verifies before it installs, and its consumers run no cargo or maturin.
 
 ## Local measurement
 
@@ -215,12 +217,15 @@ baseline (`docs/CI_BASELINE.md`, `tools/ci_baseline.py`) has those jobs'
 times. In the reuse layout `platform-skips` would wait for `from-wheel
 (suite)`, which uploads the 3.13 JUnit report.
 
-**Procedure**, for someone who can dispatch workflows, once the probe is
-on `main` (GitHub dispatches only workflows on the default branch):
+**Procedure.** A pull request run starts on each push that changes the
+probe's files, with the suite included. GitHub dispatches a workflow only
+from the default branch, so a dispatch is possible only once the probe is
+on `main`, and then with `suite` set or not.
 
-1. Dispatch the probe with `suite` set, three times, on one commit, and
-   twice with it off (the memory harness only, at a fraction of the
-   runner time).
+1. Collect runs on one commit with the suite set, at least three, and two
+   with it off (the memory harness only, at a fraction of the runner time).
+   Each run needs its own start, so a run is a push or a dispatch, not a
+   re-run of an attempt.
 2. For each run, save the jobs of its attempt and compare them:
 
        gh api repos/{owner}/{repo}/actions/runs/RUN_ID/attempts/1/jobs --paginate --slurp > jobs-RUN_ID.json
@@ -251,12 +256,13 @@ failed job may be re-run: the probe keeps it for one day.
 
 - Nothing was run on GitHub: no transfer, no 4-vCPU build times, no runner
   start-up of an extra job, so the before/after comparison the issue asks
-  for has not been made. The probe has not been dispatched; its YAML was
-  checked by a parser and by the tests above, not by a run, and
+  for has not been made. The probe has not run on GitHub yet: the first
+  run is the pull request run that this change starts. Until its jobs are
+  read, the YAML is checked by a parser and by the tests above, and
   `wheel_probe_report.py` only on jobs made up in its tests.
 - The local figures are one machine and one or two runs each.
-- The probe reads `ci.yml`'s cargo cache entries when dispatched on `main`.
-  On another branch it reads that branch's and `main`'s, and a cold run
+- The probe reads `ci.yml`'s cargo cache entries for the ref it runs on.
+  On a pull request, that is the branch's and `main`'s, and a cold run
   measures a cold build, not the usual one.
 - `verify` trusts the manifest that travels with the wheel. Against a wrong
   or damaged artifact the checks are strong. Against a job of the same run
