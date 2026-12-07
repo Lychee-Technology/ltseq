@@ -27,6 +27,10 @@ Until a run on GitHub shows the trade-off, the cache stays as it is. The
 experiments with their exact commits and limitations follow, and the last
 section is the measurement still to be made.
 
+#439's scope was narrowed by the operator to this local comparison and this
+decision. The GitHub measurement was not done under #439; it is tracked in
+#467 under EPIC #433.
+
 Leaving the cache as it is also keeps the two problems described next.
 
 ## What is wrong with the current cache
@@ -175,6 +179,8 @@ two rests on maintenance and key control, not on these figures.
   known either.
 
 ## What a run on GitHub has to show
+
+Not done under #439; tracked in #467. This is the protocol for that issue.
 
 Running a candidate on GitHub needs a branch in this repository, with its
 `ci.yml` changed, pushed by someone who can push; the cache scope of a pull
