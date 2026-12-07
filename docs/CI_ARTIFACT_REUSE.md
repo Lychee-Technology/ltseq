@@ -252,14 +252,54 @@ the maintainers' decision on required checks first. Whichever consumers
 are adopted, the artifact's retention has to cover the window in which a
 failed job may be re-run: the probe keeps it for one day.
 
+## GitHub measurement: run 47893478188
+
+The probe ran once on GitHub, as a pull request run of #468. The run's
+commit is `daa05f5e33a424c3edcfa109c2ba85b61869c3af`, the `refs/pull/468/merge`
+commit (PR head `38ef3107f12c7e90d166a37f42eb0490c54ddd14` merged with
+`main`). Both layouts ran on that commit. `wheel_probe_report.py` labels
+the run with the PR head, not the merge commit.
+
+`wheel_probe_report.py`, one attempt:
+
+| Scope | Layout | Critical path | Runner time | Billed min |
+| --- | --- | --- | --- | --- |
+| Memory harness | built here | 3 min 03 s | 3 min 00 s | 3 |
+| Memory harness | reuse | 7 min 34 s | 7 min 23 s | 8 |
+| Suite | built here | 68 min 21 s | 68 min 18 s | 69 |
+| Suite | reuse | 86 min 45 s | 91 min 02 s | 93 |
+
+Reuse's upload took 4 s, its downloads 2 to 3 s, and each consumer waited
+3 to 8 s for its producer. Transfer of the 212 MiB wheel was therefore not
+the cost in this run. The build steps were 1 min 04 s for `build-wheel`,
+26 s for `memory-harness-built-here` and 31 s for `suite-built-here`. The
+three jobs that print a `ci-metrics:` line all restored an exact cargo
+cache entry. `build-wheel`'s cache state was not read.
+
+Memory harness: `build-wheel` runs first, for 4 min 30 s, and only then
+does `from-wheel (memory)` start. The built-here job is shorter because
+its own build takes 26 s on the cache hit.
+
+Suite: both layouts ran the same tests with the same result, 25,482 passed,
+78 skipped, 18 deselected. The pytest step took 3,648 s built here and
+4,799 s from the wheel. This run does not say why. The two suite jobs
+started 18 minutes apart, so runner load or machine differences are
+possible, and so is an effect of running from the wheel; one run cannot
+tell them apart.
+
+Reading: this run does not meet the adoption criteria above. Reuse took
+longer on both scopes and used more runner time on the suite. The
+procedure asks for three suite runs and two memory-only runs on one commit,
+and this is one suite run with no memory-only run, so it is a first
+measurement, not the comparison.
+
 ## Limitations
 
-- Nothing was run on GitHub: no transfer, no 4-vCPU build times, no runner
-  start-up of an extra job, so the before/after comparison the issue asks
-  for has not been made. The probe has not run on GitHub yet: the first
-  run is the pull request run that this change starts. Until its jobs are
-  read, the YAML is checked by a parser and by the tests above, and
-  `wheel_probe_report.py` only on jobs made up in its tests.
+- Only one probe run exists, so the repeated runs the procedure asks for,
+  and any variance between them, have not been measured. The 18-minute
+  pytest gap is not explained.
+- No 4-vCPU build times beyond this run, and no runner start-up of an extra
+  job beyond what this run shows.
 - The local figures are one machine and one or two runs each.
 - The probe reads `ci.yml`'s cargo cache entries for the ref it runs on.
   On a pull request, that is the branch's and `main`'s, and a cold run
