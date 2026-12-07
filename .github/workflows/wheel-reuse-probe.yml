@@ -1,0 +1,205 @@
+name: Wheel reuse probe
+
+# A manual prototype of #440 (docs/CI_ARTIFACT_REUSE.md), run by hand to
+# measure on GitHub's runners what reusing one build costs; it gates nothing.
+#
+# - `build-wheel` builds the Linux 3.13 extension as ci.yml's jobs do with
+#   `maturin develop` (the dev profile, pyproject.toml's features), packed as
+#   a wheel, records its provenance (tools/ci_wheel.py manifest) and uploads
+#   both for this run only.
+# - `from-wheel` runs the memory harness, and on request the whole Python
+#   suite, from that wheel, in jobs with no Rust toolchain and no cargo
+#   cache. Each verifies the wheel before installing it and checks after the
+#   install and after its tests that Python imports it.
+# - `memory-harness-built-here` is ci.yml's memory-harness job, building its
+#   own extension, in the same run, so the two can be compared.
+#
+# It runs only when dispatched: never on a push or a pull request, so it
+# adds no check to either. The cargo caches it reads are ci.yml's, and it
+# saves none.
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Also run the whole Python suite from the wheel (about 75 minutes)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-wheel:
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Name the runner image
+        id: image
+        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+
+      # The entry ci.yml's Linux 3.13 job saves, read and never written.
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py3.13-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-py3.13-cargo-
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.0.1
+
+      - name: Install Python dependencies
+        run: uv sync --locked --group dev --no-install-project
+
+      # Without --release, maturin builds the dev profile into target/debug,
+      # with the features maturin develop uses; the manifest refuses a wheel
+      # whose extension is not that library, byte for byte.
+      - name: Build the debug wheel
+        run: uv run --no-sync maturin build --locked --out dist
+
+      - name: Record the wheel's provenance
+        run: uv run --no-sync python tools/ci_wheel.py manifest dist/*.whl --out dist/manifest.json
+
+      # A wheel is a zip already: compressing it again saved 1.7% locally.
+      - name: Upload the wheel
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-wheel-linux-py3.13
+          path: dist/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  from-wheel:
+    needs: build-wheel
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: ${{ fromJSON(inputs.suite && '["memory", "suite"]' || '["memory"]') }}
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.0.1
+
+      - name: Install Python dependencies
+        run: uv sync --locked --group dev --no-install-project
+
+      # Given no run-id, download-artifact reads this run's artifacts only.
+      - name: Download the wheel
+        uses: actions/download-artifact@v8
+        with:
+          name: debug-wheel-linux-py3.13
+          path: dist
+
+      - name: Verify the wheel before installing it
+        run: uv run --no-sync python tools/ci_wheel.py verify dist/*.whl dist/manifest.json
+
+      # As release.yml does: pytest puts py-ltseq/ on sys.path, and some
+      # tests read the package's sources by path, so the checkout's package
+      # becomes a link to the installed one. verify has just compared its
+      # files with the wheel's.
+      - name: Install the wheel and point the checkout's package at it
+        run: |
+          uv pip install --no-deps dist/*.whl
+          installed="$(cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/.venv/bin/python" -c 'import ltseq, os; print(os.path.dirname(ltseq.__file__))')"
+          rm -rf py-ltseq/ltseq
+          ln -s "$installed" py-ltseq/ltseq
+
+      - name: Check Python imports the wheel
+        run: uv run --no-sync python tools/ci_wheel.py check-import dist/manifest.json
+
+      - name: Run the tests
+        run: |
+          if [ "${{ matrix.tests }}" = memory ]; then
+            uv run --no-sync pytest py-ltseq/tests/memory -m memory -v --durations=10 --junitxml=results.xml
+          else
+            uv run --no-sync pytest py-ltseq/tests/ -v -rs --durations=50 --junitxml=results.xml
+          fi
+
+      - name: Check nothing resynced the environment or replaced the wheel
+        run: |
+          uv sync --locked --group dev --no-install-project --inexact --check
+          uv run --no-sync python tools/ci_wheel.py check-import dist/manifest.json
+
+      - name: Upload the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: probe-${{ matrix.tests }}-from-wheel
+          path: results.xml
+
+  memory-harness-built-here:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Name the runner image
+        id: image
+        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+
+      # The entry ci.yml's memory-harness job saves, read and never written.
+      - name: Restore the cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.0.1
+
+      - name: Install Python dependencies
+        run: uv sync --locked --group dev --no-install-project
+
+      - name: Build Rust extension
+        run: uv run --no-sync maturin develop --locked
+
+      - name: Check the extension build
+        run: uv run --no-sync python tools/check_extension_build.py
+
+      - name: Run the tests
+        run: uv run --no-sync pytest py-ltseq/tests/memory -m memory -v --durations=10 --junitxml=results.xml
+
+      - name: Upload the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: probe-memory-built-here
+          path: results.xml
