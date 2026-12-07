@@ -39,7 +39,8 @@ does not change yet, and what a run on GitHub has to show before it does.
   cache read but not saved. The probe gates nothing, is not a push trigger,
   and saves no cache.
 - `tools/wheel_probe_report.py`, which reads a probe run's jobs from the
-  API and compares the two layouts
+  API and compares the two layouts, and reads from the jobs' logs the cargo
+  cache state of each job that restores one, the producer's included
   ([What a run on GitHub has to show](#what-a-run-on-github-has-to-show)).
 
 The local run below shows that the mechanism works end to end. A debug
@@ -96,7 +97,9 @@ manifest is not signed.
 `py-ltseq/tests/test_ci_wheel.py` builds small wheels and checkouts and
 checks each refusal. It also checks the probe's shape: its triggers are
 dispatch and a pull request touching its own files, it saves no cache, it
-verifies before it installs, and its consumers run no cargo or maturin.
+verifies before it installs, its consumers run no cargo or maturin, and
+each of its four jobs that restore a cargo cache, `build-wheel` included,
+ends by printing ci.yml's `ci-metrics:` line.
 
 ## Local measurement
 
@@ -226,23 +229,32 @@ on `main`, and then with `suite` set or not.
    with it off (the memory harness only, at a fraction of the runner time).
    Each run needs its own start, so a run is a push or a dispatch, not a
    re-run of an attempt.
-2. For each run, save the jobs of its attempt and compare them:
+2. For each run, save the jobs of its attempt and their logs, while
+   GitHub still keeps the logs, and compare them:
 
        gh api repos/{owner}/{repo}/actions/runs/RUN_ID/attempts/1/jobs --paginate --slurp > jobs-RUN_ID.json
-       python tools/wheel_probe_report.py jobs-RUN_ID.json
+       mkdir logs-RUN_ID
+       for id in $(jq '.[].jobs[].id' jobs-RUN_ID.json); do gh api repos/{owner}/{repo}/actions/jobs/$id/logs > logs-RUN_ID/$id.txt; done
+       python tools/wheel_probe_report.py jobs-RUN_ID.json --logs logs-RUN_ID
 
    The report refuses jobs of more than one run, attempt or commit, and a
    job carried over from an earlier attempt, and leaves a scope uncompared
    when one of its jobs failed, was cancelled or was skipped. It prints,
    for the memory harness, the suite and both together, each layout's
    critical path, runner time and billed minutes, what reuse saves, whether
-   the memory harness still ends before the suite's critical path, each
-   consumer's upload, download and wait, and each layout's build step.
-3. Record here, per run, the run ID, the commit, the cargo cache state
-   each job's `ci-metrics:` line reports (a cold cache in one job and a
-   warm one in another compares the cache, not the layout), and the
-   report's tables; and the artifact's size from
-   `GET /repos/{owner}/{repo}/actions/runs/RUN_ID/artifacts`.
+   the memory harness still ends before the suite's critical path, and
+   whether every job of the scope that restores a cargo cache restored an
+   exact entry. It prints each consumer's upload, download and wait, and,
+   for each of the four jobs that restore a cargo cache (`build-wheel`,
+   `rust-checks` and the two built-here jobs), the state its `ci-metrics:`
+   line reports, its cache restore step and its build step. A job whose log
+   is missing is reported unread, never exact.
+3. Record here, per run, the run ID, the commit, the report's tables, the
+   cache states included, and the artifact's size from
+   `GET /repos/{owner}/{repo}/actions/runs/RUN_ID/artifacts`. A cold,
+   partial or unread cache in one job and an exact one in another compares
+   the caches, not the layouts: a scope the report does not call exact in
+   every job is recorded but not counted toward the criteria below.
 
 Adopt reuse for the memory harness if its runner time is lower over the
 runs and it still ends before the suite's critical path. Making the Linux
@@ -271,33 +283,86 @@ the run with the PR head, not the merge commit.
 
 Reuse's upload took 4 s, its downloads 2 to 3 s, and each consumer waited
 3 to 8 s for its producer. Transfer of the 212 MiB wheel was therefore not
-the cost in this run. The build steps were 1 min 04 s for `build-wheel`,
-26 s for `memory-harness-built-here` and 31 s for `suite-built-here`. The
-three jobs that print a `ci-metrics:` line all restored an exact cargo
-cache entry. `build-wheel`'s cache state was not read.
+the cost in this run.
 
-Memory harness: `build-wheel` runs first, for 4 min 30 s, and only then
-does `from-wheel (memory)` start. The built-here job is shorter because
-its own build takes 26 s on the cache hit.
+**Cargo caches.** The four jobs that restore a cargo cache, from the jobs
+listing (step times) and their `ci-metrics:` lines:
 
-Suite: both layouts ran the same tests with the same result, 25,482 passed,
-78 skipped, 18 deselected. The pytest step took 3,648 s built here and
-4,799 s from the wheel. This run does not say why. The two suite jobs
-started 18 minutes apart, so runner load or machine differences are
-possible, and so is an effect of running from the wheel; one run cannot
-tell them apart.
+| Job | Cargo cache | Cache restore step | Build step |
+| --- | --- | --- | --- |
+| `build-wheel` | exact, inferred (no `ci-metrics:` line in this run) | 3 min 09 s | 1 min 04 s |
+| `rust-checks` | exact | 1 min 54 s | none |
+| `suite-built-here` | exact | 3 min 41 s | 31 s |
+| `memory-harness-built-here` | exact (ci.yml's memory-harness entry) | 41 s | 26 s |
+
+`build-wheel` printed no `ci-metrics:` line in this run: the probe added
+that step to it afterwards (#440 R3-F1), and its log was not read for
+this record. Its state is inferred from the jobs listing, not recorded,
+and three facts support exact:
+
+- It restores with the same key and restore keys as `rust-checks` and
+  `suite-built-here` (`test_ci_wheel.py` checks this), in the same run and
+  so the same cache scope, and all three started in the same second. Both
+  others restored the exact entry. actions/cache tries the exact key
+  first, and the probe saves no cache, so that entry was there for
+  `build-wheel` too.
+- Its restore step took 189 s, between the 114 s and 221 s the other two
+  took to download that same entry. A miss downloads nothing and takes
+  about a second.
+- Its build step took 64 s. Locally, on 8 CPUs, `build` took 30 s with
+  nothing to compile, and a cold build took 118 s before any packing. A
+  cold producer cache is therefore ruled out. A partial one, an older
+  lockfile's entry with a few crates to rebuild, is not ruled out by the
+  times alone; only the first fact excludes it.
+
+Every later run records the producer's state in its log, and
+`wheel_probe_report.py --logs` reads it (and, for a log without the line,
+such as this run's, actions/cache's own lines). The step runs after the
+upload and, like the same step in the other jobs (0 to 1 s in this run),
+lengthens the producer, and so the consumers' start, by about a second.
+
+**What the caches explain.** Memory harness: reuse's critical path is
+4 min 31 s longer. 2 min 28 s of that is the producer's cache restore:
+`build-wheel` restores the Linux 3.13 suite job's entry, which also holds
+the clippy, `cargo test` and m0 builds, in 189 s, while the built-here job
+restores ci.yml's smaller memory-harness entry in 41 s. Both were exact
+hits, so this is the entry the reuse layout's producer reads, not a cold
+cache. The rest is the harness step (149 s from the wheel against 96 s
+built here), the producer's packing (64 s against a 26 s build) and 32 s
+of a second job's set-up, checks, transfer and wait. A producer reading
+the memory-harness entry might avoid most of the 148 s; locally `build`
+compiled nothing after `maturin develop`. This probe does not test that.
+
+Suite: the caches do not explain the gap. Every job on both critical paths
+restored an exact entry (the producer's inferred), and the cache favoured
+reuse: its producer restored for 189 s, the built-here job for 221 s. Both
+layouts ran the same tests with the same result, 25,482 passed, 78
+skipped, 18 deselected. The pytest step took 3,648 s built here and
+4,799 s from the wheel: 1,151 s, more than the whole 1,104 s gap in
+critical path. This
+run does not say why. The two suite jobs started 18 minutes apart, so
+runner load or machine differences are possible, and so is an effect of
+running from the wheel; one run cannot tell them apart. The harness step,
+53 s slower from the wheel, points the same way.
+
+The same exact entry took 114 s to 221 s to restore in three jobs of this
+run, so restore times alone vary by about 100 s between runners.
 
 Reading: this run does not meet the adoption criteria above. Reuse took
-longer on both scopes and used more runner time on the suite. The
-procedure asks for three suite runs and two memory-only runs on one commit,
-and this is one suite run with no memory-only run, so it is a first
-measurement, not the comparison.
+longer on both scopes and used more runner time on the suite. On the
+memory harness most of the loss is the producer's larger cache entry; on
+the suite it is the pytest step, not a cache. The procedure asks for three
+suite runs and two memory-only runs on one commit, and this is one suite
+run with no memory-only run, so it is a first measurement, not the
+comparison.
 
 ## Limitations
 
 - Only one probe run exists, so the repeated runs the procedure asks for,
   and any variance between them, have not been measured. The 18-minute
   pytest gap is not explained.
+- In that run the producer's cargo cache state is inferred from the jobs
+  listing, not recorded; later runs record it.
 - No 4-vCPU build times beyond this run, and no runner start-up of an extra
   job beyond what this run shows.
 - The local figures are one machine and one or two runs each.

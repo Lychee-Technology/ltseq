@@ -14,10 +14,13 @@ layout (docs/CI_ARTIFACT_REUSE.md):
 This reads the jobs of one attempt of such a run, as the API lists them:
 
     gh api repos/OWNER/REPO/actions/runs/RUN_ID/attempts/1/jobs --paginate --slurp > jobs.json
-    python tools/wheel_probe_report.py jobs.json [--json]
+    mkdir logs
+    for id in $(jq '.[].jobs[].id' jobs.json); do gh api repos/OWNER/REPO/actions/jobs/$id/logs > logs/$id.txt; done
+    python tools/wheel_probe_report.py jobs.json --logs logs [--json]
 
 and prints, per scope (the memory harness, the suite, both), each layout's
-critical path and runner time, and the reuse layout's transfer.
+critical path and runner time, the reuse layout's transfer, and the cargo
+cache state of each job that restores a cargo cache.
 
 Definitions (seconds; the API's timestamps are whole seconds):
 
@@ -36,6 +39,19 @@ Definitions (seconds; the API's timestamps are whole seconds):
   "Download the wheel" step. The wait is the consumer's `started_at` minus
   `build-wheel`'s `completed_at`: the dependency and the runner start-up.
 
+- cargo cache: the four jobs that restore a cargo cache (`build-wheel`,
+  `rust-checks` and the two built-here jobs) each print the `ci-metrics:`
+  line of ci.yml's jobs, whose `cargo-cache=` is `exact`, `partial`,
+  `cold`, `unattempted` or `unknown` (docs/CI_BASELINE.md). A job's state
+  is read from that line in its log (`--logs DIR`, the log of job ID in
+  `DIR/ID.txt`), or, in a log without one, from actions/cache's own lines
+  (the key it was given, and the key it restored or that none matched). A
+  job whose log is not given, or says neither, is unread. A scope's times
+  compare the layouts, not the caches, only when every such job of the
+  scope restored an exact entry; the report says so per scope
+  (`cache_exact`), and prints each job's cache restore step beside its
+  build step.
+
 A scope is compared only when every one of its jobs ran and succeeded in
 this attempt: a failed, cancelled or skipped job, or one carried over from
 an earlier attempt, ends early or not at all, and its time compares
@@ -49,6 +65,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -75,6 +92,19 @@ UPLOAD = "Upload the wheel"
 DOWNLOAD = "Download the wheel"
 # The step each layout builds the extension in.
 BUILD_STEPS = {"build-wheel": "Build the wheel and record it", "suite-built-here": "Build Rust extension", "memory-harness-built-here": "Build Rust extension"}
+# The jobs that restore a cargo cache, each in a step of this name, and print
+# its state in a `ci-metrics:` line.
+CACHE_JOBS = ("build-wheel", "rust-checks", "suite-built-here", "memory-harness-built-here")
+RESTORE = "Restore the cargo cache"
+CACHE_STATES = ("exact", "partial", "cold", "unattempted", "unknown")
+
+# Lines of a job log start with an ISO timestamp, which GitHub writes.
+_STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
+_METRICS = re.compile(r"^ci-metrics: (.*)$")
+_RESTORE_HEADER = re.compile(r"^##\[group\]Run actions/cache/restore@")
+_KEY = re.compile(r"^\s+key: (\S+)\s*$")
+_RESTORED = re.compile(r"Cache restored from key: (\S+)")
+_NOT_FOUND = re.compile(r"Cache not found for input keys")
 
 
 class Unusable(Exception):
@@ -106,8 +136,57 @@ def step_seconds(job: dict, name: str) -> float | None:
     return None
 
 
-def compare(jobs: list[dict]) -> dict[str, Any]:
-    """Each scope's critical path, runner time and transfer, per layout."""
+def cache_state(log: str | None) -> dict[str, Any]:
+    """The cargo cache state one job's log states, and where it says so.
+
+    The `ci-metrics:` line decides; it comes from actions/cache's own
+    `cache-hit` output. Without one (a run of the probe before its producer
+    printed it), actions/cache's log decides: the primary key in the step's
+    header, then the key restored ("exact" when it is the primary key,
+    "partial" when it is a restore key) or none ("cold").
+    """
+    out: dict[str, Any] = {"state": None, "source": None, "restored_key": None}
+    if log is None:
+        return out
+    metrics: dict[str, str] = {}
+    primary = restored = None
+    not_found = in_header = False
+    for raw in log.splitlines():
+        line = _STAMP.sub("", raw.lstrip("\ufeff"))
+        if line.startswith("##[group]Run "):
+            in_header = bool(_RESTORE_HEADER.match(line))
+            continue
+        if in_header:
+            key = _KEY.match(line)
+            if key and primary is None:
+                primary = key.group(1)
+            in_header = not line.startswith("##[endgroup]")
+            continue
+        found = _RESTORED.search(line)
+        if found:
+            restored = found.group(1)
+        not_found = not_found or bool(_NOT_FOUND.search(line))
+        # The script's own text, shown in its step's header, says `$state`.
+        recorded = _METRICS.match(line)
+        if recorded:
+            pairs = {key: value for key, _, value in (p.partition("=") for p in recorded.group(1).split())}
+            if pairs.get("cargo-cache") in CACHE_STATES:
+                metrics = pairs
+    out["restored_key"] = restored
+    if metrics:
+        out["state"], out["source"] = metrics["cargo-cache"], "ci-metrics"
+    elif restored is not None and primary is not None:
+        out["state"], out["source"] = ("exact" if restored == primary else "partial"), "cache log"
+    elif not_found and restored is None:
+        out["state"], out["source"] = "cold", "cache log"
+    return out
+
+
+def compare(jobs: list[dict], logs: dict[str, str] | None = None) -> dict[str, Any]:
+    """Each scope's critical path, runner time, transfer and cache states, per layout.
+
+    `logs` maps a job's ID (as a string) to its log, for the cache states.
+    """
     for key in ("run_id", "run_attempt", "head_sha"):
         values = {job.get(key) for job in jobs}
         if len(values) != 1:
@@ -130,6 +209,12 @@ def compare(jobs: list[dict]) -> dict[str, Any]:
             return f"{name} ended {job.get('conclusion') or job.get('status')}"
         return None
 
+    caches = {}
+    for name in CACHE_JOBS:
+        if name in by_name:
+            caches[name] = cache_state((logs or {}).get(str(by_name[name].get("id"))))
+            caches[name]["restore_s"] = step_seconds(by_name[name], RESTORE)
+
     scopes: dict[str, Any] = {}
     for scope, layouts in SCOPES.items():
         problems = [p for names_ in layouts.values() for p in map(usable, names_) if p]
@@ -147,6 +232,9 @@ def compare(jobs: list[dict]) -> dict[str, Any]:
             }
         result["saved_critical_path_s"] = result["built here"]["critical_path_s"] - result["reuse"]["critical_path_s"]
         result["saved_runner_s"] = result["built here"]["runner_s"] - result["reuse"]["runner_s"]
+        cached = [n for n in CACHE_JOBS if any(n in names_ for names_ in layouts.values())]
+        result["cache_states"] = {n: caches[n]["state"] for n in cached}
+        result["cache_exact"] = all(state == "exact" for state in result["cache_states"].values())
         scopes[scope] = result
     if scopes["both"]["compared"]:
         # Reuse leaves the memory harness off the critical path only if it ends first.
@@ -169,7 +257,7 @@ def compare(jobs: list[dict]) -> dict[str, Any]:
         }
     builds = {name: step_seconds(by_name[name], step) for name, step in BUILD_STEPS.items() if name in by_name}
     first = jobs[0]
-    return {"run_id": first.get("run_id"), "run_attempt": first.get("run_attempt"), "head_sha": first.get("head_sha"), "start": start, "scopes": scopes, "transfer": transfer, "build_steps_s": builds}
+    return {"run_id": first.get("run_id"), "run_attempt": first.get("run_attempt"), "head_sha": first.get("head_sha"), "start": start, "scopes": scopes, "transfer": transfer, "build_steps_s": builds, "caches": caches}
 
 
 def fmt(value: float | None) -> str:
@@ -192,23 +280,37 @@ def markdown(report: dict[str, Any]) -> str:
             r = result[layout]
             lines.append(f"| {scope} | {layout} ({', '.join(r['jobs'])}) | {fmt(r['critical_path_s'])} | {fmt(r['runner_s'])} | {r['billed_minutes']} |")
         notes.append(f"- {scope}: reuse saves {fmt(result['saved_critical_path_s'])} of critical path and {fmt(result['saved_runner_s'])} of runner time.")
+        if result["cache_exact"]:
+            notes.append(f"- {scope}: every job that restores a cargo cache restored an exact entry.")
+        else:
+            states = ", ".join(f"{n} {s or 'unread'}" for n, s in result["cache_states"].items() if s != "exact")
+            notes.append(f"- {scope}: not every job restored an exact cargo cache entry ({states}), so these times may compare the caches, not only the layouts.")
         if "memory_ends_first" in result:
             notes.append(f"- With reuse, the memory harness ends {'before' if result['memory_ends_first'] else 'after'} the suite's critical path.")
     lines += [""] + notes + ["", "| Consumer | Upload | Download | Transfer | Wait for the producer |", "| --- | --- | --- | --- | --- |"]
     for name, t in report["transfer"].items():
         lines.append(f"| {name} | {fmt(t['upload_s'])} | {fmt(t['download_s'])} | {fmt(t['transfer_s'])} | {fmt(t['wait_s'])} |")
-    lines += ["", "| Job | Build step |", "| --- | --- |"]
-    lines += [f"| {name} | {fmt(s)} |" for name, s in report["build_steps_s"].items()]
+    lines += ["", "| Job | Cargo cache | Read from | Cache restore | Build step |", "| --- | --- | --- | --- | --- |"]
+    for name, cache in report["caches"].items():
+        build = fmt(report["build_steps_s"][name]) if name in report["build_steps_s"] else "none"
+        lines.append(f"| {name} | {cache['state'] or 'unread'} | {cache['source'] or 'no log'} | {fmt(cache['restore_s'])} | {build} |")
     return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("jobs", type=Path, help="the attempt's jobs, as the API lists them")
+    parser.add_argument("--logs", type=Path, help="a directory holding each job's log as ID.txt, for the cargo cache states")
     parser.add_argument("--json", action="store_true", help="print JSON instead of Markdown")
     args = parser.parse_args(argv)
     try:
-        report = compare(load_jobs(json.loads(args.jobs.read_text())))
+        jobs = load_jobs(json.loads(args.jobs.read_text()))
+        logs = None
+        if args.logs is not None:
+            if not args.logs.is_dir():
+                raise Unusable(f"{args.logs} is not a directory")
+            logs = {str(job.get("id")): path.read_text(errors="replace") for job in jobs if (path := args.logs / f"{job.get('id')}.txt").is_file()}
+        report = compare(jobs, logs)
     except (OSError, ValueError, KeyError, Unusable) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1

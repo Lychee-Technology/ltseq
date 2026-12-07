@@ -26,7 +26,10 @@ name: Wheel reuse probe
 #   in a job of their own, where the reuse layout would put them.
 #
 # tools/wheel_probe_report.py reads the run's jobs from the API and compares
-# the two layouts' critical paths, runner time and transfer.
+# the two layouts' critical paths, runner time and transfer; given the jobs'
+# logs, it also reads the cargo cache state each of the four jobs that
+# restore a cargo cache (build-wheel included) prints in a `ci-metrics:`
+# line, and says whether a comparison had an exact cache entry in each.
 #
 # It runs when dispatched by hand, and on a pull request that changes its own
 # files (this workflow, tools/ci_wheel.py, tools/wheel_probe_report.py), so
@@ -106,6 +109,30 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
+
+      # The same line as ci.yml's jobs and this probe's other cargo jobs, so
+      # that each run records the producer's cache state too: a cold or
+      # partial producer cache would make the comparison one of caches, not
+      # of layouts (tools/wheel_probe_report.py --logs reads it).
+      - name: Record the cargo cache state and size
+        if: always()
+        env:
+          CACHE_OUTCOME: ${{ steps.cargo-cache.outcome }}
+          CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
+        run: |
+          # Only a cache step that ran can be cold: one skipped after an
+          # earlier failure is unattempted, one that failed is unknown.
+          case "$CACHE_OUTCOME:$CACHE_HIT" in
+            success:true) state=exact ;;
+            success:false) state=partial ;;
+            success:) state=cold ;;
+            skipped:* | :*) state=unattempted ;;
+            *) state=unknown ;;
+          esac
+          kib() { if [ -e "$1" ]; then du -sk "$1" | cut -f1; else echo 0; fi; }
+          line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git) ref=$GITHUB_REF sha=$GITHUB_SHA"
+          echo "$line"
+          echo "\`$line\`" >> "$GITHUB_STEP_SUMMARY"
 
   from-wheel:
     needs: build-wheel

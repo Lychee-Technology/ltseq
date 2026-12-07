@@ -737,3 +737,27 @@ def test_the_report_reads_the_probes_jobs_and_steps():
     assert report.DOWNLOAD in names["from-wheel"]
     for job, step in report.BUILD_STEPS.items():
         assert step in names[job], (job, step)
+    restoring = [job for job, steps in jobs.items() if any(str(s.get("uses", "")).startswith("actions/cache/restore@") for s in steps)]
+    assert sorted(restoring) == sorted(report.CACHE_JOBS)
+    for job in report.CACHE_JOBS:
+        assert report.RESTORE in names[job], job
+
+
+def metrics_line(steps: list[dict]) -> str:
+    [line] = [c for c in runs(steps) if c.startswith('line="ci-metrics: ')]
+    return line
+
+
+@pytest.mark.parametrize("job", ["build-wheel", "rust-checks", "suite-built-here", "memory-harness-built-here"])
+def test_each_job_that_restores_a_cargo_cache_records_its_state_as_ci_does(job):
+    # #440 R3-F1: a cold or partial cache in one job, the producer included,
+    # would compare caches, not layouts; every such job prints its state.
+    steps = probe_jobs()[job]
+    record = steps[-1]
+    assert record["name"] == "Record the cargo cache state and size"
+    assert record["if"] == "always()"
+    assert record["env"] == {"CACHE_OUTCOME": "${{ steps.cargo-cache.outcome }}", "CACHE_HIT": "${{ steps.cargo-cache.outputs.cache-hit }}"}
+    assert cache_step(steps, "actions/cache/restore@")["id"] == "cargo-cache"
+    assert metrics_line(steps) == metrics_line(ci_jobs()["memory-harness"])
+    case = [c for c in runs(steps) if c.startswith(("success:", "skipped:", "*)"))]
+    assert case == [c for c in runs(ci_jobs()["memory-harness"]) if c.startswith(("success:", "skipped:", "*)"))]
