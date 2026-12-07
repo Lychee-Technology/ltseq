@@ -19,16 +19,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.run_attempt == '1' && github.event.pull_request.number || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
-# Incremental compilation is off (#439, docs/CI_RUST_CACHE.md). Every run
-# rebuilds this crate after a fresh checkout, and the incremental state a
-# cache could carry was written at an older commit. In a local measurement
-# 16 commits on, it saved nothing, and the job's five builds of this crate
-# took 114 s without incremental compilation against 140 s with it.
-# Dependencies are never built incrementally, so only this crate's
-# compilation changes.
-env:
-  CARGO_INCREMENTAL: "0"
-
 jobs:
   build-and-test:
     # requires-python admits every version from 3.13 up, so the Python suite
@@ -49,19 +39,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-
-      # The compiler is part of the cargo cache key (#439). Cargo rebuilds
-      # every crate another compiler built, so a target/ restored across a
-      # toolchain update holds nothing it reuses. With only Cargo.lock in
-      # the key, such a restore was an exact hit, which actions/cache never
-      # saves over, so every run rebuilt all dependencies until Cargo.lock
-      # changed. The hash covers all of `rustc -vV`: release, commit, host
-      # and LLVM version.
-      - name: Name the Rust compiler
-        id: rustc
-        run: |
-          rustc -vV
-          echo "hash=$(rustc -vV | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       # Python is set up before any cargo step, so pyo3 builds against this
       # interpreter and never against the runner image's system Python
@@ -96,8 +73,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-rustc-${{ steps.rustc.outputs.hash }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-rustc-${{ steps.rustc.outputs.hash }}-py${{ matrix.python-version }}-cargo-
+          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-
 
       # rustfmt reads every module, including the m0 and macOS-only ones,
       # whatever their cfg, and needs no build, so this one step covers the
@@ -205,23 +182,13 @@ jobs:
           path: target/cargo-timings/cargo-timing-*.html
           if-no-files-found: ignore
 
-      # Only what the next run reuses is saved (#439): the trim drops this
-      # crate's own artifacts, which every run rebuilds after a fresh
-      # checkout, the incremental state, the timings reports and the
-      # extracted registry sources (docs/CI_RUST_CACHE.md). It runs after
-      # the last build and check; actions/cache saves in its post step,
-      # after the job's steps, and only when the job succeeded and the
-      # primary key missed.
-      - name: Trim the cargo cache to what the next run reuses
-        if: always()
-        run: bash tools/trim_cargo_cache.sh
-
       - name: Record the cargo cache state and size
         if: always()
         env:
           CACHE_OUTCOME: ${{ steps.cargo-cache.outcome }}
           CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
         run: |
+          rm -rf target/cargo-timings
           # Only a cache step that ran can be cold: one skipped after an
           # earlier failure is unattempted, one that failed is unknown.
           case "$CACHE_OUTCOME:$CACHE_HIT" in
@@ -259,13 +226,6 @@ jobs:
         with:
           components: clippy
 
-      # The compiler is part of the cache key, as in build-and-test (#439).
-      - name: Name the Rust compiler
-        id: rustc
-        run: |
-          rustc -vV
-          echo "hash=$(rustc -vV | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-
       # As in build-and-test: Python first, named in PYO3_PYTHON for the
       # cargo steps, and the runner image and Python version in the cache
       # key (#401).
@@ -290,8 +250,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-rustc-${{ steps.rustc.outputs.hash }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-rustc-${{ steps.rustc.outputs.hash }}-py${{ matrix.python-version }}-cargo-
+          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-
 
       - name: Run clippy
         if: matrix.python-version == '3.13'
@@ -346,17 +306,13 @@ jobs:
           path: target/cargo-timings/cargo-timing-*.html
           if-no-files-found: ignore
 
-      # As in build-and-test (#439).
-      - name: Trim the cargo cache to what the next run reuses
-        if: always()
-        run: bash tools/trim_cargo_cache.sh
-
       - name: Record the cargo cache state and size
         if: always()
         env:
           CACHE_OUTCOME: ${{ steps.cargo-cache.outcome }}
           CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
         run: |
+          rm -rf target/cargo-timings
           # Only a cache step that ran can be cold: one skipped after an
           # earlier failure is unattempted, one that failed is unknown.
           case "$CACHE_OUTCOME:$CACHE_HIT" in
@@ -408,13 +364,6 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      # The compiler is part of the cache key, as in build-and-test (#439).
-      - name: Name the Rust compiler
-        id: rustc
-        run: |
-          rustc -vV
-          echo "hash=$(rustc -vV | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-
       # The runner image is in the cache key, as in build-and-test (#401).
       - name: Name the runner image
         id: image
@@ -431,8 +380,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-rustc-${{ steps.rustc.outputs.hash }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-rustc-${{ steps.rustc.outputs.hash }}-cargo-
+          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-
 
       - name: Set up Python 3.13
         uses: actions/setup-python@v7
@@ -467,11 +416,6 @@ jobs:
         with:
           name: pytest-memory
           path: memory-results.xml
-
-      # As in build-and-test (#439).
-      - name: Trim the cargo cache to what the next run reuses
-        if: always()
-        run: bash tools/trim_cargo_cache.sh
 
       - name: Record the cargo cache state and size
         if: always()
