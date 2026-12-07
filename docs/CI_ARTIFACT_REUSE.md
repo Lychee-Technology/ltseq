@@ -18,17 +18,27 @@ does not change yet, and what a run on GitHub has to show before it does.
 `ci.yml` keeps building the extension in every job that runs Python, as
 #435 left it. This change adds:
 
-- `tools/ci_wheel.py`. The producer job uses it to record a wheel's
-  provenance (`manifest`). A consumer job uses it to refuse any wheel that
-  is not exactly what it would have built (`verify`), and to check after
-  the install that Python imports that wheel (`check-import`).
+- `tools/ci_wheel.py`. The producer job uses it to build the wheel and
+  record its provenance in one command (`build`), so the profile and
+  features recorded are the ones maturin was given. A consumer job uses it
+  to refuse any wheel that is not exactly what it would have built
+  (`verify`), and to check after the install that Python imports that
+  wheel (`check-import`).
 - `.github/workflows/wheel-reuse-probe.yml`, which runs only when dispatched
-  by hand. `build-wheel` builds the Linux 3.13 debug wheel. `from-wheel`
-  runs the memory harness from it, and the whole suite too when the `suite`
-  input is set, in jobs that have no Rust toolchain and no cargo cache.
-  `memory-harness-built-here` runs ci.yml's memory-harness steps in the
-  same run, for comparison, with the cargo cache read but not saved. The probe adds no check to a push or a pull
+  by hand. One run holds ci.yml's Linux 3.13 work in both layouts, on one
+  commit and timed from one start. Reuse: `build-wheel` builds the Linux
+  3.13 debug wheel; `from-wheel` runs the memory harness from it, and when
+  the `suite` input is set, `build-and-test`'s Python steps too (pyright,
+  the suite, the tutorials), in jobs that have no Rust toolchain and no
+  cargo cache; with `suite`, `rust-checks` runs `build-and-test`'s Rust
+  steps in a job of their own. Today's layout: `memory-harness-built-here`
+  is ci.yml's `memory-harness` and, with `suite`, `suite-built-here` is
+  ci.yml's `build-and-test` for 3.13, each step for step, with the cargo
+  cache read but not saved. The probe adds no check to a push or a pull
   request and saves no cache.
+- `tools/wheel_probe_report.py`, which reads a probe run's jobs from the
+  API and compares the two layouts
+  ([What a run on GitHub has to show](#what-a-run-on-github-has-to-show)).
 
 The local run below shows that the mechanism works end to end. A debug
 wheel built by `maturin build` holds exactly the library
@@ -75,8 +85,8 @@ manifest is not signed.
 | --- | --- |
 | Same commit, no cross-commit reuse | The manifest records the commit and its tree, and the producer refuses a checkout whose tracked files differ from its commit, or a run whose `GITHUB_SHA` is another commit. `verify` requires that commit and tree to be this checkout's and `GITHUB_SHA`, and this checkout to be clean. It also requires the wheel's Python files to be this commit's, file for file, with none missing and none extra. The probe's `download-artifact` step names no `run-id`, so it can read only this run's artifacts, and `verify` also requires the run ID to be this job's. |
 | Same dependencies | The manifest records `Cargo.lock`'s SHA-256; `verify` compares it with this checkout's. |
-| Profile, no debug-for-release substitution | The producer refuses a wheel whose extension is not, byte for byte, the library cargo left in `target/<profile>/`. The profile is recorded from that, not from a flag alone. `verify` requires the profile the job tests (`debug` by default) and refuses a debug wheel where `release` is asked for, and the other way round. Release wheels are never taken from CI: `release.yml` builds them from the sdist in clean containers, reads no cache and downloads no artifact of another workflow. |
-| Features | The manifest records `pyproject.toml`'s `[tool.maturin]` features plus any extra ones; `verify` requires the same set. |
+| Profile, no debug-for-release substitution | `build` runs maturin in the profile it records (debug, or `--release`; no other), and refuses a wheel whose extension is not, byte for byte, the library cargo left in `target/<profile>/`. `verify` requires the profile the job tests (`debug` by default) and refuses a debug wheel where `release` is asked for, and the other way round. Release wheels are never taken from CI: `release.yml` builds them from the sdist in clean containers, reads no cache and downloads no artifact of another workflow. |
+| Features | There is one way to make a manifest: `build`, which runs `maturin build` itself with `--features` naming `pyproject.toml`'s `[tool.maturin]` features plus any extra ones, and records exactly that set and the command. A wheel built any other way, say with `--features m0`, gets no manifest, since `build` builds into a new or empty directory only. It refuses the settings that would change the build without its command line saying so: `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and `CARGO_TARGET_<triple>_RUSTFLAGS` (any of which can set `--cfg feature="m0"`), `CARGO_PROFILE_*`, a compiler or wrapper (`RUSTC`, `RUSTC_WRAPPER`, ...), `CARGO_BUILD_TARGET`, `MATURIN_PEP517_ARGS`, and a cargo configuration file, the checkout's or cargo's home, that sets `build.rustflags`, `target.<t>.rustflags`, the target, the compiler or a profile. `verify` requires the job's feature set, and the recorded command to be the one `build` runs for the recorded profile and features. |
 | ABI and architecture | The wheel's Python and ABI tags must both be this interpreter's (`cp313`), so an `abi3` wheel or another Python version's is refused. Its platform tag must be this OS and architecture. The interpreter and machine that built it, the runner OS and architecture, and the runner image (`ImageOS`) must match this job's. A 3.13 wheel therefore never serves the 3.14 jobs, and a Linux wheel never serves macOS. |
 | Checksums and integrity | `verify` compares the wheel's name, size and SHA-256 with the manifest. It checks every member against the wheel's own `RECORD` (SHA-256 and size), which also catches a CRC error. It refuses members missing from `RECORD`, `RECORD` entries without a member, members outside the install root, and any file outside `ltseq/` and the wheel's `.dist-info`, such as a stray top-level module. |
 | Clean import path | As in `release.yml`, the checkout's `py-ltseq/ltseq` becomes a link to the installed package, since pytest puts `py-ltseq/` on `sys.path` and some tests read the sources by path. `check-import` runs with `py-ltseq/` first on `sys.path`, as pytest does. It requires `ltseq` and its extension to load from this environment's site-packages through that link, the extension to be the manifest's by hash, and no second `ltseq_core` extension in the package. It runs after the install and again after the last test step, after `uv sync --check` has confirmed nothing resynced the environment. |
@@ -162,38 +172,81 @@ What the figures show:
 
 ## What a run on GitHub has to show
 
-To be done by someone who can dispatch workflows, once this is on `main`.
-Dispatch the probe twice with `suite` off and once with it on. For each run,
-read the jobs' and steps' times from the API
-(`GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs`), and the artifact's
-size from `GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts`.
-Then compare:
+The local figures above have no transfer, no GitHub runner and no job
+start-up in them, so they are not the comparison the issue asks for. The
+probe is built to supply it from one run: both layouts of ci.yml's Linux
+3.13 work run in that run, on the same commit, with the same cargo cache
+entries to read, so their times share a start and differ only in the
+layout.
 
-1. **Transfer:** the `Upload the wheel` step of `build-wheel` and the
-   `Download the wheel` step of `from-wheel`.
-2. **Memory harness, runner minutes:** `build-wheel` plus `from-wheel
-   (memory)` against `memory-harness-built-here`. The build job is shared
-   with every other consumer, so count it once per run, not per consumer.
-3. **Memory harness, wall time:** the end of `from-wheel (memory)` against
-   the same commit's `build-and-test (3.13)` in `ci.yml`. The harness must
-   still finish first.
-4. **The suite, with `suite` on:** `build-wheel` plus `from-wheel (suite)`
-   against that commit's `build-and-test (3.13)`, minus the Rust steps the
-   latter runs. This is the critical path the Linux 3.13 suite would have
-   if its Rust steps moved to a job of their own.
+| | Today (built here) | Reuse |
+| --- | --- | --- |
+| Memory harness | `memory-harness-built-here`: ci.yml's `memory-harness`, step for step | `build-wheel`, then `from-wheel (memory)` |
+| Linux 3.13 suite (with `suite`) | `suite-built-here`: ci.yml's `build-and-test` for 3.13, step for step: Rust steps, build, pyright, the suite, the tutorials | `build-wheel`, then `from-wheel (suite)`: pyright, the suite, the tutorials from the wheel; beside them `rust-checks`: fmt, clippy, `cargo test`, m0 |
 
-Adopt reuse for the memory harness if (2) is lower and (3) holds over the
-runs, and record both here. Making the Linux 3.13 suite a consumer, or
-sharding it, changes `ci.yml`'s checks and needs the maintainers' decision
-on required checks first. Whichever consumers are adopted, the artifact's
-retention has to cover the window in which a failed job may be re-run: the
-probe keeps it for one day.
+`test_ci_wheel.py` holds the workloads equal: the built-here jobs run
+ci.yml's jobs' commands, in order, and the reuse jobs together run every
+command of `build-and-test` except the in-place build and its check.
+
+**Start and end points.** Each layout is timed from the attempt's start,
+the earliest `created_at` of its jobs (every job without `needs:` is
+created then, in both layouts), to the latest `completed_at` of the
+layout's jobs. That critical path therefore holds each job's wait for a
+runner and its set-up, `from-wheel`'s wait for `build-wheel` (`needs:`)
+and its own runner start, the upload and the download, and every step
+either layout runs: the Rust steps, pyright and the tutorials included,
+none subtracted. Runner time is the sum of the layout's jobs' execution
+(and billed minutes, each job rounded up), with `build-wheel` counted once
+since it serves every consumer. Transfer is `build-wheel`'s "Upload the
+wheel" step plus a consumer's "Download the wheel" step, reported apart
+too.
+
+**What this does not cover.** ci.yml's run also waits for the macOS jobs,
+the 3.14 job and `platform-skips`, which neither layout changes. Reuse
+shortens the run only when the Linux 3.13 path is its longest; the
+baseline (`docs/CI_BASELINE.md`, `tools/ci_baseline.py`) has those jobs'
+times. In the reuse layout `platform-skips` would wait for `from-wheel
+(suite)`, which uploads the 3.13 JUnit report.
+
+**Procedure**, for someone who can dispatch workflows, once the probe is
+on `main` (GitHub dispatches only workflows on the default branch):
+
+1. Dispatch the probe with `suite` set, three times, on one commit, and
+   twice with it off (the memory harness only, at a fraction of the
+   runner time).
+2. For each run, save the jobs of its attempt and compare them:
+
+       gh api repos/{owner}/{repo}/actions/runs/RUN_ID/attempts/1/jobs --paginate --slurp > jobs-RUN_ID.json
+       python tools/wheel_probe_report.py jobs-RUN_ID.json
+
+   The report refuses jobs of more than one run, attempt or commit, and a
+   job carried over from an earlier attempt, and leaves a scope uncompared
+   when one of its jobs failed, was cancelled or was skipped. It prints,
+   for the memory harness, the suite and both together, each layout's
+   critical path, runner time and billed minutes, what reuse saves, whether
+   the memory harness still ends before the suite's critical path, each
+   consumer's upload, download and wait, and each layout's build step.
+3. Record here, per run, the run ID, the commit, the cargo cache state
+   each job's `ci-metrics:` line reports (a cold cache in one job and a
+   warm one in another compares the cache, not the layout), and the
+   report's tables; and the artifact's size from
+   `GET /repos/{owner}/{repo}/actions/runs/RUN_ID/artifacts`.
+
+Adopt reuse for the memory harness if its runner time is lower over the
+runs and it still ends before the suite's critical path. Making the Linux
+3.13 suite a consumer, or sharding it, pays if the suite scope's critical
+path is shorter over the runs, and changes `ci.yml`'s checks, so it needs
+the maintainers' decision on required checks first. Whichever consumers
+are adopted, the artifact's retention has to cover the window in which a
+failed job may be re-run: the probe keeps it for one day.
 
 ## Limitations
 
 - Nothing was run on GitHub: no transfer, no 4-vCPU build times, no runner
-  start-up of an extra job. The probe has not been dispatched; its YAML was
-  checked by a parser and by the tests above, not by a run.
+  start-up of an extra job, so the before/after comparison the issue asks
+  for has not been made. The probe has not been dispatched; its YAML was
+  checked by a parser and by the tests above, not by a run, and
+  `wheel_probe_report.py` only on jobs made up in its tests.
 - The local figures are one machine and one or two runs each.
 - The probe reads `ci.yml`'s cargo cache entries when dispatched on `main`.
   On another branch it reads that branch's and `main`'s, and a cold run

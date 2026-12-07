@@ -8,16 +8,26 @@ the same cargo profile and features, an interpreter and platform it can load,
 and bytes that arrived intact. This tool is the producer's and the consumer's
 half of that check (docs/CI_ARTIFACT_REUSE.md).
 
-    python tools/ci_wheel.py manifest WHEEL --out MANIFEST [--profile debug]
-    python tools/ci_wheel.py verify WHEEL MANIFEST [--commit SHA] [--profile debug]
+    python tools/ci_wheel.py build --out DIR [--profile debug] [--features F]
+    python tools/ci_wheel.py verify WHEEL MANIFEST [--commit SHA] [--profile debug] [--features F]
     python tools/ci_wheel.py check-import MANIFEST
 
-`manifest` runs in the job that built WHEEL with `maturin build`, in the
-checkout it built from. It refuses a checkout whose tracked files differ from
-its commit, or a wheel whose extension is not, byte for byte, the library
-cargo left in `target/<profile>/`, and records the commit and its tree, the
-Cargo.lock hash, the profile and features, the wheel's tags and hashes, the
-compiler, and the run and runner that built it.
+`build` is the producer, and the only way to make a manifest: the profile and
+features it records are the ones it passed to `maturin build` itself, so a
+wheel built some other way, with other features, has no manifest. It runs in
+the checkout to build from, and refuses a checkout whose tracked files
+differ from its commit, an output directory that already holds anything, a
+profile other than debug or release, and the settings that would change
+what cargo compiles without appearing on maturin's command line
+(`build_overrides`: `RUSTFLAGS` and its kin, which can set a feature's cfg,
+`CARGO_PROFILE_*`, a cargo configuration file setting flags or profiles,
+`MATURIN_PEP517_ARGS`). It then runs `maturin build --locked` with the
+profile and with `--features` set to pyproject.toml's `[tool.maturin]`
+features plus the ones asked for, requires exactly one wheel in DIR, whose
+extension is, byte for byte, the library cargo left in `target/<profile>/`,
+and writes DIR/manifest.json: the commit and its tree, the Cargo.lock hash,
+the profile and features, the maturin command, the wheel's tags and hashes,
+the compiler, and the run and runner that built it.
 
 `verify` runs in the consuming job before it installs anything. It fails
 unless the wheel is the manifest's (name, size, SHA-256), every member
@@ -34,10 +44,10 @@ on `sys.path`, as pytest puts it, `ltseq` and its extension must load from
 the installed package, the extension must be the one the manifest names, and
 the package must hold no other.
 
-Only the standard library is used; `check-import` imports `ltseq` itself, so
-run it with the project environment's interpreter
-(`uv run --no-sync python ...`). `CARGO_TARGET_DIR` is honoured as cargo
-honours it.
+Only the standard library is used; `build` runs maturin as `python -m
+maturin` and `check-import` imports `ltseq` itself, so run the tool with the
+project environment's interpreter (`uv run --no-sync python ...`).
+`CARGO_TARGET_DIR` is honoured as cargo honours it.
 """
 
 from __future__ import annotations
@@ -52,17 +62,22 @@ import io
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import sysconfig
 import tomllib
 import zipfile
 from pathlib import Path, PurePosixPath
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "py-ltseq" / "ltseq"
 LIBRARY = {"linux": "libltseq_core.so", "darwin": "libltseq_core.dylib"}
-SCHEMA = 1
+SCHEMA = 2
+MANIFEST = "manifest.json"
+# The profiles `build` makes and the maturin option that selects each.
+PROFILES = {"debug": [], "release": ["--release"]}
 # What the manifest records of the run and runner that built the wheel. A
 # consumer of another run, image or architecture is refused (`verify`).
 RUN_ENV = ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA", "RUNNER_OS", "RUNNER_ARCH", "ImageOS")
@@ -247,9 +262,16 @@ def package_files(root: Path = ROOT) -> list[str]:
     return sorted("ltseq/" + name[len("py-ltseq/ltseq/") :] for name in listed if name)
 
 
+FEATURE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_+./-]*$")
+
+
 def maturin_features(root: Path = ROOT, extra: list[str] | None = None) -> list[str]:
+    """pyproject.toml's `[tool.maturin]` features plus `extra`, sorted and once each."""
     config = tomllib.loads((root / "pyproject.toml").read_text())
     features = config.get("tool", {}).get("maturin", {}).get("features", [])
+    bad = [f for f in [*features, *(extra or [])] if not isinstance(f, str) or not FEATURE.match(f)]
+    if bad:
+        raise Refused(f"not a feature name: {', '.join(map(repr, bad))}")
     return sorted(set(features) | set(extra or []))
 
 
@@ -275,11 +297,112 @@ def run_env(environ: dict[str, str]) -> dict[str, str]:
 
 
 # --------------------------------------------------------------------------
-# manifest
+# build: the producer
 # --------------------------------------------------------------------------
 
+# Settings that change what cargo compiles, or how, without appearing on
+# maturin's command line. `RUSTFLAGS` and its kin can pass
+# `--cfg feature="m0"`, so a build could hold a feature the manifest does not
+# name; `CARGO_PROFILE_*` redefines the profile it names. `build` refuses
+# them rather than record them, since a consumer could not tell what they did.
+OVERRIDE_ENV = (
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_BUILD_RUSTFLAGS",
+    "CARGO_BUILD_TARGET",
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+    "MATURIN_PEP517_ARGS",
+)
+OVERRIDE_ENV_PATTERN = re.compile(r"^(CARGO_PROFILE_.+|CARGO_TARGET_.+_RUSTFLAGS)$")
+# The same settings in a cargo configuration file.
+OVERRIDE_BUILD_KEYS = ("rustflags", "target", "rustc", "rustc-wrapper", "rustc-workspace-wrapper")
 
-def make_manifest(wheel_path: Path, profile: str, features: list[str], root: Path = ROOT, environ: dict[str, str] | None = None) -> dict:
+
+def cargo_config_files(root: Path, environ: dict[str, str]) -> list[Path]:
+    """The cargo configuration files a build in `root` reads, as cargo finds them."""
+    home = Path(environ["CARGO_HOME"]) if environ.get("CARGO_HOME") else Path(environ.get("HOME") or Path.home()) / ".cargo"
+    dirs = [d / ".cargo" for d in (root, *root.parents)] + [home]
+    return [d / name for d in dirs for name in ("config.toml", "config") if (d / name).is_file()]
+
+
+def build_overrides(environ: dict[str, str], root: Path = ROOT) -> list[str]:
+    """The settings that would make the build something its command line does not say."""
+    found = [f"{k} is set" for k in sorted(environ) if environ[k] and (k in OVERRIDE_ENV or OVERRIDE_ENV_PATTERN.match(k))]
+    for path in cargo_config_files(root, environ):
+        try:
+            config = tomllib.loads(path.read_text())
+        except (OSError, ValueError) as err:
+            found.append(f"cannot read the cargo configuration {path}: {err}")
+            continue
+        build = config.get("build", {})
+        keys = [f"build.{k}" for k in OVERRIDE_BUILD_KEYS if k in build]
+        keys += [f"target.{t}.rustflags" for t, v in config.get("target", {}).items() if isinstance(v, dict) and "rustflags" in v]
+        keys += ["profile"] if "profile" in config else []
+        if keys:
+            found.append(f"{path} sets {', '.join(keys)}")
+    return found
+
+
+def maturin_args(profile: str, features: list[str]) -> list[str]:
+    """The maturin command `build` runs for this profile and these features, less `--out`."""
+    return ["build", "--locked", *PROFILES[profile_dir(profile)], *(["--features", ",".join(features)] if features else [])]
+
+
+def run_maturin(command: list[str], root: Path, environ: dict[str, str]) -> int:
+    return subprocess.run(command, cwd=root, env=environ).returncode
+
+
+def build(
+    out: Path,
+    profile: str,
+    extra: list[str],
+    *,
+    root: Path = ROOT,
+    environ: dict[str, str] | None = None,
+    run: Callable[[list[str], Path, dict[str, str]], int] = run_maturin,
+) -> dict:
+    """Build the wheel into `out` with these features and write its manifest there.
+
+    The features recorded are the ones passed to maturin, so the manifest
+    cannot name a feature set the wheel was not built with. maturin adds
+    pyproject.toml's features to the ones on its command line; the command
+    names them all, so the set is the same either way.
+    """
+    environ = dict(os.environ) if environ is None else environ
+    profile = profile_dir(profile)
+    if profile not in PROFILES:
+        raise Refused(f"the {profile} profile is not one this tool builds: {', '.join(PROFILES)}")
+    overrides = build_overrides(environ, root)
+    if overrides:
+        raise Refused("the build would not be what its command line says: " + "; ".join(overrides))
+    changes = tracked_changes(root)
+    if changes:
+        raise Refused("the checkout's tracked files differ from its commit, so the wheel would not be that commit's: " + "; ".join(changes))
+    out = out if out.is_absolute() else Path.cwd() / out
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise Refused(f"{out} is not an empty directory: only the wheel this command builds gets a manifest")
+    features = maturin_features(root, extra)
+    args = [*maturin_args(profile, features), "--out", str(out)]
+    status = run([sys.executable, "-m", "maturin", *args], root, environ)
+    if status != 0:
+        raise Refused(f"maturin {' '.join(args)} failed with exit status {status}")
+    wheels = sorted(out.glob("*.whl")) if out.is_dir() else []
+    if len(wheels) != 1:
+        raise Refused(f"maturin left {len(wheels)} wheels in {out}, not one")
+    manifest = make_manifest(wheels[0], profile, features, ["maturin", *args], root=root, environ=environ)
+    (out / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    return manifest
+
+
+def make_manifest(
+    wheel_path: Path, profile: str, features: list[str], command: list[str], root: Path = ROOT, environ: dict[str, str] | None = None
+) -> dict:
+    """The manifest of a wheel `build` has just built with `command`, from these features."""
     environ = dict(os.environ) if environ is None else environ
     changes = tracked_changes(root)
     if changes:
@@ -314,6 +437,7 @@ def make_manifest(wheel_path: Path, profile: str, features: list[str], root: Pat
         **state,
         "profile": profile_dir(profile),
         "features": features,
+        "build": {"command": command},
         "wheel": {"name": wheel_path.name, "sha256": sha256_file(wheel_path), "size": wheel_path.stat().st_size, "tags": tags},
         "extension": {"name": extension, "sha256": extension_sha, "size": extension_size},
         "built_by": {"python": interpreter_tag(), "machine": machine(), "rustc": rustc_version(), **run_env(environ)},
@@ -373,6 +497,11 @@ def verify_problems(
         found.append(f"the wheel is a {manifest['profile']} build, this job tests the {profile_dir(profile)} build")
     if sorted(manifest["features"]) != sorted(features):
         found.append(f"the wheel was built with features {manifest['features']}, this job builds with {features}")
+    # The profile and features recorded are the ones `build` passed to maturin.
+    command = manifest.get("build", {}).get("command", [])
+    recorded = manifest["profile"] in PROFILES and command[:-1] == ["maturin", *maturin_args(manifest["profile"], manifest["features"]), "--out"]
+    if not recorded:
+        found.append(f"the manifest says {' '.join(command) or 'no command'} built the wheel, which is not how this tool builds its profile and features")
     python = python or interpreter_tag()
     arch = arch or machine()
     tags = wheel_tags(wheel_path.name)
@@ -458,14 +587,13 @@ def load_manifest(path: Path) -> dict:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("manifest", "verify"):
-        sub = commands.add_parser(name)
-        sub.add_argument("wheel", type=Path)
-        if name == "verify":
-            sub.add_argument("manifest", type=Path)
-            sub.add_argument("--commit", help="the commit this job tests (default: GITHUB_SHA, else the checkout's HEAD)")
-        else:
-            sub.add_argument("--out", type=Path, required=True)
+    produce = commands.add_parser("build", help="build the wheel and write its manifest beside it")
+    produce.add_argument("--out", type=Path, required=True, help="a new or empty directory for the wheel and manifest.json")
+    consume = commands.add_parser("verify", help="refuse a wheel this job must not install")
+    consume.add_argument("wheel", type=Path)
+    consume.add_argument("manifest", type=Path)
+    consume.add_argument("--commit", help="the commit this job tests (default: GITHUB_SHA, else the checkout's HEAD)")
+    for sub in (produce, consume):
         sub.add_argument("--profile", default="debug", help="the cargo profile (default: debug)")
         sub.add_argument("--features", action="append", default=[], help="features beyond pyproject.toml's [tool.maturin]")
     check = commands.add_parser("check-import")
@@ -473,10 +601,9 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     try:
-        if args.command == "manifest":
-            manifest = make_manifest(args.wheel, args.profile, maturin_features(extra=args.features))
-            args.out.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-            print(f"{args.wheel.name}: {manifest['commit']}, {manifest['profile']}, sha256 {manifest['wheel']['sha256']}")
+        if args.command == "build":
+            manifest = build(args.out, args.profile, args.features)
+            print(f"{manifest['wheel']['name']}: {manifest['commit']}, {manifest['profile']}, features {manifest['features']}, sha256 {manifest['wheel']['sha256']}")
             return 0
         manifest = load_manifest(args.manifest)
         if args.command == "verify":

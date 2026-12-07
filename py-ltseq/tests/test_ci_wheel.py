@@ -12,6 +12,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -22,10 +23,17 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-spec = importlib.util.spec_from_file_location("ci_wheel", REPO_ROOT / "tools" / "ci_wheel.py")
-assert spec is not None and spec.loader is not None
-ci_wheel = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ci_wheel)
+
+
+def load_tool(name: str):
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "tools" / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ci_wheel = load_tool("ci_wheel")
 
 PY = ci_wheel.interpreter_tag()
 ARCH = ci_wheel.machine()
@@ -76,6 +84,7 @@ def build_wheel(
     extra: dict[str, bytes] | None = None,
     tags: str = "",
     record_override: dict[str, str] | None = None,
+    dist: Path | None = None,
 ) -> Path:
     """A wheel of the checkout, as maturin lays one out."""
     tags = tags or f"{PY}-{PY}-{PLATFORM}"
@@ -88,8 +97,8 @@ def build_wheel(
     members.update(extra or {})
     lines.append("ltseq-0.1.0.dist-info/RECORD,,")
     members["ltseq-0.1.0.dist-info/RECORD"] = ("\n".join(lines) + "\n").encode()
-    dist = root / "dist"
-    dist.mkdir(exist_ok=True)
+    dist = dist or root / "dist"
+    dist.mkdir(parents=True, exist_ok=True)
     path = dist / f"ltseq-0.1.0-{tags}.whl"
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as wheel:
         for name, data in members.items():
@@ -101,8 +110,11 @@ RUN = {"GITHUB_RUN_ID": "100", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "build-w
 
 
 def manifest_of(root: Path, wheel: Path, environ: dict[str, str] | None = None, profile: str = "debug") -> dict:
+    """The manifest `build` writes for a wheel it built (`fake_maturin` drives the build itself)."""
     environ = dict(RUN) if environ is None else environ
-    return ci_wheel.make_manifest(wheel, profile, ci_wheel.maturin_features(root), root=root, environ=environ)
+    features = ci_wheel.maturin_features(root)
+    command = ["maturin", *ci_wheel.maturin_args(profile, features), "--out", str(wheel.parent)]
+    return ci_wheel.make_manifest(wheel, profile, features, command, root=root, environ=environ)
 
 
 def problems(root: Path, wheel: Path, manifest: dict, **overrides) -> list[str]:
@@ -123,8 +135,167 @@ def one(found: list[str], fragment: str) -> None:
 
 
 # --------------------------------------------------------------------------
-# The producer: manifest
+# The producer: build, and the manifest it writes
 # --------------------------------------------------------------------------
+
+
+def library_of(profile: str, features: list[str]) -> bytes:
+    """What cargo leaves in target/<profile>/ for a build with these features: each set its own bytes."""
+    return b"\x7fELF " + profile.encode() + b" build with " + ",".join(sorted(features)).encode()
+
+
+def fake_maturin(status: int = 0, wheels: int = 1):
+    """A stand-in for `maturin build`: it builds the library for the profile and features on its
+    command line, as cargo would, and packs it into a wheel in --out. Returns it and its calls."""
+    calls: list[list[str]] = []
+
+    def run(command: list[str], root: Path, environ: dict[str, str]) -> int:
+        calls.append(command)
+        assert command[:3] == [sys.executable, "-m", "maturin"]
+        args = command[3:]
+        out = Path(args[args.index("--out") + 1])
+        features = args[args.index("--features") + 1].split(",") if "--features" in args else []
+        profile = "release" if "--release" in args else "debug"
+        library = root / "target" / profile / ci_wheel.LIBRARY[SYSTEM]
+        library.parent.mkdir(parents=True, exist_ok=True)
+        library.write_bytes(library_of(profile, features))
+        for i in range(wheels):
+            build_wheel(root, extension=library_of(profile, features), dist=out, tags=f"{PY}-{PY}-{PLATFORM}" if i == 0 else f"{PY}-{PY}-{PLATFORM}.{PLATFORM}")
+        return status
+
+    return run, calls
+
+
+@pytest.fixture
+def build_env(tmp_path: Path) -> dict[str, str]:
+    """A producer's environment with none of the overrides `build` refuses, and a cargo home of its own."""
+    home = tmp_path / "home"
+    (home / ".cargo").mkdir(parents=True)
+    return {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "CARGO_HOME": str(home / ".cargo"), **RUN}
+
+
+def build_with(root: Path, environ: dict[str, str], extra: list[str] | None = None, profile: str = "debug", out: Path | None = None, **fake):
+    run, calls = fake_maturin(**fake)
+    manifest = ci_wheel.build(out or root / "dist", profile, extra or [], root=root, environ=environ, run=run)
+    return manifest, calls
+
+
+def test_build_records_the_features_it_passes_to_maturin(checkout, build_env):
+    manifest, [command] = build_with(checkout, build_env, ["m0"])
+    out = checkout / "dist"
+    assert command[3:] == ["build", "--locked", "--features", "m0,pyo3/extension-module", "--out", str(out)]
+    assert manifest["features"] == ["m0", "pyo3/extension-module"]
+    assert manifest["build"]["command"] == ["maturin", *command[3:]]
+    assert manifest["extension"]["sha256"] == hashlib.sha256(library_of("debug", ["m0", "pyo3/extension-module"])).hexdigest()
+    assert json.loads((out / "manifest.json").read_text()) == manifest
+
+
+def test_a_release_build_passes_release_to_maturin(checkout, build_env):
+    manifest, [command] = build_with(checkout, build_env, profile="release")
+    assert "--release" in command and manifest["profile"] == "release"
+
+
+def test_a_wheel_built_with_other_features_is_refused_by_a_default_consumer(checkout, build_env):
+    # #440 R1-F1: an m0 build's extension is cargo's library of that build,
+    # so only the recorded features can tell it from the default build.
+    manifest, _ = build_with(checkout, build_env, ["m0"])
+    [wheel] = (checkout / "dist").glob("*.whl")
+    found = problems(checkout, wheel, manifest)
+    assert any("built with features ['m0', 'pyo3/extension-module']" in p for p in found), found
+    assert problems(checkout, wheel, manifest, features=ci_wheel.maturin_features(checkout, ["m0"])) == []
+
+
+def test_the_default_build_passes_a_default_consumer(checkout, build_env):
+    manifest, _ = build_with(checkout, build_env)
+    [wheel] = (checkout / "dist").glob("*.whl")
+    assert problems(checkout, wheel, manifest) == []
+
+
+def test_a_wheel_built_before_build_ran_gets_no_manifest(checkout, build_env):
+    # The m0 wheel left in dist/ would match cargo's library of that build;
+    # `build` makes a manifest only for the wheel it built itself, and there
+    # is no other command that makes one.
+    run, _ = fake_maturin()
+    run([sys.executable, "-m", "maturin", "build", "--locked", "--features", "m0,pyo3/extension-module", "--out", str(checkout / "dist")], checkout, build_env)
+    with pytest.raises(ci_wheel.Refused, match="not an empty directory"):
+        build_with(checkout, build_env)
+    with pytest.raises(SystemExit):
+        ci_wheel.main(["manifest", str(next((checkout / "dist").glob("*.whl"))), "--out", str(checkout / "manifest.json")])
+    assert not (checkout / "manifest.json").exists()
+
+
+def test_a_manifest_whose_features_disagree_with_its_command_is_refused(checkout, build_env):
+    manifest, _ = build_with(checkout, build_env, ["m0"])
+    [wheel] = (checkout / "dist").glob("*.whl")
+    edited = {**manifest, "features": FEATURES}
+    one(problems(checkout, wheel, edited), "not how this tool builds its profile and features")
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("RUSTFLAGS", '--cfg feature="m0"'),
+        ("CARGO_ENCODED_RUSTFLAGS", "--cfg\x1ffeature=\"m0\""),
+        ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", '--cfg feature="m0"'),
+        ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+        ("RUSTC_WRAPPER", "wrapper"),
+        ("MATURIN_PEP517_ARGS", "--features m0"),
+    ],
+)
+def test_a_build_override_is_refused_before_maturin_runs(checkout, build_env, key, value):
+    run, calls = fake_maturin()
+    with pytest.raises(ci_wheel.Refused, match=f"{key} is set"):
+        ci_wheel.build(checkout / "dist", "debug", [], root=checkout, environ={**build_env, key: value}, run=run)
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "where, text, fragment",
+    [
+        ("checkout", '[build]\nrustflags = ["--cfg", "feature=\\"m0\\""]\n', "build.rustflags"),
+        ("home", "[profile.dev]\nopt-level = 3\n", "profile"),
+        ("home", "[target.x86_64-unknown-linux-gnu]\nrustflags = []\n", "target.x86_64-unknown-linux-gnu.rustflags"),
+    ],
+)
+def test_a_cargo_configuration_that_overrides_the_build_is_refused(checkout, build_env, where, text, fragment):
+    directory = checkout / ".cargo" if where == "checkout" else Path(build_env["CARGO_HOME"])
+    directory.mkdir(exist_ok=True)
+    (directory / "config.toml").write_text(text)
+    with pytest.raises(ci_wheel.Refused, match=re.escape(fragment)):
+        build_with(checkout, build_env)
+
+
+def test_a_cargo_configuration_of_other_settings_is_accepted(checkout, build_env):
+    (Path(build_env["CARGO_HOME"]) / "config.toml").write_text('[env]\nLIBRARY_PATH = "/opt/lib"\n[net]\nretry = 3\n')
+    manifest, _ = build_with(checkout, build_env)
+    assert manifest["features"] == FEATURES
+
+
+def test_only_the_debug_and_release_profiles_are_built(checkout, build_env):
+    with pytest.raises(ci_wheel.Refused, match="flamegraph profile is not one"):
+        build_with(checkout, build_env, profile="flamegraph")
+
+
+def test_a_feature_name_that_is_not_one_is_refused(checkout, build_env):
+    with pytest.raises(ci_wheel.Refused, match="not a feature name"):
+        build_with(checkout, build_env, ["m0,other"])
+
+
+def test_a_failed_or_unexpected_build_makes_no_manifest(checkout, build_env):
+    with pytest.raises(ci_wheel.Refused, match="exit status 2"):
+        build_with(checkout, build_env, status=2)
+    with pytest.raises(ci_wheel.Refused, match="2 wheels"):
+        build_with(checkout, build_env, wheels=2, out=checkout / "dist2")
+    assert not (checkout / "dist" / "manifest.json").exists()
+    assert not (checkout / "dist2" / "manifest.json").exists()
+
+
+def test_a_checkout_with_changed_tracked_files_is_not_built(checkout, build_env):
+    (checkout / "py-ltseq" / "ltseq" / "core.py").write_bytes(b"x = 2\n")
+    run, calls = fake_maturin()
+    with pytest.raises(ci_wheel.Refused, match="tracked files differ"):
+        ci_wheel.build(checkout / "dist", "debug", [], root=checkout, environ=build_env, run=run)
+    assert calls == []
 
 
 def test_the_manifest_records_what_a_consumer_checks(checkout):
@@ -244,8 +415,11 @@ def test_a_wheel_from_another_run_or_runner_is_refused(checkout, key):
 
 def test_a_release_build_is_refused_where_the_debug_build_is_tested(checkout):
     # The tests run the debug build; a release wheel is never substituted.
-    wheel = build_wheel(checkout)
-    manifest = {**manifest_of(checkout, wheel), "profile": "release"}
+    release = checkout / "target" / "release" / ci_wheel.LIBRARY[SYSTEM]
+    release.parent.mkdir()
+    release.write_bytes(b"release build")
+    wheel = build_wheel(checkout, extension=b"release build")
+    manifest = manifest_of(checkout, wheel, profile="release")
     one(problems(checkout, wheel, manifest), "is a release build, this job tests the debug build")
 
 
@@ -440,21 +614,23 @@ def test_the_probe_runs_only_when_dispatched():
     assert "\npermissions:\n  contents: read\n" in text
 
 
+PROBE_JOBS = ["build-wheel", "from-wheel", "rust-checks", "suite-built-here", "memory-harness-built-here"]
+
+
 def test_the_probe_saves_no_cache():
     jobs = probe_jobs()
-    assert set(jobs) == {"build-wheel", "from-wheel", "memory-harness-built-here"}
+    assert list(jobs) == PROBE_JOBS
     uses = [str(s.get("uses", "")) for steps in jobs.values() for s in steps]
     assert not [u for u in uses if u.startswith("actions/cache@") or "rust-cache" in u or "sccache" in u]
-    assert sum(u.startswith("actions/cache/restore@") for u in uses) == 2
+    assert sum(u.startswith("actions/cache/restore@") for u in uses) == 4
 
 
 def test_the_producer_builds_the_debug_wheel_and_records_it_before_uploading():
     steps = probe_jobs()["build-wheel"]
     commands = runs(steps)
-    build = commands.index("uv run --no-sync maturin build --locked --out dist")
-    manifest = commands.index("uv run --no-sync python tools/ci_wheel.py manifest dist/*.whl --out dist/manifest.json")
-    assert build < manifest
-    assert not [c for c in commands if "--release" in c or "--profile" in c or "maturin develop" in c]
+    # One command builds the wheel and records it, with the features it built with.
+    assert "uv run --no-sync python tools/ci_wheel.py build --out dist" in commands
+    assert not [c for c in commands if "maturin" in c or "--release" in c or "--profile" in c or "--features" in c]
     [upload] = [s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
     assert upload["with"]["name"] == "debug-wheel-linux-py3.13"
     assert upload["with"]["path"] == "dist/"
@@ -478,21 +654,77 @@ def test_the_consumer_builds_nothing_and_verifies_before_it_installs():
     assert commands[checks[1] - 1] == "uv sync --locked --group dev --no-install-project --inexact --check"
 
 
-@pytest.mark.parametrize("job", ["build-wheel", "from-wheel", "memory-harness-built-here"])
+@pytest.mark.parametrize("job", PROBE_JOBS)
 def test_the_probe_follows_cis_one_build_rules(job):
     # As test_ci_extension_build.py holds ci.yml to (#435).
     commands = runs(probe_jobs()[job])
     syncs = [c for c in commands if re.search(r"\buv sync\b", c)]
-    assert syncs and all("--locked" in c.split() and "--no-install-project" in c.split() for c in syncs)
+    assert syncs or job == "rust-checks"  # the one job that runs no Python step
+    assert all("--locked" in c.split() and "--no-install-project" in c.split() for c in syncs)
     assert all(c.startswith("uv run --no-sync ") for c in commands if re.search(r"\buv run\b", c))
 
 
-def test_the_comparison_job_is_cis_memory_harness():
+def ci_jobs() -> dict[str, list[dict]]:
     from .test_ci_rust_cache import workflow_steps
 
-    ci = workflow_steps(REPO_ROOT / ".github" / "workflows" / "ci.yml")["memory-harness"]
+    return workflow_steps(REPO_ROOT / ".github" / "workflows" / "ci.yml")
+
+
+def cache_step(steps: list[dict], uses: str) -> dict:
+    [step] = [s for s in steps if str(s.get("uses", "")).startswith(uses)]
+    return step
+
+
+def test_the_memory_baseline_is_cis_memory_harness_step_for_step():
+    # #440 R1-F2: today's layout is timed in the same run as the reuse
+    # layout, so it must be ci.yml's job, not an approximation of it.
+    ci = ci_jobs()["memory-harness"]
     here = probe_jobs()["memory-harness-built-here"]
-    assert [c for c in runs(here) if "maturin" in c] == [c for c in runs(ci) if "maturin" in c]
-    [ci_cache] = [s for s in ci if str(s.get("uses", "")).startswith("actions/cache@")]
-    [probe_cache] = [s for s in here if str(s.get("uses", "")).startswith("actions/cache/restore@")]
-    assert probe_cache["with"] == ci_cache["with"]
+    assert runs(here) == runs(ci)
+    assert cache_step(here, "actions/cache/restore@")["with"] == cache_step(ci, "actions/cache@")["with"]
+
+
+def test_the_suite_baseline_is_cis_linux_313_job_step_for_step():
+    ci = ci_jobs()["build-and-test"]
+    here = probe_jobs()["suite-built-here"]
+    assert runs(here) == runs(ci)
+    assert [s.get("name") or s.get("uses") for s in here if "run" in s] == [s.get("name") or s.get("uses") for s in ci if "run" in s]
+    expected = {k: v.replace("${{ matrix.python-version }}", "3.13") for k, v in cache_step(ci, "actions/cache@")["with"].items()}
+    assert cache_step(here, "actions/cache/restore@")["with"] == expected
+
+
+def test_the_reuse_layout_runs_every_step_of_cis_linux_313_job_but_the_build():
+    # The Rust steps move to rust-checks, the Python ones run from the wheel;
+    # only building in place (and checking that build) is left out.
+    ci = [c for c in runs(ci_jobs()["build-and-test"]) if "maturin develop" not in c and "check_extension_build.py" not in c]
+    jobs = probe_jobs()
+    reuse = runs(jobs["rust-checks"]) + runs(jobs["from-wheel"])
+    assert [c for c in ci if c not in reuse] == []
+    assert [c for c in runs(jobs["rust-checks"]) if c.startswith("cargo ")] == [c for c in ci if c.startswith("cargo ")]
+    assert cache_step(jobs["rust-checks"], "actions/cache/restore@")["with"] == cache_step(jobs["build-wheel"], "actions/cache/restore@")["with"]
+
+
+def test_the_suite_layouts_run_only_when_asked_for():
+    text = PROBE.read_text()
+    for job in ("rust-checks", "suite-built-here"):
+        assert f"\n  {job}:\n    if: inputs.suite\n" in text
+    suite_only = [s for s in probe_jobs()["from-wheel"] if s.get("if") == "matrix.tests == 'suite'"]
+    assert [s["name"] for s in suite_only] == [
+        "Run pyright on library",
+        "Run pyright on typecheck tests",
+        "Run tests",
+        "Check the tutorial Markdown matches the notebooks",
+        "Run tutorial notebooks and check their expected output",
+    ]
+
+
+def test_the_report_reads_the_probes_jobs_and_steps():
+    report = load_tool("wheel_probe_report")
+    jobs = probe_jobs()
+    families = {re.sub(r" \(.*\)$", "", name) for layouts in report.SCOPES.values() for names in layouts.values() for name in names}
+    assert families == set(PROBE_JOBS)
+    names = {job: [s.get("name") for s in steps] for job, steps in jobs.items()}
+    assert report.UPLOAD in names["build-wheel"]
+    assert report.DOWNLOAD in names["from-wheel"]
+    for job, step in report.BUILD_STEPS.items():
+        assert step in names[job], (job, step)
