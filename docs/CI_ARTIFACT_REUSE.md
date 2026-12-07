@@ -104,7 +104,10 @@ was `062166d0edfcc07f2db287e495eb52df7167a08c` (`main` at the time), with
 this change's tool present but uncommitted. The tool reads only tracked
 files, so the wheel and manifest are the commit's. The consumer was a
 separate clone of the same commit with its own environment, as a job on
-another runner would be. Most figures are from one or two runs.
+another runner would be. Most figures are from one or two runs. The
+producer was then two steps, `maturin build` and a `manifest` command; the
+`build` rows were measured later, on the same machine, at
+`aa70f575462bf7939ac4374a5a4e50b14bd33db6`, the commit that made them one.
 
 | Step | Time | Size |
 | --- | --- | --- |
@@ -113,7 +116,9 @@ another runner would be. Most figures are from one or two runs.
 | `maturin build --locked --out dist` after it (nothing to compile; packs the wheel) | 22.5, 21.4, 21.2 s | wheel 212 MiB; extension 1.24 GiB |
 | the same with `--compression-method stored` | 11.1 s | wheel 1.25 GiB |
 | re-deflating the wheel at level 6, as `upload-artifact` does by default | 3.8 s | 1.7% smaller |
-| `ci_wheel.py manifest` | 7.8, 7.7 s | |
+| `ci_wheel.py manifest` (since replaced by `build`) | 7.8, 7.7 s | |
+| `ci_wheel.py build --out DIR`: `maturin build --locked --features pyo3/extension-module` (nothing to compile) and the manifest | 29.6 s | |
+| the same with `--features m0` (rebuilds ltseq_core); a default `verify` refuses the wheel, `verify --features m0` accepts it | 57.9 s | |
 | `uv sync --locked --group dev --no-install-project` in the consumer (warm uv cache) | 22.3 s | |
 | `ci_wheel.py verify` | 5.3, 5.2 s | |
 | `uv pip install --no-deps` of the wheel | 4.2 s first, then 1.9, 1.9 s | |
@@ -132,8 +137,10 @@ What the figures show:
   was built; rebuilding and comparing would not work.
 - **The consumer's own cost is small.** Verify, install and both import
   checks took about 12 s, on top of the `uv sync` every Python job already
-  runs. The producer adds about 21 s of packing and 8 s of manifest to a
-  build it would do anyway. Most of the packing is deflating a 1.24 GiB
+  runs. The producer adds about 30 s of packing and manifest (`build`) to
+  a build it would do anyway; naming pyproject.toml's feature on maturin's
+  command line compiled nothing, so it is the build `maturin develop`
+  makes. Most of the packing is deflating a 1.24 GiB
   file. A stored wheel packs in half the time but is six times larger to
   move, so the probe deflates it, uploads it with `compression-level: 0`,
   and leaves the trade-off to the transfer measurement.
@@ -189,7 +196,7 @@ ci.yml's jobs' commands, in order, and the reuse jobs together run every
 command of `build-and-test` except the in-place build and its check.
 
 **Start and end points.** Each layout is timed from the attempt's start,
-the earliest `created_at` of its jobs (every job without `needs:` is
+the earliest `created_at` of the attempt's jobs (every job without `needs:` is
 created then, in both layouts), to the latest `completed_at` of the
 layout's jobs. That critical path therefore holds each job's wait for a
 runner and its set-up, `from-wheel`'s wait for `build-wheel` (`needs:`)

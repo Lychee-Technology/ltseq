@@ -117,7 +117,7 @@ def compare(jobs: list[dict]) -> dict[str, Any]:
     if twice:
         raise Unusable(f"more than one job is named {', '.join(twice)}")
     by_name = {job["name"]: job for job in jobs}
-    start = min((job["created_at"] for job in jobs), key=parse_time)
+    start = min((job["created_at"] for job in jobs), key=lambda t: datetime.fromisoformat(t.replace("Z", "+00:00")))
     carried = sorted(job["name"] for job in jobs if job.get("started_at") and (seconds(start, job["started_at"]) or 0) < 0)
     if carried:
         raise Unusable(f"{', '.join(carried)} started before the attempt: carried over from an earlier one")
