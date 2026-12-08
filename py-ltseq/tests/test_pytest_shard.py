@@ -395,3 +395,16 @@ def test_without_shards_the_plugin_changes_nothing(suite):
     assert run.returncode == 0
     assert "12 passed, 1 skipped, 1 xfailed" in run.stdout
     assert "shard" not in run.stdout
+
+
+def test_plan_prints_each_shard_count_from_collect_only_output(tmp_path, capsys):
+    collected = tmp_path / "ids.txt"
+    collected.write_text("t/test_a.py::x\nt/test_a.py::y\nt/test_b.py::z\n\n3 tests collected in 0.01s\n")
+    report = tmp_path / "r.xml"
+    report.write_text(_junit({"t/test_a.py::x": (2.0, "passed"), "t/test_b.py::z": (1.0, "passed")}))
+    assert ps.main(["plan", "--shards", "1", "2", "--collected", str(collected), "--durations", str(report)]) == 0
+    out = capsys.readouterr().out
+    # y has no recorded time and takes its module's median, x's 2 s.
+    assert "| 1 | 5 | 5 | 5 | 1.000 |" in out
+    assert "| 2 | 4, 1 | 4 | 5 | 1.600 |" in out
+    assert "2 of 3 tests have a recorded duration" in out
