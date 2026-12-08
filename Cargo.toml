@@ -108,8 +108,12 @@ m0 = ["tokio/sync", "tokio/time"]
 # frames of optimized code are smaller, so the small-thread cases of
 # test_expression_depth.py exercise less margin at the same DEEP; DEEP stays
 # at 500 until DataFusion's deep-plan planning time is fixed upstream.
+# Their debug info is off: with it, CI's target/ outgrew the repository's
+# 10 GB cache quota and the entries evicted each other. ltseq_core keeps
+# its own, so backtraces name its lines but not the dependencies'.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 # No profile may set `panic = "abort"`: `transpiler::resolve` catches a panic
 # in DataFusion's type coercion (#242) and reads it as "no common type".
