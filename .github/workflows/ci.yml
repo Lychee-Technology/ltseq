@@ -136,7 +136,8 @@ jobs:
       # same commit have differed by 20 minutes, which this line lets a
       # later reader attribute (or not) to the hardware.
       - name: Describe the runner's CPUs
-        run: echo "runner-cpus: $(nproc) $(lscpu | sed -n 's/^Model name: *//p')"
+        run: |
+          echo "runner-cpus: $(nproc) $(lscpu | sed -n 's/^Model name: *//p')"
 
       # The report is the reference the macOS run's skips are checked
       # against (platform-skips). The report's per-test times and the 50
@@ -295,7 +296,8 @@ jobs:
       # the LD_PRELOAD shim, mount namespaces) skip here with a reason that
       # names Linux, and no other test may skip only here.
       - name: Describe the runner's CPUs
-        run: echo "runner-cpus: $(sysctl -n hw.logicalcpu) $(sysctl -n machdep.cpu.brand_string)"
+        run: |
+          echo "runner-cpus: $(sysctl -n hw.logicalcpu) $(sysctl -n machdep.cpu.brand_string)"
 
       # One worker per core of macos-15 (3), as on Linux.
       - name: Run tests
