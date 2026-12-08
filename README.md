@@ -557,7 +557,7 @@ durations = (
 
 Contributions welcome! [CONTRIBUTING.md](CONTRIBUTING.md) covers building from source, running the tests and the rules a change follows.
 
-Report bugs in [Issues](https://github.com/Lychee-Technology/ltseq/issues/new/choose) and bring questions and ideas to [Discussions](https://github.com/Lychee-Technology/ltseq/discussions). Report security vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes, never in a public issue.
+Report bugs in [Issues](https://github.com/Lychee-Technology/ltseq/issues/new/choose) and bring questions and ideas to [Discussions](https://github.com/Lychee-Technology/ltseq/discussions). Report security vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes, never in a public issue. Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

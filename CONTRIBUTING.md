@@ -2,6 +2,8 @@
 
 LTSeq is in preview. Reports from people trying it are the most useful contribution right now, and code is welcome too.
 
+Everyone taking part in the project's issues, pull requests and Discussions follows the [Code of Conduct](CODE_OF_CONDUCT.md), the Contributor Covenant 2.1. Report a breach of it to the maintainer, [@iceboundrock](https://github.com/iceboundrock) on GitHub.
+
 ## Where to go
 
 | You have | Go to |
