@@ -59,8 +59,13 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement: the project
-maintainer, [@iceboundrock](https://github.com/iceboundrock) on GitHub.
+reported to the community leaders responsible for enforcement, privately,
+through the repository's
+[private reporting form](https://github.com/Lychee-Technology/ltseq/security/advisories/new),
+the same form that takes vulnerability reports. Start the title with
+"Code of conduct:", describe the incident, and leave the vulnerability fields
+(package, severity, CVE, CWE) empty. The report is not public: the repository's
+administrators can read it, and it is closed without ever being published.
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

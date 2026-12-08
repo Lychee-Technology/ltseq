@@ -14,6 +14,10 @@ A useful report says:
 
 A vulnerability in a dependency, such as Apache Arrow, DataFusion or PyO3, belongs to that project's own security process. Report it to LTSeq as well when LTSeq's use of the dependency exposes it.
 
+## Reporting a code-of-conduct breach
+
+The same [advisory form](https://github.com/Lychee-Technology/ltseq/security/advisories/new) also takes reports of a breach of the [Code of Conduct](CODE_OF_CONDUCT.md), so it is the right channel for those as well. Start the title with "Code of conduct:", describe the incident, and leave the vulnerability fields (package, severity, CVE, CWE) empty. The repository's administrators can read the report; it is closed by hand, never published and never given a CVE.
+
 ## Supported versions
 
 LTSeq is in preview (0.x). Security fixes are made on `main` and released in the next version; earlier releases do not receive fixes.
