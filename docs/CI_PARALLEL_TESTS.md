@@ -2,47 +2,30 @@
 
 Issue #436 (CI-03 of EPIC #433) asked whether CI can run the Python suite
 in pytest-xdist workers safely, how many workers, and with which
-scheduler. Run serially, the suite now takes about 75 minutes on four
-CPUs, and CI runs it serially in every Linux and macOS job. This page
-records what was measured, the policy the measurements point to, why CI
-does not adopt it yet, what the suite had to change to run in parallel, and
-what the measurements do not show.
+scheduler. Run serially, the suite took about 75 minutes on four CPUs.
+#436 measured it on one Linux machine and left CI serial until the policy
+was verified on GitHub's runners; #472 verified it there and adopted it.
+This page records both sets of measurements, the policy, what the suite had
+to change to run in parallel, and what the measurements do not show.
 
-## Decision: no change to CI yet
+## Decision: one worker per CPU, with work stealing
 
-CI keeps running `pytest py-ltseq/tests/` serially in every Linux and
-macOS job. #436 adopts a worker policy only where it has been verified, on
-the supported platforms (Linux and macOS) and both supported Python
-versions (3.13 and 3.14), with repeated runs and with the resource and
-outcome checks below. What exists is one measurement of each configuration
-on one Linux machine (below): nothing from GitHub's runners, nothing from
-macOS or arm64, and no repeated run. So no configuration is verified, and
-none is adopted.
+Since #472, both `Run tests` steps of `ci.yml` run the suite in
+pytest-xdist workers:
 
-What the measurements recommend, for when that evidence exists:
+- **Linux (`ubuntu-latest`, 4 vCPUs):** `-n 4 --dist worksteal`.
+- **macOS (`macos-15`, 3 cores, Apple M1):** `-n 3 --dist worksteal`.
 
-- **Linux (`ubuntu-latest`, 4 vCPUs):** `-n 4 --dist worksteal`, one
-  worker per CPU. On four CPUs this cut the suite's wall time to 33 min on
-  Python 3.13 and 27 min on 3.14, from 75 and 73 min serially, with every
-  test's outcome and skip reason unchanged.
-- **macOS (`macos-15`, 3 cores, arm64):** `-n 3 --dist worksteal`, by the
-  same rule. Not measured at all: the `-n 3` run below ran on four Linux
-  CPUs.
+Only `-n` and `--dist` were added: the same tests with the same
+parameters, the same reporting flags (`-v -rs --durations=50
+--junitxml=…`) and the same artifacts, so the `platform-skips` comparison
+and `tools/ci_baseline.py` read the reports as before. A step before each
+logs `runner-cpus:` with the runner's CPU count and model.
 
-Either would change only the two `Run tests` steps of `ci.yml`, adding `-n`
-and `--dist`: the same tests with the same parameters, the same reporting
-flags (`-v -rs --durations=50 --junitxml=…`) and the same artifacts, so the
-`platform-skips` comparison and `tools/ci_baseline.py` would read the
-reports as before.
-
-To verify a configuration, run the suite on the runner (or a machine of
-its size) serially and in parallel, at least twice each, on both Python
-versions, under `tools/xdist_bench.py run`, and check every parallel run
-with `tools/xdist_bench.py compare --reference <serial label>`: it fails
-unless every run exited 0 with its own report and the same node IDs,
-outcomes and skip reasons as the reference. The spread between repeated
-runs is the noise against which the speed-up and the CPU and memory peaks
-are read.
+#436 set the bar for adopting a policy: verified on Linux and macOS, on
+Python 3.13 and 3.14, with repeated runs, every parallel run with the same
+node IDs, outcomes and skip reasons as a serial one. The measurements on
+GitHub's runners below meet it.
 
 The counts are given rather than `-n auto`: `auto` counts physical cores
 when psutil is installed and logical CPUs when it is not, so the same
@@ -60,7 +43,47 @@ installs no pytest-xdist and gates releases rather than pull requests.
 `pytest-xdist` is in the `dev` group, for running the suite in parallel
 locally (`AGENTS.md`) and for the tests of `tools/xdist_bench.py`.
 
-## How it was measured
+## On GitHub's runners (#472)
+
+The serial reference is `main`'s CI run at `cb73981` (run 48102871769).
+The parallel runs are the two attempts of #472's run 48113802229, whose
+commits change only `ci.yml`, so they run the same tests. Times are
+pytest's own, from each job's summary line.
+
+| Job | Serial (min) | Parallel, attempt 1 (min) | Parallel, attempt 2 (min) | CPU (attempt 1 / 2) |
+| --- | --- | --- | --- | --- |
+| Linux, 3.13 | 68.7 | 35.5 | 26.4 | EPYC 7763 / EPYC 9V74 |
+| Linux, 3.14 | 61.3 | 37.2 | 36.0 | EPYC 7763 / EPYC 7763 |
+| macOS, 3.13 | 53.4 | 25.8 | 25.7 | Apple M1 (Virtual) |
+| macOS, 3.14 | 51.3 | 25.5 | 24.8 | Apple M1 (Virtual) |
+
+Every parallel report had the serial report's 25,520 node IDs, each with
+the same outcome and skip reason (checked with `tools/xdist_bench.py`'s
+`_junit_cases` and `outcome_differences`, the checks of its `compare`), on
+all four jobs in both attempts. Every job passed.
+
+The whole run took 42 and 39 minutes from its first job's start to its
+last job's end, against 77 for the serial run. A Linux job is still the
+last to finish.
+
+What this shows and does not:
+
+- On the EPYC 7763 the speed-up is 1.65–1.94, below the 2.3–2.7 of the
+  local machine; on macOS it is 2.0–2.1 with three workers.
+- The hardware matters as much as the workers. The same tests on the
+  same commit took 26.4 min on an EPYC 9V74 and 35.5–37.2 min on a 7763.
+  The serial runs before #472 logged no CPU model, but their bimodal
+  times (about 60 and about 82 min for one commit) fit the same
+  explanation. With two parallel runs per job, the spread on one CPU
+  model is not established, so compare later runs by CPU model.
+- The serial reference is a single run. Earlier serial runs of `main`
+  took 58–83 min on Linux, so the speed-up against any one of them
+  varies with it.
+- Peak memory and CPU time were not recorded on the runners. Both
+  macOS jobs (7 GB) and the Linux jobs passed, which is the only memory
+  evidence there.
+
+## How it was measured locally
 
 `tools/xdist_bench.py run` runs a pytest command and records its wall
 time, the CPU time of its whole process tree, the peak resident memory of
@@ -88,7 +111,7 @@ The serial runs were taken at commit `867b1b4` and the others at
 `74ea066`, whose only addition to the suite is the three tests of
 `test_xdist_bench.py`.
 
-## Results
+## Local results
 
 | Run | Python | Wall (min) | Speed-up | CPU user+sys (min) | Peak tree RSS (MiB) | Peak process RSS (MiB) | Peak threads |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -189,11 +212,10 @@ The rest of the suite was checked for what workers share:
 
 ## Limitations
 
-These are why no configuration is adopted (see the decision above):
+Of the local measurements (the runners' are qualified above):
 
-- These are measurements on one machine, not on GitHub's runners, whose
-  CPUs, memory bandwidth and neighbours differ. Nothing was measured on
-  macOS or arm64.
+- These are measurements on one machine, whose CPUs, memory bandwidth and
+  neighbours differ from GitHub's runners.
 - Each configuration ran once, `-n 2` only on 3.13 and `-n 3` only on
   3.14 (the time available allowed one more pair of runs). Repeatability
   was not measured, and two runs shared the machine (on disjoint CPUs, but
@@ -205,4 +227,5 @@ These are why no configuration is adopted (see the decision above):
   scales with the workers, so the `-n 3` figure is not what a 3-core
   macOS runner will see.
 - The checks for shared state above are a reading of the suite plus these
-  Linux runs; a macOS run is the first test of them there.
+  Linux runs. #472's two attempts on GitHub's Linux and macOS runners
+  passed too, but a race that fails rarely would need more runs to show.
