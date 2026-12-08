@@ -467,6 +467,9 @@ class MergeResult:
 
 def merge(shards: int, manifests: Sequence[Path], run_id: str) -> MergeResult:
     """Check the shards' manifests of run `run_id` and their reports, and merge the reports."""
+    # Zero shards would expect no manifest and certify an empty run (R2-F1).
+    if not isinstance(shards, int) or isinstance(shards, bool) or shards < 1:
+        raise ValueError(f"the shard count must be at least 1, not {shards!r}")
     problems: list[str] = []
     lines: list[str] = []
     merged = ET.Element("testsuites")
@@ -627,11 +630,22 @@ def _plan_main(args: argparse.Namespace) -> int:
     return 0
 
 
+def _shard_count(text: str) -> int:
+    """A --shards value of the command line: an integer of at least 1."""
+    try:
+        n = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from None
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"the shard count must be at least 1, not {n}")
+    return n
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(required=True)
     m = sub.add_parser("merge", help="check the shards' manifests and reports and merge the reports")
-    m.add_argument("--shards", type=int, required=True)
+    m.add_argument("--shards", type=_shard_count, required=True)
     m.add_argument("--run-id", required=True, help="the --shard-run-id every shard of this attempt ran with")
     m.add_argument("--out", help="write the merged JUnit report here")
     m.add_argument("--reference", help="an unsharded run's JUnit report to compare outcomes with")
@@ -639,7 +653,7 @@ def main(argv: list[str]) -> int:
     m.add_argument("manifests", nargs="*")
     m.set_defaults(func=_merge_main)
     p = sub.add_parser("plan", help="print each shard's predicted time")
-    p.add_argument("--shards", type=int, nargs="+", required=True)
+    p.add_argument("--shards", type=_shard_count, nargs="+", required=True)
     p.add_argument("--collected", required=True)
     p.add_argument("--durations", nargs="*", default=[])
     p.add_argument("--group-by", choices=GROUPINGS, default="module")

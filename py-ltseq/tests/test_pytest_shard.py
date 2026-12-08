@@ -267,6 +267,29 @@ def test_two_manifests_for_one_shard_fail_the_merge(tmp_path):
     assert any(p.startswith("shard 0: two manifests") for p in ps.merge(2, [*manifests, copy], RUN).problems)
 
 
+@pytest.mark.parametrize("shards", [0, -1])
+def test_a_shard_count_below_one_is_refused_before_any_manifest_is_read(tmp_path, capsys, shards):
+    # Zero shards would expect no manifest and pass with "all shards: no tests" (R2-F1).
+    manifests = _shards(tmp_path)
+    for given in ([], manifests):
+        with pytest.raises(ValueError, match="at least 1"):
+            ps.merge(shards, given, RUN)
+    with pytest.raises(SystemExit) as exit:
+        ps.main(["merge", "--shards", str(shards), "--run-id", RUN, *map(str, manifests)])
+    assert exit.value.code == 2
+    err = capsys.readouterr().err
+    assert f"the shard count must be at least 1, not {shards}" in err
+    assert "all shards" not in err
+    with pytest.raises(SystemExit) as exit:
+        ps.main(["plan", "--shards", "2", str(shards), "--collected", str(tmp_path / "ids.txt")])
+    assert exit.value.code == 2
+
+
+def test_the_merge_command_fails_without_manifests(tmp_path, capsys):
+    assert ps.main(["merge", "--shards", "1", "--run-id", RUN]) == 1
+    assert "shard 0: no manifest of this run" in capsys.readouterr().err
+
+
 def _with_cases(manifest: Path, extra: str) -> None:
     """Append testcase elements to a shard's report, as its own run would have written them."""
     record = json.loads(manifest.read_text())
