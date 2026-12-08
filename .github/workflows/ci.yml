@@ -73,7 +73,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
           restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-
 
       # rustfmt reads every module, including the m0 and macOS-only ones,
@@ -258,7 +258,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
           restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-
 
       - name: Run clippy
@@ -393,7 +393,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
           restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-
 
       - name: Set up Python 3.13

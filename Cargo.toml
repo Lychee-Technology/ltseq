@@ -101,6 +101,16 @@ libc = "0.2.189"
 # Only measurement builds enable it; see benchmarks/m0/README.md.
 m0 = ["tokio/sync", "tokio/time"]
 
+# `maturin develop`, `cargo test` and CI build in the dev profile. Most of
+# the Python suite's time is spent in DataFusion and Arrow, so they are
+# optimized there, while ltseq_core keeps opt-level 0; debug assertions and
+# overflow checks stay on everywhere (#472, docs/CI_TEST_PROFILE.md). Stack
+# frames of optimized code are smaller, so the small-thread cases of
+# test_expression_depth.py exercise less margin at the same DEEP; DEEP stays
+# at 500 until DataFusion's deep-plan planning time is fixed upstream.
+[profile.dev.package."*"]
+opt-level = 2
+
 # No profile may set `panic = "abort"`: `transpiler::resolve` catches a panic
 # in DataFusion's type coercion (#242) and reads it as "no common type".
 [profile.release]

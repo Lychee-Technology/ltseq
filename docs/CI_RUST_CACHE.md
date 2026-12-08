@@ -14,7 +14,11 @@ run on GitHub's runners has to show before it does.
 `ci.yml` keeps its cargo cache as it is: one `actions/cache` entry per job,
 holding `~/.cargo/registry`, `~/.cargo/git` and `target/`, keyed by the
 runner image, the Python version where a job builds pyo3 for more than one,
-and `Cargo.lock`.
+and `Cargo.lock`. Since #472 the key hashes `Cargo.toml` with `Cargo.lock`:
+that PR set an opt-level for the dependencies in the dev profile, and under
+a key that ignored the manifest every run would have restored the old
+unoptimized artifacts as an exact hit, never saved, and rebuilt the
+dependencies.
 
 The local experiments below show that a dependency-only cache, whether
 `rust-cache` or the same content saved by a short script, makes the entry

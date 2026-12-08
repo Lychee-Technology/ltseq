@@ -130,11 +130,13 @@ def key_parts(key: str) -> list[str]:
 
 
 @pytest.mark.parametrize("job, index, step", CACHES, ids=CACHE_JOBS)
-def test_the_key_names_the_image_and_the_lockfile(job, index, step):
+def test_the_key_names_the_image_the_manifest_and_the_lockfile(job, index, step):
     key = step["with"]["key"]
     parts = key_parts(key)
     assert parts[:2] == ["runner.os", "steps.image.outputs.os"], key
-    assert parts[-1] == "hashFiles('Cargo.lock')", key
+    # Cargo.toml holds the profiles, so a profile change saves a new entry
+    # instead of restoring artifacts built under the old one as an exact hit.
+    assert parts[-1] == "hashFiles('Cargo.toml', 'Cargo.lock')", key
     # A job that builds pyo3 for more than one interpreter keys each apart (#401).
     python_matrix = "matrix.python-version" in key
     assert python_matrix == (job in ("build-and-test", "macos")), key
@@ -145,10 +147,10 @@ def test_a_restore_key_never_crosses_an_image_or_a_python_version(job, index, st
     key = step["with"]["key"]
     restore = step["with"]["restore-keys"]
     assert "\n" not in restore
-    # The one restore key is the primary key without the lockfile's hash: a
-    # changed lockfile restores the entry of the same image (and Python
-    # version), never another's.
-    assert key == restore + "${{ hashFiles('Cargo.lock') }}"
+    # The one restore key is the primary key without the hash of the
+    # manifest and lockfile: a changed manifest or lockfile restores the
+    # entry of the same image (and Python version), never another's.
+    assert key == restore + "${{ hashFiles('Cargo.toml', 'Cargo.lock') }}"
 
 
 @pytest.mark.parametrize("job, index, step", CACHES, ids=CACHE_JOBS)
