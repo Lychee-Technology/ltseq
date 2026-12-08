@@ -134,6 +134,7 @@ def test_grouping_by_function_or_item_splits_a_long_module():
 # --- The merge's checks -----------------------------------------------------
 
 
+RUN = "abc123-42-1"
 NODEIDS = {
     "t/test_a.py::ok": "passed",
     "t/test_a.py::skips": "skipped:needs duckdb",
@@ -142,7 +143,7 @@ NODEIDS = {
 }
 
 
-def _shards(tmp_path: Path, shards: int = 2, outcomes: dict[str, str] | None = None) -> list[Path]:
+def _shards(tmp_path: Path, shards: int = 2, outcomes: dict[str, str] | None = None, run_id: str = RUN) -> list[Path]:
     """The manifests and reports a clean sharded run of NODEIDS leaves, as the plugin writes them."""
     outcomes = {**NODEIDS, **(outcomes or {})}
     p = ps.plan(list(NODEIDS), {}, shards)
@@ -153,12 +154,13 @@ def _shards(tmp_path: Path, shards: int = 2, outcomes: dict[str, str] | None = N
         xml.write_text(_junit({n: (0.1, outcomes[n]) for n in mine}))
         record = {
             "format": ps.FORMAT,
+            "run_id": run_id,
             "shards": shards,
             "index": index,
             "group_by": "module",
             "durations": [],
             "exitstatus": 1 if any(outcomes[n] == "failure" for n in mine) else 0,
-            "junit": {"name": xml.name, "sha256": hashlib.sha256(xml.read_bytes()).hexdigest()},
+            "junit": {"path": xml.name, "sha256": hashlib.sha256(xml.read_bytes()).hexdigest()},
             "collected": len(NODEIDS),
             "collection_sha256": ps.collection_digest(NODEIDS),
             "predicted_s": [ms / 1000 for ms in p.loads_ms],
@@ -179,13 +181,13 @@ def _edit(path: Path, **changes) -> None:
 def _rehash(manifest: Path, xml_text: str) -> None:
     """Replace a shard's report, as its own run would have written it."""
     record = json.loads(manifest.read_text())
-    xml = manifest.parent / record["junit"]["name"]
+    xml = manifest.parent / record["junit"]["path"]
     xml.write_text(xml_text)
-    _edit(manifest, junit={"name": xml.name, "sha256": hashlib.sha256(xml.read_bytes()).hexdigest()})
+    _edit(manifest, junit={"path": record["junit"]["path"], "sha256": hashlib.sha256(xml.read_bytes()).hexdigest()})
 
 
 def test_a_clean_sharded_run_merges_into_one_report(tmp_path):
-    result = ps.merge(2, _shards(tmp_path))
+    result = ps.merge(2, _shards(tmp_path), RUN)
     assert result.problems == []
     names = sorted(f"{c.get('classname')}::{c.get('name')}" for c in result.merged.iter("testcase"))
     assert names == sorted("::".join(ps.junit_key(n)) for n in NODEIDS)
@@ -194,23 +196,23 @@ def test_a_clean_sharded_run_merges_into_one_report(tmp_path):
 
 def test_a_missing_or_cancelled_shard_fails_the_merge(tmp_path):
     manifests = _shards(tmp_path, 3)
-    problems = ps.merge(3, manifests[:2]).problems
+    problems = ps.merge(3, manifests[:2], RUN).problems
     assert any(p.startswith("shard 2: no manifest") for p in problems)
     # The two shards' assignments no longer cover the collection.
     assert len(problems) == 1 or any("distinct tests" in p for p in problems)
-    assert ps.merge(3, []).problems == [f"shard {i}: no manifest (the shard was cancelled, failed before pytest finished, or did not run)" for i in range(3)]
+    assert ps.merge(3, [], RUN).problems == [f"shard {i}: no manifest of this run (the shard was cancelled, failed before pytest finished, or did not run)" for i in range(3)]
 
 
 def test_a_shard_that_stopped_before_its_assignment_fails_the_merge(tmp_path):
     manifests = _shards(tmp_path)
     _edit(manifests[1], assigned=None, exitstatus=2)
-    problems = ps.merge(2, manifests).problems
+    problems = ps.merge(2, manifests, RUN).problems
     assert "shard 1: pytest exited 2" in problems
     assert "shard 1: computed no assignment (pytest stopped before collection ended)" in problems
 
 
 def test_a_failure_in_any_shard_fails_the_merge_and_is_named(tmp_path):
-    result = ps.merge(2, _shards(tmp_path, outcomes={"t/test_c.py::ok": "failure"}))
+    result = ps.merge(2, _shards(tmp_path, outcomes={"t/test_c.py::ok": "failure"}), RUN)
     assert any(p.endswith("pytest exited 1") for p in result.problems)
     assert any(p.endswith("failure: t/test_c.py::ok") for p in result.problems)
     assert result.lines[-1] == "all shards: 1 failure, 2 passed, 1 skipped"
@@ -221,11 +223,11 @@ def test_a_test_assigned_twice_or_never_fails_the_merge(tmp_path):
     first = json.loads(manifests[0].read_text())
     stolen = first["assigned"][0]
     _edit(manifests[1], assigned=sorted([*json.loads(manifests[1].read_text())["assigned"], stolen]))
-    assert any(p.startswith("assigned twice") and p.endswith(stolen) for p in ps.merge(2, manifests).problems)
+    assert any(p.startswith("assigned twice") and p.endswith(stolen) for p in ps.merge(2, manifests, RUN).problems)
 
     manifests = _shards(tmp_path)
     _edit(manifests[0], assigned=first["assigned"][1:])
-    problems = ps.merge(2, manifests).problems
+    problems = ps.merge(2, manifests, RUN).problems
     assert any("distinct tests, not the 4 collected" in p for p in problems)
 
 
@@ -234,7 +236,7 @@ def test_a_report_must_hold_exactly_the_shards_tests(tmp_path):
     record = json.loads(manifests[0].read_text())
     kept = {n: (0.1, NODEIDS[n]) for n in record["assigned"][1:]}
     _rehash(manifests[0], _junit({**kept, "t/test_z.py::extra": (0.1, "passed")}))
-    problems = ps.merge(2, manifests).problems
+    problems = ps.merge(2, manifests, RUN).problems
     assert f"shard 0: assigned but not reported: {record['assigned'][0]}" in problems
     assert "shard 0: reported but not assigned: t.test_z::extra" in problems
 
@@ -242,9 +244,9 @@ def test_a_report_must_hold_exactly_the_shards_tests(tmp_path):
 def test_a_report_missing_or_replaced_since_its_run_fails_the_merge(tmp_path):
     manifests = _shards(tmp_path)
     record = json.loads(manifests[0].read_text())
-    (tmp_path / record["junit"]["name"]).write_text(_junit({}))
-    (tmp_path / json.loads(manifests[1].read_text())["junit"]["name"]).unlink()
-    problems = ps.merge(2, manifests).problems
+    (tmp_path / record["junit"]["path"]).write_text(_junit({}))
+    (tmp_path / json.loads(manifests[1].read_text())["junit"]["path"]).unlink()
+    problems = ps.merge(2, manifests, RUN).problems
     assert any(p.startswith("shard 0: report") and p.endswith("is not the one its run wrote") for p in problems)
     assert any(p.startswith("shard 1: report") and p.endswith("is missing") for p in problems)
 
@@ -252,17 +254,94 @@ def test_a_report_missing_or_replaced_since_its_run_fails_the_merge(tmp_path):
 def test_shards_of_different_plans_do_not_merge(tmp_path):
     manifests = _shards(tmp_path)
     _edit(manifests[1], collection_sha256="0" * 64)
-    problems = ps.merge(2, manifests).problems
+    problems = ps.merge(2, manifests, RUN).problems
     assert any(p.startswith("the shards disagree on collection_sha256") for p in problems)
     # A shard count other than the one the shards planned for.
-    assert any(p == "shard 0: planned for 2 shards, not 3" for p in ps.merge(3, _shards(tmp_path)).problems)
+    assert any(p == "shard 0: planned for 2 shards, not 3" for p in ps.merge(3, _shards(tmp_path), RUN).problems)
 
 
 def test_two_manifests_for_one_shard_fail_the_merge(tmp_path):
     manifests = _shards(tmp_path)
     copy = tmp_path / "copy.json"
     copy.write_text(manifests[0].read_text())
-    assert any(p.startswith("shard 0: two manifests") for p in ps.merge(2, [*manifests, copy]).problems)
+    assert any(p.startswith("shard 0: two manifests") for p in ps.merge(2, [*manifests, copy], RUN).problems)
+
+
+def _with_cases(manifest: Path, extra: str) -> None:
+    """Append testcase elements to a shard's report, as its own run would have written them."""
+    record = json.loads(manifest.read_text())
+    xml = (manifest.parent / record["junit"]["path"]).read_text()
+    _rehash(manifest, xml.replace("</testsuite>", extra + "</testsuite>"))
+
+
+def test_a_test_reported_twice_fails_the_merge_even_when_both_pass(tmp_path):
+    manifests = _shards(tmp_path)
+    record = json.loads(manifests[0].read_text())
+    nodeid = record["assigned"][0]
+    classname, name = ps.junit_key(nodeid)
+    # The same assigned test, run a second time and passing again.
+    _with_cases(manifests[0], f'<testcase classname="{classname}" name="{name}" time="0.1"/>')
+    result = ps.merge(2, manifests, RUN)
+    assert result.problems == [f"shard 0: reported 2 times: {nodeid}"]
+
+
+def test_a_failure_and_its_teardown_error_are_one_run(tmp_path):
+    # What junitxml writes for a test whose call failed and whose teardown failed too.
+    manifests = _shards(tmp_path, outcomes={"t/test_c.py::ok": "failure"})
+    owner = next(m for m in manifests if "t/test_c.py::ok" in json.loads(m.read_text())["assigned"])
+    index = json.loads(owner.read_text())["index"]
+    _with_cases(owner, '<testcase classname="t.test_c" name="ok" time="0.1"><error message="failed on teardown with &quot;RuntimeError: td&quot;">x</error></testcase>')
+    problems = ps.merge(2, manifests, RUN).problems
+    assert not any("reported" in p for p in problems)
+    assert f"shard {index}: failure: t/test_c.py::ok" in problems
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("", '<error message="failed on teardown with &quot;x&quot;">x</error>'),  # a pass, then a teardown error
+        ('<failure message="boom">x</failure>', '<failure message="boom">x</failure>'),  # two failures
+        ('<failure message="boom">x</failure>', ""),  # a failure, then a pass
+    ],
+    ids=["pass-then-teardown", "two-failures", "failure-then-pass"],
+)
+def test_other_pairs_of_records_are_two_runs(tmp_path, first, second):
+    manifests = _shards(tmp_path)
+    record = json.loads(manifests[0].read_text())
+    nodeid = record["assigned"][0]
+    classname, name = ps.junit_key(nodeid)
+    others = {n: (0.1, NODEIDS[n]) for n in record["assigned"][1:]}
+    pair = f'<testcase classname="{classname}" name="{name}" time="0.1">{first}</testcase><testcase classname="{classname}" name="{name}" time="0.1">{second}</testcase>'
+    _rehash(manifests[0], _junit(others).replace("</testsuite>", pair + "</testsuite>"))
+    assert f"shard 0: reported 2 times: {nodeid}" in ps.merge(2, manifests, RUN).problems
+
+
+def test_a_manifest_of_another_run_does_not_stand_in_for_a_shard(tmp_path):
+    manifests = _shards(tmp_path)
+    # Shard 1's manifest and report are an earlier run's, left in the directory.
+    _edit(manifests[1], run_id="abc123-41-1")
+    problems = ps.merge(2, manifests, RUN).problems
+    assert f"shard 1: {manifests[1]} is a manifest of run 'abc123-41-1', not of this run {RUN!r}" in problems
+    assert any(p.startswith("shard 1: no manifest of this run") for p in problems)
+    # An old manifest without a run identity is refused too.
+    _edit(manifests[1], run_id=None)
+    assert any(p.startswith("shard 1: no manifest of this run") for p in ps.merge(2, manifests, RUN).problems)
+
+
+def test_the_report_is_found_relative_to_its_manifest(tmp_path):
+    manifests = _shards(tmp_path)
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "manifests").mkdir()
+    moved = []
+    for m in manifests:
+        record = json.loads(m.read_text())
+        (tmp_path / record["junit"]["path"]).rename(tmp_path / "reports" / record["junit"]["path"])
+        record["junit"]["path"] = f"../reports/{record['junit']['path']}"
+        target = tmp_path / "manifests" / m.name
+        target.write_text(json.dumps(record))
+        m.unlink()
+        moved.append(target)
+    assert ps.merge(2, moved, RUN).problems == []
 
 
 # --- Through pytest ---------------------------------------------------------
@@ -298,6 +377,18 @@ def suite(tmp_path):
     return root
 
 
+def _shard(root: Path, shards: int, index: int, run_id: str = RUN, manifest: str = "out/s{}.json", report: str = "out/s{}.xml", *args: str) -> subprocess.CompletedProcess:
+    """Run one shard of the suite with a manifest and a report."""
+    return _pytest(
+        root, "-q", "--shards", str(shards), "--shard-index", str(index), "--shard-run-id", run_id,
+        "--shard-manifest", manifest.format(index), f"--junitxml={report.format(index)}", *args,
+    )  # fmt: skip
+
+
+def _merge(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(TOOLS / "pytest_shard.py"), "merge", *args], cwd=cwd, capture_output=True, text=True)
+
+
 def _pytest(root: Path, *args: str) -> subprocess.CompletedProcess:
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(TOOLS), os.environ.get("PYTHONPATH", "")])}
     return subprocess.run(
@@ -322,17 +413,12 @@ def test_sharded_runs_merge_into_the_unsharded_outcomes(suite, xdist):
         run = _pytest(
             suite, "-q", *xdist, "--shards", "3", "--shard-index", str(index),
             "--shard-durations", "out/reference.xml",
-            "--shard-manifest", f"out/s{index}.json", f"--junitxml=out/s{index}.xml",
+            "--shard-run-id", RUN, "--shard-manifest", f"out/s{index}.json", f"--junitxml=out/s{index}.xml",
         )  # fmt: skip
         assert run.returncode == 0, run.stdout + run.stderr
         assert f"shard {index} of 3 (by module)" in run.stdout
         manifests.append(f"out/s{index}.json")
-    merged = subprocess.run(
-        [sys.executable, str(TOOLS / "pytest_shard.py"), "merge", "--shards", "3", "--out", "out/merged.xml", "--reference", "out/reference.xml", *manifests],
-        cwd=suite,
-        capture_output=True,
-        text=True,
-    )
+    merged = _merge(suite, "--shards", "3", "--run-id", RUN, "--out", "out/merged.xml", "--reference", "out/reference.xml", *manifests)
     assert merged.returncode == 0, merged.stdout + merged.stderr
     assert "against out/reference.xml: 0 differences" in merged.stdout
     assert "all shards: 12 passed, 1 skipped, 1 xfail" in merged.stdout
@@ -348,21 +434,15 @@ def test_a_failure_on_one_shard_fails_that_shard_and_the_merge(suite):
     (suite / "test_c.py").write_text("def test_c(): assert False\n")
     codes = []
     for index in range(2):
-        run = _pytest(suite, "-q", "--shards", "2", "--shard-index", str(index), "--shard-manifest", f"out/s{index}.json", f"--junitxml=out/s{index}.xml")
-        codes.append(run.returncode)
+        codes.append(_shard(suite, 2, index).returncode)
     assert sorted(codes) == [0, 1]
-    merged = subprocess.run(
-        [sys.executable, str(TOOLS / "pytest_shard.py"), "merge", "--shards", "2", "out/s0.json", "out/s1.json"],
-        cwd=suite,
-        capture_output=True,
-        text=True,
-    )
+    merged = _merge(suite, "--shards", "2", "--run-id", RUN, "out/s0.json", "out/s1.json")
     assert merged.returncode == 1
     assert "failure: test_c.py::test_c" in merged.stderr
 
 
 def test_an_empty_shard_passes_and_still_reports_its_plan(suite):
-    run = _pytest(suite, "-q", "--shards", "9", "--shard-index", "8", "--shard-manifest", "out/s8.json", "--junitxml=out/s8.xml")
+    run = _shard(suite, 9, 8)
     assert run.returncode == 0, run.stdout + run.stderr
     record = json.loads((suite / "out/s8.json").read_text())
     assert record["assigned"] == [] and record["collected"] == 14 and record["exitstatus"] == 0
@@ -381,8 +461,11 @@ def test_an_empty_collection_still_exits_5(suite):
         (["--shards", "0", "--shard-index", "0"], "--shards must be at least 1"),
         (["--shard-index", "0"], "--shard-index needs --shards"),
         (["--shards", "2", "--shard-index", "0", "--shard-durations", "nope.xml"], "no such file: nope.xml"),
+        (["--shards", "2", "--shard-index", "0", "--shard-manifest", "s.json"], "--shard-manifest needs --shard-run-id"),
+        (["--shards", "2", "--shard-index", "0", "--shard-run-id", "a b"], "--shard-run-id: 'a b' is not"),
+        (["--shard-run-id", "r1"], "--shard-run-id needs --shards"),
     ],
-    ids=["no-index", "index-too-high", "no-shards", "index-alone", "no-durations-file"],
+    ids=["no-index", "index-too-high", "no-shards", "index-alone", "no-durations-file", "manifest-without-run-id", "bad-run-id", "run-id-alone"],
 )
 def test_usage_errors(suite, args, message):
     run = _pytest(suite, *args)
@@ -408,3 +491,57 @@ def test_plan_prints_each_shard_count_from_collect_only_output(tmp_path, capsys)
     assert "| 1 | 5 | 5 | 5 | 1.000 |" in out
     assert "| 2 | 4, 1 | 4 | 5 | 1.600 |" in out
     assert "2 of 3 tests have a recorded duration" in out
+
+
+def test_a_failed_test_whose_teardown_fails_is_reported_once_by_the_merge(suite):
+    (suite / "test_c.py").write_text(
+        "import pytest\n"
+        "@pytest.fixture\n"
+        "def bad():\n    yield\n    raise RuntimeError('td')\n"
+        "def test_c(bad): assert False\n"
+        "def test_c_pass(bad): pass\n"
+    )
+    for index in range(2):
+        _shard(suite, 2, index)
+    merged = _merge(suite, "--shards", "2", "--run-id", RUN, "out/s0.json", "out/s1.json")
+    assert merged.returncode == 1
+    assert "failure: test_c.py::test_c\n" in merged.stderr
+    assert "error: test_c.py::test_c_pass\n" in merged.stderr
+    assert "reported" not in merged.stderr
+
+
+def test_an_earlier_runs_manifest_in_a_reused_directory_fails_the_merge(suite):
+    for index in range(2):
+        assert _shard(suite, 2, index, run_id="run-1").returncode == 0
+    assert _merge(suite, "--shards", "2", "--run-id", "run-1", "out/s0.json", "out/s1.json").returncode == 0
+    # The next attempt, in the same directory: shard 0 runs, shard 1 never starts.
+    assert _shard(suite, 2, 0, run_id="run-2").returncode == 0
+    merged = _merge(suite, "--shards", "2", "--run-id", "run-2", "out/s0.json", "out/s1.json")
+    assert merged.returncode == 1
+    assert "out/s1.json is a manifest of run 'run-1', not of this run 'run-2'" in merged.stderr
+    assert "shard 1: no manifest of this run" in merged.stderr
+    # Shards of two different attempts do not merge under either one.
+    assert _merge(suite, "--shards", "2", "--run-id", "run-1", "out/s0.json", "out/s1.json").returncode == 1
+
+
+def test_a_shard_cancelled_after_it_started_leaves_no_manifest(suite):
+    assert _shard(suite, 2, 1, run_id="run-1").returncode == 0
+    assert (suite / "out/s1.json").exists()
+    # The next attempt's shard 1 is killed before pytest finishes.
+    (suite / "conftest.py").write_text("import os\ndef pytest_collection_finish(session): os._exit(9)\n")
+    assert _shard(suite, 2, 1, run_id="run-2").returncode == 9
+    assert not (suite / "out/s1.json").exists()
+
+
+def test_a_manifest_and_its_report_in_different_directories_merge(suite, tmp_path):
+    for index in range(2):
+        run = _shard(suite, 2, index, RUN, "manifests/s{}.json", "reports/junit/s{}.xml")
+        assert run.returncode == 0, run.stdout + run.stderr
+    record = json.loads((suite / "manifests/s0.json").read_text())
+    assert record["junit"]["path"] == "../reports/junit/s0.xml"
+    # From another directory, and after the whole tree has moved.
+    moved = tmp_path / "moved"
+    suite.rename(moved)
+    merged = _merge(tmp_path, "--shards", "2", "--run-id", RUN, "moved/manifests/s0.json", "moved/manifests/s1.json")
+    assert merged.returncode == 0, merged.stdout + merged.stderr
+    assert "all shards: 12 passed, 1 skipped, 1 xfail" in merged.stdout

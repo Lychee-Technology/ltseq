@@ -75,20 +75,52 @@ milliseconds so that every platform computes the same plan.
 sends its assignment to the controller, which writes the manifest. xdist
 already refuses workers whose collections differ.
 
-**The merge.** Each shard writes a manifest (`--shard-manifest`): its
-index, the plan's inputs and their digests, the node IDs it was assigned,
-its exit status and the SHA-256 of the JUnit report its run wrote.
-`pytest_shard.py merge --shards N` fails unless every shard 0..N−1 left a
-manifest, all manifests describe the same collection and plan, the
-assignments are disjoint and together are the whole collection, each
-shard's report is its run's own and holds exactly its assigned tests, and
-every shard exited 0. A shard that never started, was cancelled or crashed
-before pytest finished leaves no manifest and fails the merge by name; a
-failing test fails it with the test's node ID. The merge writes one JUnit
+**The merge.** Each shard writes a manifest (`--shard-manifest`): the
+run's identity, its index, the plan's inputs and their digests, the node
+IDs it was assigned, its exit status, and the path (relative to the
+manifest's directory) and SHA-256 of the JUnit report its run wrote.
+`pytest_shard.py merge --shards N --run-id RUN` fails unless every shard
+0..N−1 left a manifest of run RUN, all manifests describe the same
+collection and plan, the assignments are disjoint and together are the
+whole collection, each shard's report is its run's own and holds exactly
+its assigned tests, each reported once, and every shard exited 0. A shard
+that never started, was cancelled or crashed before pytest finished
+leaves no manifest of the run and fails the merge by name; a failing test
+fails it with the test's node ID. The merge writes one JUnit
 report holding every shard's test suites, which `check_platform_skips.py`
 and `ci_baseline.py` read as they read the unsharded report, and with
 `--reference` it compares every test's outcome and skip or xfail reason
 with an unsharded run's report, as `xdist_bench.py compare` does.
+
+**The run identity.** Every shard is given `--shard-run-id RUN`, required
+with a manifest, and the merge `--run-id RUN`. RUN is the caller's: one
+value for all the shards of one attempt and a new one for every attempt,
+for instance the commit with the CI run's id and attempt number
+(`<sha>-<run id>-<attempt>`). The digests prove that the shards planned
+alike, not that they ran now or ran this code: a test changed without
+changing its node ID leaves the collection's digest as it was. So a
+directory reused after an earlier run could otherwise hand the merge that
+run's manifest and report for a shard that was cancelled or never started
+this time. With the run identity, an earlier run's manifest is refused by
+name and its shard counts as missing. A shard also deletes the manifest
+at its `--shard-manifest` path when it starts, so a shard cancelled
+before it finishes leaves none. A re-run of only some shards, as GitHub's
+"re-run failed jobs" does under a new attempt number, therefore fails
+the merge: every shard of an attempt must run in it.
+
+**Where the report is.** The manifest records the report's path relative
+to the manifest's own directory (`--junitxml` and `--shard-manifest` may
+name different directories), and the merge looks for it there, whatever
+directory the merge runs in. Moving the files keeps them mergeable as long
+as the report stays at the same place relative to its manifest.
+
+**Each test reported once.** A test whose report holds two records fails
+the merge as run twice, with one exception: pytest's `junitxml` writes a
+test whose call failed and whose teardown then failed too as two records,
+the failure and then a record holding only the error `failed on teardown
+with …`. That pair counts as one run (it fails the merge anyway, as a
+failure). A teardown error after a pass, a skip or an xfail stays one
+record, so two passing records are always a repeated run.
 
 A report is matched to the assignment by the class name and name pytest's
 `junitxml` writes, computed forward from each node ID
@@ -179,7 +211,8 @@ What the runs show:
   shard of three was killed before it finished, when the session running it
   hit a time limit. Merging the other two failed with `shard 2: no manifest
   (the shard was cancelled, failed before pytest finished, or did not
-  run)`, and comparing their 20,357 tests with the unsharded run listed the
+  run)` (the merge's wording at the time; it now says `no manifest of this
+  run`), and comparing their 20,357 tests with the unsharded run listed the
   5,145 missing ones. The shard was then run again from the start; the
   table holds that run.
 - **Shards that planned from different collections fail the merge, even
@@ -261,7 +294,10 @@ exists:
   Linux once #436's worker policy is verified (the measurements here
   assume it), with a merge job per entry that runs `pytest_shard.py merge`
   and uploads the merged report under the artifact name `platform-skips`
-  reads today, so that job is unchanged.
+  reads today, so that job is unchanged. Every shard and the merge job
+  would take the same `--shard-run-id` / `--run-id`, such as
+  `${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}`, so
+  that artifacts of an earlier attempt cannot stand in for a shard.
 - **Two shards first.** They gave nearly all the gain per added runner
   that the local runs show; three and four add a shard each for less.
 
