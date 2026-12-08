@@ -132,11 +132,18 @@ jobs:
       - name: Run pyright on typecheck tests
         run: uv run --no-sync pyright py-ltseq/typecheck_tests
 
+      # The runner's CPUs: the worker count below assumes 4, and runs of the
+      # same commit have differed by 20 minutes, which this line lets a
+      # later reader attribute (or not) to the hardware.
+      - name: Describe the runner's CPUs
+        run: echo "runner-cpus: $(nproc) $(lscpu | sed -n 's/^Model name: *//p')"
+
       # The report is the reference the macOS run's skips are checked
       # against (platform-skips). The report's per-test times and the 50
-      # slowest tests in the log are the suite's profile (#434).
+      # slowest tests in the log are the suite's profile (#434). One worker
+      # per CPU of ubuntu-latest, with work stealing (docs/CI_PARALLEL_TESTS.md).
       - name: Run tests
-        run: uv run --no-sync pytest py-ltseq/tests/ -v -rs --durations=50 --junitxml=pytest-results.xml
+        run: uv run --no-sync pytest py-ltseq/tests/ -n 4 --dist worksteal -v -rs --durations=50 --junitxml=pytest-results.xml
 
       - name: Upload the test report
         if: ${{ !cancelled() }}
@@ -287,8 +294,12 @@ jobs:
       # Linux run's: Linux-only tests (/proc descriptor links, POSIX ACLs,
       # the LD_PRELOAD shim, mount namespaces) skip here with a reason that
       # names Linux, and no other test may skip only here.
+      - name: Describe the runner's CPUs
+        run: echo "runner-cpus: $(sysctl -n hw.logicalcpu) $(sysctl -n machdep.cpu.brand_string)"
+
+      # One worker per core of macos-15 (3), as on Linux.
       - name: Run tests
-        run: uv run --no-sync pytest py-ltseq/tests/ -v -rs --durations=50 --junitxml=pytest-results.xml
+        run: uv run --no-sync pytest py-ltseq/tests/ -n 3 --dist worksteal -v -rs --durations=50 --junitxml=pytest-results.xml
 
       - name: Upload the test report
         if: ${{ !cancelled() }}
