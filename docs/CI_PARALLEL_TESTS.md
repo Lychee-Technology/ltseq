@@ -66,6 +66,10 @@ The whole run took 42 and 39 minutes from its first job's start to its
 last job's end, against 77 for the serial run. A Linux job is still the
 last to finish.
 
+These times are of the debug build. The same PR then compiled the
+dependencies with optimization, which cut each parallel run to 5–8 min
+(`docs/CI_TEST_PROFILE.md`, "Adopted in #472").
+
 What this shows and does not:
 
 - On the EPYC 7763 the speed-up is 1.65–1.94, below the 2.3–2.7 of the
