@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Ask a question or propose an idea
+    url: https://github.com/Lychee-Technology/ltseq/discussions
+    about: Questions go to Q&A and ideas to Ideas in Discussions. Issues are for bugs.
+  - name: Report a security vulnerability
+    url: https://github.com/Lychee-Technology/ltseq/security/advisories/new
+    about: Report vulnerabilities privately here, never in a public issue or discussion. See SECURITY.md.

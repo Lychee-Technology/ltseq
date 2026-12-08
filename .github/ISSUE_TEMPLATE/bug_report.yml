@@ -1,0 +1,85 @@
+name: Bug report
+description: A wrong result, a crash, or a failed install or build.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying LTSeq. A report we can reproduce gets fixed; each field below is something we need to reproduce yours.
+
+        **Security vulnerabilities do not go here.** Report them privately through the [advisory form](https://github.com/Lychee-Technology/ltseq/security/advisories/new) (see `SECURITY.md`). Questions and ideas go to [Discussions](https://github.com/Lychee-Technology/ltseq/discussions).
+  - type: input
+    id: version
+    attributes:
+      label: LTSeq version
+      description: 'The output of `python -c "import ltseq; print(ltseq.__version__)"`. For a source build, also give the commit (`git rev-parse HEAD`).'
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - macOS
+        - Windows, in WSL2
+        - Other (say which below)
+    validations:
+      required: true
+  - type: input
+    id: os-details
+    attributes:
+      label: OS version and CPU
+      description: The distribution or macOS version, and the CPU architecture (`uname -m`). In WSL2, say whether the files are under `~` or on a Windows drive (`/mnt/c`).
+      placeholder: "Ubuntu 24.04, x86_64"
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      description: The output of `python --version`.
+      placeholder: "Python 3.13.5"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install method
+      options:
+        - Wheel from PyPI (pip or uv)
+        - Built from source (maturin develop, or pip install from a checkout or sdist)
+        - Other (say which below)
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: The smallest self-contained program that shows the problem. Build the input inline (for example with `pyarrow.table(...)`) or attach a small file. For an install or build failure, give the commands you ran and the full error.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected output
+      description: What you expected the program to print or return.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual output
+      description: What it printed or returned, including the full traceback if it raised.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Anything else that matters, such as the data's size, its file format, or whether it worked in an earlier version.
+    validations:
+      required: false
