@@ -27,7 +27,6 @@ PLATFORMS = [
     ("ubuntu-24.04", "x86_64", "2_28"),
     ("ubuntu-24.04-arm", "aarch64", "2_28"),
     ("macos-15", "aarch64", None),
-    ("macos-15-intel", "x86_64", None),
 ]
 PYTHONS = ["3.13", "3.14", "3.15"]
 

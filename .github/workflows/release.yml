@@ -121,8 +121,9 @@ jobs:
         platform:
           - { os: ubuntu-24.04, target: x86_64, manylinux: "2_28" }
           - { os: ubuntu-24.04-arm, target: aarch64, manylinux: "2_28" }
+          # Apple Silicon only: Intel macOS was dropped before the first
+          # release (#481).
           - { os: macos-15, target: aarch64 }
-          - { os: macos-15-intel, target: x86_64 }
     uses: ./.github/workflows/release-platform.yml
     with:
       os: ${{ matrix.platform.os }}
