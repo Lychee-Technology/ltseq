@@ -298,7 +298,9 @@ logs
 ([comment on #443](https://github.com/Lychee-Technology/ltseq/issues/443#issuecomment-7544307641)).
 It has three attempts, and attempts 2 and 3 re-ran only failed jobs.
 The counts are of `test_gil_release.py`'s 19 tests, the 18 heartbeat
-tests and one other, in each abi3 test job:
+tests and one other, in each abi3 test job. The comment says three of
+"the twelve" passed only on a re-run; its table, below, lists the eight
+test jobs, and the twelve include the four wheel builds:
 
 | abi3 test job | Attempt 1 | Re-run (attempt 2) |
 | --- | --- | --- |
