@@ -21,6 +21,7 @@ The rewrite must:
   ltseq, the standard library and installed packages are not checked (#185).
 """
 
+import dis
 import functools
 import importlib.util
 import os
@@ -36,6 +37,7 @@ import pytest
 from ltseq import LTSeq
 from ltseq.expr.base import if_else, log
 from ltseq.expr.transforms import (
+    _CONSTANT_LOAD_OPNAMES,
     _NULL_CHECK_HELPER,
     _tests_identity_with_none,
     _transform_lambda_for_none_checks,
@@ -1175,3 +1177,35 @@ class TestCalledHelpers:
         with pytest.raises(TypeError, match=r"'.*absent' \(reached by name from"):
             t.filter(lambda r: check(r) or (r.a > 1))
         assert touched == []
+
+
+class TestNoneLoadOpcodes:
+    """The detection reads bytecode, whose opcodes change between CPython
+    versions: 3.15 loads ``None`` with ``LOAD_COMMON_CONSTANT``, and missing
+    it let an unrewritten check run as a constant ``False`` (#477). These run
+    on whichever interpreter runs the suite."""
+
+    @pytest.mark.parametrize(
+        "check",
+        [
+            lambda r: r.a is None,
+            lambda r: r.a is not None,
+            lambda r: None is r.a,
+            lambda r: (r.a > 0) | (r.a is None),
+        ],
+        ids=["is", "is_not", "reversed", "in_expression"],
+    )
+    def test_the_none_load_is_an_opcode_the_detection_reads(self, check):
+        instructions = dis.get_instructions(check)
+        loads = [i.opname for i in instructions if i.opname.startswith("LOAD") and i.argval is None]
+        assert loads, "no instruction loads None"
+        assert set(loads) <= _CONSTANT_LOAD_OPNAMES, loads
+        assert _tests_identity_with_none(check.__code__)
+
+    def test_an_unrewritable_check_in_an_expression_is_rejected(self, t):
+        def pred(r, k):
+            return (r.a > 0) | (r.b is None)
+
+        with pytest.raises(TypeError, match=r"could not rewrite"):
+            t.filter(functools.partial(pred, k=1))
+

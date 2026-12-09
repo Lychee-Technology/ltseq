@@ -33,6 +33,11 @@ _FUTURE_FLAGS = functools.reduce(
 # branch condition (``if``, conditional expressions).
 _NONE_JUMP_OPNAMES = frozenset({"POP_JUMP_IF_NONE", "POP_JUMP_IF_NOT_NONE"})
 
+# Opcodes that load the ``None`` constant: ``LOAD_CONST`` up to 3.14, and
+# from 3.15 ``LOAD_COMMON_CONSTANT``, which loads a fixed set of common
+# values (#477). Missing one lets an unrewritten ``is None`` through.
+_CONSTANT_LOAD_OPNAMES = frozenset({"LOAD_CONST", "LOAD_COMMON_CONSTANT"})
+
 
 def _null_check(value: Any, negate: bool) -> Any:
     """Runtime target of a rewritten ``x is None`` / ``x is not None``.
@@ -365,7 +370,7 @@ def _tests_identity_with_none(code: types.CodeType) -> bool:
     none_loads = [
         instr.positions
         for instr in instructions
-        if instr.opname == "LOAD_CONST" and instr.argval is None
+        if instr.opname in _CONSTANT_LOAD_OPNAMES and instr.argval is None
     ]
     if any(
         _may_be_operand_of(none_load, instr.positions)
