@@ -449,3 +449,24 @@ jobs:
           line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git) ref=$GITHUB_REF sha=$GITHUB_SHA"
           echo "$line"
           echo "\`$line\`" >> "$GITHUB_STEP_SUMMARY"
+
+  ci-gate:
+    # The one check a ruleset would require for this workflow (#442,
+    # docs/CI_CHANGE_AWARE.md). It needs every other job and runs whatever
+    # they ended with, so it reports on every run: it passes only when each
+    # of them succeeded, and fails when one failed, was cancelled, was
+    # skipped or is missing from its results. A required check on a job
+    # that was skipped would pass on GitHub; this gate never lets a job that
+    # did not run count as passing. No job is skipped on any change, so the
+    # gate allows no skip (--may-skip). test_ci_gate.py checks that its two
+    # lists name every other job of the workflow, and nothing else.
+    needs: [build-and-test, macos, platform-skips, memory-harness]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 tools/ci_gate.py --expect build-and-test macos platform-skips memory-harness
