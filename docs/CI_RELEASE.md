@@ -216,6 +216,12 @@ wheels only, and every other run builds the abi3-py313 experiment beside
 them, non-gating. This change does not switch the release to abi3, and
 nothing below accepts abi3.
 
+This section records the OD-L3 evidence: the runs, their attempts, which
+jobs passed, whether the heartbeat tests ran, and what the evidence cannot
+show. It does not judge whether OD-L3's criterion is met. That judgment,
+and the switch itself, belong to #476 (draft PR #479) and the owner
+([owner decision on #443, 2026-12-09](https://github.com/Lychee-Technology/ltseq/issues/443#issuecomment-7544307641)).
+
 **The criterion.** #328 (owner decision OD-L3, 2026-10-21) allows one
 abi3 wheel per target only if, on every target, the `abi3-py313` wheel
 builds, installs into clean 3.13 and 3.14 environments, imports, and
@@ -242,21 +248,25 @@ passed in all eight abi3 test jobs, but the suite failed in five of eight:
   abi3 jobs and no `cp` job. One run per kind, so not evidence that abi3
   is slower, but #328 says it has to be checked before abi3 can be chosen.
 
-**What happened since, not recorded on #328.** The Release workflow's
-pull-request runs after that one, read from GitHub's jobs API (latest
-attempt of each run; the job logs need a token and were not read, so the
-failing tests are not named from them, only the failing step, `Run
-tests`). The last column is read from each run's head commit, not from the
-run: whether its `test_gil_release.py` carries the `pytest.mark.skip` that
-commit `5153023` (2026-12-04 06:20 UTC, #460) put on all 18 heartbeat
-tests, the file's timing tests, leaving one of its 19 tests to run.
+**Pull-request runs since then.** The Release workflow's pull-request runs
+after that one, read from GitHub's jobs API. A run's jobs are read from its
+latest attempt. A re-run of failed jobs carries the jobs that passed
+earlier into the new attempt, so a job counted as passed may have passed
+only on a re-run, and an earlier attempt's failures do not show. The job
+logs need a token and were not read for this page, so the failing tests
+are not named from them, only the failing step, `Run tests`; the operator
+read the logs of run 46544448413 (below). The last column is read from
+each run's head commit, not from the run: whether its
+`test_gil_release.py` carries the `pytest.mark.skip` that commit
+`5153023` (2026-12-04 06:20 UTC, #460) put on all 18 heartbeat tests, the
+file's timing tests, leaving one of its 19 tests to run.
 
 | Run | Head | abi3 jobs passed | Failed jobs | Heartbeat tests |
 | --- | --- | --- | --- | --- |
 | 46379139300 (attempt 2) | `6892622e596b` | 11 / 12 | abi3 macos-15 3.14 | ran |
 | 46540892922 | `95c02d639d9d` | 10 / 12 | abi3 macos-15 3.13, 3.14; cp macos-15 3.13; cp ubuntu-24.04-arm 3.13 | ran |
 | 46544080111 | `5153269e21de` | 9 / 12 | abi3 macos-15 3.13, ubuntu-24.04 3.13, ubuntu-24.04-arm 3.14; cp macos-15 3.13, ubuntu-24.04-arm 3.13, 3.14 | ran |
-| 46544448413 (attempt 3) | `f28d1f3ea7b2` | 12 / 12 | cp macos-15 3.13 | ran |
+| 46544448413 (attempt 3) | `f28d1f3ea7b2` | 12 / 12, 3 of them only on a re-run | cp macos-15 3.13 | ran |
 | 47238022522 | `a7f7abae1b9a` | 9 / 12 | abi3 ubuntu-24.04-arm 3.13, 3.14, macos-15 3.14; cp macos-15 3.14, ubuntu-24.04-arm 3.14 | ran |
 | 47238744563 | `dfecd8787a19` | 9 / 12 | abi3 ubuntu-24.04-arm 3.13, 3.14, macos-15 3.13; cp ubuntu-24.04-arm 3.13 | ran |
 | 47252867564 | `7e2b3b3b06ec` | 11 / 12 | abi3 macos-15 3.14; cp macos-15 3.13, 3.14 | ran |
@@ -276,50 +286,71 @@ skip in any listed head's suite: `git grep -nE 'mark\.skip\(|mark\.xfail\('
 <head> -- py-ltseq/tests` finds nothing else that runs (the `xfail` in
 `test_pytest_shard.py` is in a sample suite that test writes out). The
 other skips are `skipif` and `importorskip`, which depend on the platform
-or on installed packages, not on the kind of wheel. A run counts toward
-the criterion only if its head passes that check.
+or on installed packages, not on the kind of wheel.
 
-**Findings.**
+**Run 46544448413, from its job logs.** The operator read this run's job
+logs
+([comment on #443](https://github.com/Lychee-Technology/ltseq/issues/443#issuecomment-7544307641)).
+It has three attempts, and attempts 2 and 3 re-ran only failed jobs.
+The counts are of `test_gil_release.py`'s 19 tests, the 18 heartbeat
+tests and one other, in each abi3 test job:
 
-- The passing runs and the skip begin at the same commit. Every run whose
-  head ran the heartbeat tests had a failed test job, abi3 or `cp`; every
-  run whose head skips them passed. abi3 and `cp` failed in the same step
-  on the same platforms (macOS arm64 and Linux arm64) in the same runs. The
-  operator's reading of the logs, recorded on #328
+| abi3 test job | Attempt 1 | Re-run (attempt 2) |
+| --- | --- | --- |
+| ubuntu-24.04 3.13, 3.14 | 19/19 passed | — |
+| macos-15-intel 3.13, 3.14 | 19/19 passed | — |
+| macos-15 3.13 | 19/19 passed | — |
+| macos-15 3.14 | 17/19; failed `test_delete_row_releases_gil`, `test_insert_row_releases_gil` | 19/19 passed |
+| ubuntu-24.04-arm 3.13 | 18/19; failed `test_is_subset_releases_gil` | 19/19 passed |
+| ubuntu-24.04-arm 3.14 | 18/19; failed `test_is_subset_releases_gil` | 19/19 passed |
+
+So every abi3 test job of this run passed the full suite, the heartbeat
+tests included, in some attempt: nine in the first attempt, three only on
+a re-run. `test (cp, macos-15, 3.13)` failed in all three attempts. The
+operator names the failures as the timing floors that #460 describes, in
+both kinds.
+
+**What the evidence shows, and what it cannot.**
+
+- A passing heartbeat test is positive evidence that the call released
+  the GIL: another thread ticked at least `MIN_TICKS` (5) times during a
+  call of at least `MIN_ELAPSED_S` (30 ms). A failing one is not evidence
+  that the GIL was held; a call shorter than the floor fails without
+  saying anything about the GIL, as the #328 run's abi3 jobs did at
+  28–29 ms. In run 46544448413 the abi3 wheels passed every heartbeat
+  test on all four targets and both Python versions, three of the twelve
+  jobs only on a re-run after a heartbeat failure.
+- Both kinds failed the floors in that run: three abi3 jobs in the first
+  attempt, then passing on a re-run, and one `cp` job in all three
+  attempts. One run cannot tell whether abi3 fails the floors more often
+  than `cp`, and no timing of the abi3 jobs against the `cp` ones was
+  compared.
+- In every other listed run whose head runs the heartbeat tests, at least
+  one test job, abi3 or `cp`, failed in the latest attempt. Their logs
+  were not read for this page, so it cannot tell an abi3 regression from a
+  flaky test both kinds share in them. The operator's reading of the logs,
+  recorded on #328
   ([comment](https://github.com/Lychee-Technology/ltseq/issues/328#issuecomment-7542447171)),
   names a heartbeat test as every failure since 2026-11-30, with `cp`
-  failing as often as abi3; this page did not read the logs, but the job
-  results agree with it.
-- So the eight passing runs do not meet the experiment's criterion. It
-  asks for the full suite, and those runs left out the 18 heartbeat tests,
-  the tests in which the #328 run's only abi3-specific failures were. They
+  failing as often as abi3; the job results agree with it.
+- The eight runs whose heads skip the heartbeat tests all passed. They
   show that the abi3 wheels build, install into clean 3.13 and 3.14
   environments, import, and pass the Quickstart and the rest of the suite
-  on all four targets. They show nothing about whether the abi3 extension
-  releases the GIL, or by what margin.
-- The GIL timing margin that #328 asked to be checked is still unchecked,
-  and cannot be checked with the heartbeat tests while they are skipped.
-  #460 is to replace the timing with a deterministic check in the kernel;
-  until an abi3 run passes that check, or the heartbeat tests, on every
-  target, no run meets the criterion.
-- Acceptance needs more besides: the results recorded on #328, as the
-  criterion requires; a decision on the free-threaded builds (3.13t,
-  3.14t), which an abi3 wheel cannot serve; and the owner's explicit
-  acceptance, which has not been given.
+  on all four targets. They show nothing about the heartbeat tests.
+- The skip is read from the head commit a run tested; a run made with a
+  modified test step would not show in it. Every run listed is a
+  pull-request run of some branch, not of `main`.
 
-**Limitations.** This review reads the runs' job conclusions and their
-head commits, not their logs, so it names no failing test after
-2026-11-30 from its own reading and cannot tell an abi3 regression from a
-flaky test both kinds share. The skip is read from the head commit a run
-tested; a run made with a modified test step would not show in it. Every
-run listed is a pull-request run of some branch, not of `main`. No timing
-of the abi3 jobs against the `cp` ones was compared.
+**Decided elsewhere.** Whether any of these runs meets OD-L3's criterion,
+and whether a pass on a re-run counts toward it, is for #476 and the
+owner. Whatever that judgment, the criterion asks for the result and its
+CI links to be recorded on #328, and switching needs a decision on the
+free-threaded builds (3.13t, 3.14t), which an abi3 wheel cannot serve, and
+the owner's explicit acceptance, which has not been given.
 
-**Decision for this change.** The release keeps cp313 and cp314 wheels.
-Switching to abi3 needs a run in which the abi3 wheels pass the full
-suite, the GIL check included, on every target, the results recorded on
-#328, and the owner's explicit acceptance; it would be a separate change
-to the `kind` list and to what a tag publishes.
+**Decision for this change.** The release keeps cp313 and cp314 wheels,
+because abi3 has not been accepted. Switching to abi3 is #476, a separate
+change to the `kind` list and to what a tag publishes.
 
 ## Left for other issues
 
