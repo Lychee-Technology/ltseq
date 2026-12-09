@@ -45,6 +45,7 @@ LTSeq is a sequence-oriented data processing library with a Rust core and Python
 - Rust core: DataFusion 56.0 (SQL engine), Apache Arrow (columnar format), PyO3 0.29 (Python bindings)
 - Python layer: thin wrapper with an expression DSL and mixin-based API organization
 - Build system: Maturin compiles the Rust extension for Python
+- Rust toolchain: follows DataFusion. A PR that upgrades DataFusion also sets our Rust toolchain to the channel in DataFusion's `rust-toolchain.toml` at that release's tag (1.99.1 for 56.0.0). DataFusion's CI builds that release with that compiler, and the toolchain then changes only in a PR made to change it. Pinning it in our own `rust-toolchain.toml` is #473.
 
 ### Code organization
 
