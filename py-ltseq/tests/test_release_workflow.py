@@ -1,13 +1,13 @@
-"""The release workflow's job graph: one pipeline per kind and platform (#443).
+"""The release workflow's job graph: one pipeline per platform (#443).
 
-release.yml builds the sdist, then calls release-platform.yml once per kind
-and platform; each call builds that platform's wheels and tests them, so a
-platform's tests wait for its own wheels only. The publish jobs wait for
-every call. These tests read the two files as text and hold that graph and
-what the release relies on: every platform and Python version, the abi3
-experiment's non-gating jobs and the guard that skips its tests when its
-wheels were not uploaded, the artifact names the publish jobs download,
-and no publishing outside release.yml. They cannot replace a run on GitHub
+release.yml builds the sdist, then calls release-platform.yml once per
+platform; each call builds that platform's abi3 wheel (#476) and tests it,
+so a platform's tests wait for its own wheel only. The publish jobs wait
+for every call. These tests read the two files as text and hold that graph
+and what the release relies on: every platform and Python version, one
+abi3-py313 wheel per platform, no job that can fail without failing the
+run, the artifact names the publish jobs download, and no publishing
+outside release.yml. They cannot replace a run on GitHub
 (docs/CI_RELEASE.md).
 """
 
@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -28,9 +27,8 @@ PLATFORMS = [
     ("ubuntu-24.04", "x86_64", "2_28"),
     ("ubuntu-24.04-arm", "aarch64", "2_28"),
     ("macos-15", "aarch64", None),
-    ("macos-15-intel", "x86_64", None),
 ]
-KINDS = """${{ fromJSON(startsWith(github.ref, 'refs/tags/') && '["cp"]' || '["cp", "abi3"]') }}"""
+PYTHONS = ["3.13", "3.14", "3.15"]
 
 
 def uncommented(text: str) -> str:
@@ -67,18 +65,19 @@ def test_the_reader_sees_every_job():
     assert list(PLATFORM_JOBS) == ["wheels", "test"]
 
 
-def test_every_kind_and_platform_is_its_own_pipeline():
+def test_every_platform_is_its_own_pipeline():
     job = RELEASE_JOBS["platform"]
     assert key(job, "uses") == "./.github/workflows/release-platform.yml"
     assert key(job, "needs") == "sdist"
     assert re.search(r"^      fail-fast: false$", job, re.MULTILINE)
-    assert f"        kind: {KINDS}\n" in job
+    # The platform is the only dimension: no kind of wheel is left to choose.
+    assert re.findall(r"^        (\w+):", job, re.MULTILINE) == ["platform"]
     listed = re.findall(r"^          - \{ (.+) \}$", job, re.MULTILINE)
     expected = [
         f'os: {os}, target: {target}' + (f', manylinux: "{manylinux}"' if manylinux else "") for os, target, manylinux in PLATFORMS
     ]
     assert listed == expected
-    for name in ("kind", "os", "target"):
+    for name in ("os", "target"):
         assert re.search(rf"^      {name}: \$\{{\{{ matrix\.(platform\.)?{name} \}}\}}$", job, re.MULTILINE), name
     assert "      manylinux: ${{ matrix.platform.manylinux || '' }}\n" in job
 
@@ -86,7 +85,8 @@ def test_every_kind_and_platform_is_its_own_pipeline():
 def test_a_platforms_tests_wait_for_its_own_wheels_only():
     assert key(PLATFORM_JOBS["wheels"], "needs") is None
     assert key(PLATFORM_JOBS["test"], "needs") == "wheels"
-    assert re.search(r"^        python-version: \[\"3\.13\", \"3\.14\"\]$", PLATFORM_JOBS["test"], re.MULTILINE)
+    listed = re.search(r"^        python-version: \[(.+)\]$", PLATFORM_JOBS["test"], re.MULTILINE)
+    assert listed and [v.strip().strip('"') for v in listed.group(1).split(",")] == PYTHONS
     # Both run on the platform the call names; the wheels of a Linux
     # platform are built in its manylinux container.
     for job in PLATFORM_JOBS.values():
@@ -105,22 +105,38 @@ def test_publishing_waits_for_every_pipeline_and_testpypi_comes_first():
         assert key(RELEASE_JOBS[name], "if") == "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
 
 
-def test_the_publish_jobs_download_the_tested_cp_wheels():
-    upload = "name: wheels-${{ inputs.kind }}-${{ inputs.os }}"
+def test_each_platform_builds_one_abi3_py313_wheel():
+    wheels = PLATFORM_JOBS["wheels"]
+    assert "args: --release --out dist --features pyo3/abi3-py313 -i python3.13\n" in wheels
+    # The build step checks the tag, so a wheel that lost the feature fails
+    # there and not at the install on 3.14.
+    assert "ltseq-*-cp313-abi3-*.whl) ;;" in wheels
+    assert "inputs.kind" not in uncommented(PLATFORM)
+    assert re.findall(r"^      (\w+):\n        description", top_level(PLATFORM, "on"), re.MULTILINE) == ["os", "target", "manylinux"]
+
+
+def test_the_oldest_supported_python_builds_the_wheel_and_matches_the_package():
+    assert PYTHONS[0] == "3.13"
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text()
+    assert 'requires-python = ">=3.13"' in pyproject
+    for version in PYTHONS:
+        assert f'"Programming Language :: Python :: {version}",' in pyproject, version
+
+
+def test_the_publish_jobs_download_the_tested_wheels():
+    upload = "name: wheels-${{ inputs.os }}"
     assert upload in PLATFORM_JOBS["wheels"]
     assert upload in PLATFORM_JOBS["test"]
     for name in ("publish-testpypi", "publish-pypi"):
-        assert "pattern: wheels-cp-*" in RELEASE_JOBS[name]
+        assert "pattern: wheels-*" in RELEASE_JOBS[name]
 
 
-@pytest.mark.parametrize("job", ["wheels", "test"])
-def test_only_the_abi3_experiment_is_non_gating(job):
-    assert key(PLATFORM_JOBS[job], "continue-on-error") == "${{ inputs.kind == 'abi3' }}"
-
-
-def test_no_other_release_job_is_non_gating():
-    for name, job in RELEASE_JOBS.items():
-        assert "continue-on-error" not in job, name
+def test_no_release_job_is_non_gating():
+    # A failing job of either file fails the run, so the publish jobs never
+    # go ahead past a wheel that failed to build or test.
+    for text in (RELEASE, PLATFORM):
+        assert "continue-on-error" not in uncommented(text)
+    assert key(PLATFORM_JOBS["test"], "if") is None
 
 
 def test_only_release_yml_publishes():
@@ -140,63 +156,3 @@ def test_a_change_to_either_file_runs_the_release_on_its_pull_request():
     paths = top_level(RELEASE, "on")
     for name in ("release.yml", "release-platform.yml"):
         assert f"      - .github/workflows/{name}\n" in paths, name
-
-
-def steps(job: str) -> list[str]:
-    """A job's steps, each the lines of one `- ` item under `steps:`."""
-    body = job.split("    steps:\n", 1)[1]
-    return re.split(r"^      - ", body, flags=re.MULTILINE)[1:]
-
-
-WHEEL_STEPS = steps(PLATFORM_JOBS["wheels"])
-TEST_IF = key(PLATFORM_JOBS["test"], "if")
-
-
-def the_tests_run(kind: str, failed_step: int | None) -> bool:
-    """Whether GitHub starts a platform's test jobs, given the wheel step that failed.
-
-    The rules this applies, all documented by GitHub: a step without a status
-    function in its `if` runs only when every step before it passed, so the
-    last step sets `built` only when no step failed; an output that was
-    never set reads as ''; a failed job with `continue-on-error` counts as
-    succeeded for `needs` (run 48231891578 showed it for a called workflow,
-    docs/CI_RELEASE.md); and a job `if` without a status function also
-    needs its `needs` to have succeeded.
-    """
-    built = "true" if failed_step is None else ""
-    wheels_succeeded = failed_step is None or kind == "abi3"
-    # The guard uses only `||`, `==`, `!=` and quoted strings, which mean the
-    # same in Python once `||` is spelled `or`.
-    assert not re.search(r"&&|!(?!=)|\(", TEST_IF), TEST_IF
-    context = SimpleNamespace(kind=kind)
-    needs = SimpleNamespace(wheels=SimpleNamespace(outputs=SimpleNamespace(built=built)))
-    guard = eval(TEST_IF.replace("||", "or"), {"__builtins__": {}}, {"inputs": context, "needs": needs})
-    return wheels_succeeded and guard
-
-
-def test_the_wheels_job_reports_an_upload_only_from_its_last_step():
-    job = PLATFORM_JOBS["wheels"]
-    assert "    outputs:\n      built: ${{ steps.built.outputs.built }}\n" in job
-    last = WHEEL_STEPS[-1]
-    assert "id: built\n" in last
-    assert 'run: echo "built=true" >> "$GITHUB_OUTPUT"\n' in last
-    assert "if:" not in last
-    assert "actions/upload-artifact" in WHEEL_STEPS[-2]
-    # A step that runs after a failure, or that does not stop the job when
-    # it fails, would let the last step report a wheel that was not uploaded.
-    for step in WHEEL_STEPS:
-        assert "continue-on-error" not in step, step
-        assert not re.search(r"\b(always|failure|cancelled)\(", step), step
-    assert sum("id: built" in step for step in WHEEL_STEPS) == 1
-
-
-def test_the_tests_guard_names_only_the_abi3_kind():
-    assert TEST_IF == "inputs.kind != 'abi3' || needs.wheels.outputs.built == 'true'"
-
-
-@pytest.mark.parametrize("failed_step", [None, *range(len(WHEEL_STEPS))])
-@pytest.mark.parametrize("kind", ["cp", "abi3"])
-def test_a_platforms_tests_start_only_after_its_wheels_were_uploaded(kind, failed_step):
-    # The forced-failure run 48231891578 started both abi3 tests after a
-    # failed abi3 wheel job; they failed at the download (#443).
-    assert the_tests_run(kind, failed_step) == (failed_step is None)

@@ -1,5 +1,11 @@
 # The release workflow's job graph and caching
 
+Since #476 the release builds one abi3 wheel per platform, so the `kind`
+dimension, the `cp` wheels and the non-gating abi3 jobs described below as
+#443 left them are gone; the abi3 section's end records that switch. Since
+#481 it builds no Intel macOS (x86-64) wheel; the runs and figures below
+that name `macos-15-intel` predate that.
+
 Issue #443 (CI-10 of EPIC #433) asked for three things in `release.yml`:
 per-platform build and test pipelines instead of one matrix barrier, an
 evaluation of a cache for the manylinux container builds, and a review of
@@ -211,15 +217,16 @@ image would let a tag build in an image older than the one the tag names.
 
 ## The abi3 experiment (OD-L3)
 
-The `kind` list is unchanged: a tag builds and publishes cp313 and cp314
-wheels only, and every other run builds the abi3-py313 experiment beside
-them, non-gating. This change does not switch the release to abi3, and
-nothing below accepts abi3.
+#476 switched the release to abi3: each platform builds one `abi3-py313`
+wheel, every run builds and tests exactly what a tag publishes, and no
+release job is non-gating any more. The section below is #443's review of
+the experiment as it stood before that switch, kept as the record the
+decision rests on; "the switch (#476)" at its end has what was added.
 
 This section records the OD-L3 evidence: the runs, their attempts, which
 jobs passed, whether the heartbeat tests ran, and what the evidence cannot
 show. It does not judge whether OD-L3's criterion is met. That judgment,
-and the switch itself, belong to #476 (draft PR #479) and the owner
+and the switch itself, belong to #476 (PR #479) and the owner
 ([owner decision on #443, 2026-12-09](https://github.com/Lychee-Technology/ltseq/issues/443#issuecomment-7544307641)).
 
 **The criterion.** #328 (owner decision OD-L3, 2026-10-21) allows one
@@ -364,12 +371,59 @@ the owner's explicit acceptance, which has not been given.
 because abi3 has not been accepted. Switching to abi3 is #476, a separate
 change to the `kind` list and to what a tag publishes.
 
+**The switch (#476).** What #476 added to the record above:
+
+- **The run.** Manual Release run
+  [48252051265](https://github.com/Lychee-Technology/ltseq/actions/runs/48252051265)
+  at `a0dcce4`, #476's first commit plus #478's fix, built one `cp313-abi3`
+  wheel per target and passed all 12 test jobs: four targets on 3.13, 3.14
+  and 3.15. On 3.15, 25,568 tests passed on Linux and 25,562 on macOS,
+  with the 18 heartbeat tests deselected. The result and its links are
+  recorded on #328
+  ([comment](https://github.com/Lychee-Technology/ltseq/issues/328#issuecomment-7560116334)),
+  as OD-L3 asks.
+
+- **GIL release.** The heartbeat tests stay skipped until #460 lands a
+  deterministic check. The owner decided (2026-12-09) that the switch does
+  not wait for it: #460 goes ahead, and its check runs on the abi3 wheels
+  once it lands. Until then the evidence is run 46544448413, in which every
+  abi3 test job passed all 19 heartbeat tests in some attempt, three of
+  twelve only on a re-run after a timing floor that `cp` missed too
+  ([record on #443](https://github.com/Lychee-Technology/ltseq/issues/443#issuecomment-7544307641)).
+- **Performance.** The release wheels of run 48224908459 were compared on
+  Linux x86-64 (8 CPUs), cp313/cp314 against cp313-abi3, CPython 3.13.18
+  and 3.14.10, 15 interleaved rounds. abi3/cp ratios of medians:
+
+  | Workload | 3.13 | 3.14 |
+  | --- | --- | --- |
+  | Python↔Rust boundary micro-benchmark, geometric mean of 7 cases | 1.012 (0.999–1.022) | 0.992 (0.982–1.014) |
+  | `bench_core.py`, geometric mean of 47 cases | 1.010 | 1.011 |
+
+  An A/A split of each configuration's rounds varied by 0.84–1.21 per
+  `bench_core.py` case, so no difference is detectable: below about 2% at
+  the boundary, below the machine's noise for whole operations
+  ([#476 comment](https://github.com/Lychee-Technology/ltseq/issues/476#issuecomment-7543221123)).
+  macOS and arm64 were not measured.
+- **Python 3.15.** The abi3 wheel installs on every later CPython, so the
+  test matrix adds 3.15, the newest version with pyarrow and test
+  dependency wheels. Locally, before #478, the abi3 wheel on 3.15.2 failed
+  158 tests, all of the unrewritable `is None` check, which missed 3.15's
+  `LOAD_COMMON_CONSTANT` (#477); the same wheel and the same dependency
+  versions passed the whole suite on 3.14.10. A 3.15 user building from
+  the sdist had the same bug. `ci.yml` does not test 3.15 yet (#480).
+- **Free-threaded builds.** 3.13t and 3.14t cannot load an abi3 wheel. The
+  cp wheels did not serve them either (they are `cp313`/`cp314`, not
+  `cp313t`/`cp314t`), so they build from the sdist as before.
+- **Owner acceptance.** OD-L3 makes the switch the owner's decision; #476
+  merges only with it.
+
 ## Left for other issues
 
 - The release test jobs run the suite serially. `ci.yml` runs it in
   pytest-xdist workers (#472), which was verified on Linux x86-64 and
-  macOS arm64 but not on Linux arm64 or Intel macOS, the release
-  workflow's other two platforms. Adopting it there changes the release
+  macOS arm64 but not on Linux arm64, the release workflow's other
+  platform (Intel macOS, which it was not verified on either, was dropped
+  in #481). Adopting it there changes the release
   gate's test run, so it is not part of this change.
 - Cancelling superseded pull-request runs of the release workflow is a
   release decision `docs/CI_CONCURRENCY.md` leaves open; this change adds

@@ -53,8 +53,8 @@ from `needs` fails the gate, and so does one present but not expected.
 **What would hide a failure.** `continue-on-error` on a job makes its
 failure read as success to the jobs that need it, and on a step makes the
 job succeed. `ci.yml` uses neither, and `test_ci_gate.py` keeps it so.
-`release.yml` does use it, for the non-gating abi3 experiment, which is one
-reason the gate covers `ci.yml` only.
+`release.yml` used it for the non-gating abi3 experiment until #476 made
+abi3 the release's only wheel; the gate still covers `ci.yml` only.
 
 **A stable name.** The gate has no matrix and no display name, so its check
 is named `ci-gate` and stays so. No existing job was renamed, removed or
