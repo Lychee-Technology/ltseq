@@ -7,29 +7,25 @@ name: Release
 #   ones in a clean manylinux_2_28 container, so a missing file in the sdist
 #   fails the release instead of the first user who builds from it.
 # - Each wheel is installed into a clean virtual environment on its own
-#   platform, on Python 3.13 and 3.14; the README Quickstart and the test
-#   suite run against it. ci.yml tests a debug build; this is the release
-#   artifact.
-# - Wheels are per Python version (cp313, cp314). abi3 ships only once the
-#   OD-L3 experiment passes on every target. Every run that is not a tag
-#   (a pull request or a manual run) runs that experiment beside the
-#   release wheels: it builds abi3-py313 wheels from the same sdist and
-#   runs the same install, Quickstart and suite on 3.13 and 3.14. Its jobs
-#   do not gate the run (`continue-on-error`, in release-platform.yml), so
-#   each one's own result is the experiment's evidence. A tag builds and
-#   publishes only the `cp` kind; switching the release to abi3 is a change
-#   to the `kind` list below, made after the experiment's results are
-#   recorded in #328.
-#   A manual run never publishes.
+#   platform, on every Python version the release supports (3.13, 3.14
+#   and 3.15); the README Quickstart and the test suite run against it.
+#   ci.yml tests a debug build; this is the release artifact.
+# - One wheel per platform, built for CPython's stable ABI from 3.13 on
+#   (abi3-py313), so it installs on 3.13 and every later CPython (#476,
+#   after #328's OD-L3 experiment). A new Python version needs no new
+#   wheel, only a new entry in the test matrix. Free-threaded builds
+#   (3.13t, 3.14t) cannot load an abi3 wheel and build from the sdist.
+#   A pull request or a manual run builds and tests exactly what a tag
+#   would publish, and never publishes.
 # - Publishing uses Trusted Publishing (OIDC); no token is stored. The
 #   `testpypi` and `pypi` environments must be registered as trusted
 #   publishers of `ltseq` on TestPyPI and PyPI for this workflow file.
 # - Publishing resumes: re-running a publish job uploads only the files the
 #   index does not have yet, after checking that the ones it has are
 #   byte-identical to the tested artifacts (tools/pending_uploads.py).
-# - Each kind and platform is a pipeline of its own, in
-#   release-platform.yml: its wheels are built, then tested, without
-#   waiting for any other platform's wheels (#443). Publishing waits for
+# - Each platform is a pipeline of its own, in release-platform.yml: its
+#   wheel is built, then tested, without waiting for any other platform's
+#   wheel (#443). Publishing waits for
 #   all of them. No step reads or writes a cache (docs/CI_RELEASE.md).
 
 on:
@@ -112,21 +108,16 @@ jobs:
           name: sdist
           path: dist/*.tar.gz
 
-  # One pipeline per kind and platform (release-platform.yml): it builds
-  # that platform's wheels, then tests them on 3.13 and 3.14. A platform's
-  # tests wait for its own wheels only, never for another platform's
-  # (#443); the publish jobs below wait for every pipeline.
+  # One pipeline per platform (release-platform.yml): it builds that
+  # platform's wheel, then tests it on every supported Python. A platform's
+  # tests wait for its own wheel only, never for another platform's (#443);
+  # the publish jobs below wait for every pipeline.
   platform:
     needs: sdist
-    name: ${{ matrix.kind }} ${{ matrix.platform.os }}
+    name: ${{ matrix.platform.os }}
     strategy:
       fail-fast: false
       matrix:
-        # `cp`: one wheel per Python version, what a tag publishes. `abi3`:
-        # the OD-L3 experiment, on every run that is not a tag. A job that
-        # calls a workflow cannot take `continue-on-error`, so the called
-        # jobs carry it for the abi3 kind.
-        kind: ${{ fromJSON(startsWith(github.ref, 'refs/tags/') && '["cp"]' || '["cp", "abi3"]') }}
         platform:
           - { os: ubuntu-24.04, target: x86_64, manylinux: "2_28" }
           - { os: ubuntu-24.04-arm, target: aarch64, manylinux: "2_28" }
@@ -134,7 +125,6 @@ jobs:
           - { os: macos-15-intel, target: x86_64 }
     uses: ./.github/workflows/release-platform.yml
     with:
-      kind: ${{ matrix.kind }}
       os: ${{ matrix.platform.os }}
       target: ${{ matrix.platform.target }}
       manylinux: ${{ matrix.platform.manylinux || '' }}
@@ -160,10 +150,9 @@ jobs:
           name: sdist
           path: dist
 
-      # Only the release kind; a tag builds no other.
       - uses: actions/download-artifact@v8
         with:
-          pattern: wheels-cp-*
+          pattern: wheels-*
           path: dist
           merge-multiple: true
 
@@ -204,10 +193,9 @@ jobs:
           name: sdist
           path: dist
 
-      # Only the release kind; a tag builds no other.
       - uses: actions/download-artifact@v8
         with:
-          pattern: wheels-cp-*
+          pattern: wheels-*
           path: dist
           merge-multiple: true
 

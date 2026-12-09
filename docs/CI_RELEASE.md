@@ -1,5 +1,9 @@
 # The release workflow's job graph and caching
 
+Since #476 the release builds one abi3 wheel per platform, so the `kind`
+dimension, the `cp` wheels and the non-gating abi3 jobs described below as
+#443 left them are gone; the abi3 section's end records that switch.
+
 Issue #443 (CI-10 of EPIC #433) asked for three things in `release.yml`:
 per-platform build and test pipelines instead of one matrix barrier, an
 evaluation of a cache for the manylinux container builds, and a review of
@@ -211,10 +215,11 @@ image would let a tag build in an image older than the one the tag names.
 
 ## The abi3 experiment (OD-L3)
 
-The `kind` list is unchanged: a tag builds and publishes cp313 and cp314
-wheels only, and every other run builds the abi3-py313 experiment beside
-them, non-gating. This change does not switch the release to abi3, and
-nothing below accepts abi3.
+#476 switched the release to abi3: each platform builds one `abi3-py313`
+wheel, every run builds and tests exactly what a tag publishes, and no
+release job is non-gating any more. The section below is #443's review of
+the experiment as it stood before that switch, kept as the record the
+decision rests on; "the switch (#476)" at its end has what was added.
 
 This section records the OD-L3 evidence: the runs, their attempts, which
 jobs passed, whether the heartbeat tests ran, and what the evidence cannot
@@ -363,6 +368,38 @@ the owner's explicit acceptance, which has not been given.
 **Decision for this change.** The release keeps cp313 and cp314 wheels,
 because abi3 has not been accepted. Switching to abi3 is #476, a separate
 change to the `kind` list and to what a tag publishes.
+
+**The switch (#476).** What #476 added to the record above:
+
+- **GIL release.** The heartbeat tests stay skipped until #460 lands a
+  deterministic check. #476 does not merge before an abi3 run passes that
+  check on every target; this is the criterion's one open part.
+- **Performance.** The release wheels of run 48224908459 were compared on
+  Linux x86-64 (8 CPUs), cp313/cp314 against cp313-abi3, CPython 3.13.18
+  and 3.14.10, 15 interleaved rounds. abi3/cp ratios of medians:
+
+  | Workload | 3.13 | 3.14 |
+  | --- | --- | --- |
+  | Python↔Rust boundary micro-benchmark, geometric mean of 7 cases | 1.012 (0.999–1.022) | 0.992 (0.982–1.014) |
+  | `bench_core.py`, geometric mean of 47 cases | 1.010 | 1.011 |
+
+  An A/A split of each configuration's rounds varied by 0.84–1.21 per
+  `bench_core.py` case, so no difference is detectable: below about 2% at
+  the boundary, below the machine's noise for whole operations
+  ([#476 comment](https://github.com/Lychee-Technology/ltseq/issues/476#issuecomment-7543221123)).
+  macOS and arm64 were not measured.
+- **Python 3.15.** The abi3 wheel installs on every later CPython, so the
+  test matrix adds 3.15, the newest version with pyarrow and test
+  dependency wheels. Locally, the abi3 wheel on 3.15.2 failed 158 tests,
+  all of the unrewritable `is None` check, which misses 3.15's
+  `LOAD_COMMON_CONSTANT` (#477, fixed by #478); the same wheel and the
+  same dependency versions passed the whole suite on 3.14.10. A 3.15 user
+  building from the sdist had the same bug before this switch.
+- **Free-threaded builds.** 3.13t and 3.14t cannot load an abi3 wheel. The
+  cp wheels did not serve them either (they are `cp313`/`cp314`, not
+  `cp313t`/`cp314t`), so they build from the sdist as before.
+- **Owner acceptance.** OD-L3 makes the switch the owner's decision; #476
+  merges only with it.
 
 ## Left for other issues
 

@@ -1,11 +1,11 @@
 name: Release platform
 
-# One platform's part of release.yml (#443): build one kind of wheel for
-# one platform from the sdist, then install it into a clean virtual
-# environment on that platform and run the README Quickstart and the suite
-# on Python 3.13 and 3.14. release.yml calls this once per kind and
-# platform, so each platform's tests start as soon as its own wheels are
-# built instead of waiting for every platform's (docs/CI_RELEASE.md).
+# One platform's part of release.yml (#443): build the platform's abi3
+# wheel from the sdist, then install it into a clean virtual environment on
+# that platform and run the README Quickstart and the suite on every
+# supported Python. release.yml calls this once per platform, so each
+# platform's tests start as soon as its own wheel is built instead of
+# waiting for every platform's (docs/CI_RELEASE.md).
 #
 # Nothing here publishes: the publish jobs stay in release.yml, after every
 # call of this workflow has passed. A called workflow does not inherit the
@@ -14,10 +14,6 @@ name: Release platform
 on:
   workflow_call:
     inputs:
-      kind:
-        description: "`cp`, the wheels a tag publishes, or `abi3`, the non-gating OD-L3 experiment"
-        type: string
-        required: true
       os:
         description: The runner image that builds and tests the wheels
         type: string
@@ -41,11 +37,7 @@ env:
 
 jobs:
   wheels:
-    # The abi3 experiment records its result without failing the run.
-    continue-on-error: ${{ inputs.kind == 'abi3' }}
     runs-on: ${{ inputs.os }}
-    outputs:
-      built: ${{ steps.built.outputs.built }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -58,22 +50,12 @@ jobs:
           tar xzf sdist/*.tar.gz -C build --strip-components 1
 
       # The manylinux container has its own interpreters; macOS builds
-      # against these.
+      # against this one. The abi3 wheel is built once, by the oldest
+      # supported Python.
       - uses: actions/setup-python@v7
         if: runner.os == 'macOS'
         with:
-          python-version: |
-            3.13
-            3.14
-
-      - name: Choose the wheels
-        id: kind
-        run: |
-          if [ "${{ inputs.kind }}" = "abi3" ]; then
-            echo "args=--features pyo3/abi3-py313 -i python3.13" >> "$GITHUB_OUTPUT"
-          else
-            echo "args=-i python3.13 -i python3.14" >> "$GITHUB_OUTPUT"
-          fi
+          python-version: "3.13"
 
       # Built from a clean tree, never from a cache (docs/CI_RELEASE.md).
       - name: Build the wheels
@@ -84,40 +66,41 @@ jobs:
           manylinux: ${{ inputs.manylinux || 'auto' }}
           container: ${{ inputs.manylinux && format('quay.io/pypa/manylinux_{0}_{1}', inputs.manylinux, inputs.target) || '' }}
           rust-toolchain: stable
-          args: --release --out dist ${{ steps.kind.outputs.args }}
+          args: --release --out dist --features pyo3/abi3-py313 -i python3.13
 
-      - name: Check the metadata
+      # Exactly one wheel, tagged for the stable ABI from 3.13: a build that
+      # lost the feature would produce a cp313-only wheel that 3.14 and 3.15
+      # cannot install, and their tests would then fail at the install
+      # rather than say why.
+      - name: Check the metadata and the wheel's tag
         run: |
           python3 -m venv /tmp/twine
           /tmp/twine/bin/pip install twine
           /tmp/twine/bin/twine check --strict build/dist/*.whl
           ls -l build/dist
+          wheels=(build/dist/*.whl)
+          [ "${#wheels[@]}" -eq 1 ] || { echo "expected one wheel, got ${#wheels[@]}"; exit 1; }
+          case "$(basename "${wheels[0]}")" in
+            ltseq-*-cp313-abi3-*.whl) ;;
+            *) echo "not an abi3-py313 wheel: ${wheels[0]}"; exit 1 ;;
+          esac
 
-      # The publish jobs download the `cp` kind by this name's prefix.
+      # The publish jobs download every artifact named `wheels-*`.
       - uses: actions/upload-artifact@v7
         with:
-          name: wheels-${{ inputs.kind }}-${{ inputs.os }}
+          name: wheels-${{ inputs.os }}
           path: build/dist/*.whl
-
-      # The last step, so it runs only when every step before it passed:
-      # the test job reads it to tell an uploaded wheel from a failed abi3
-      # build, which `continue-on-error` reports to `needs` as a success.
-      - name: Record that the wheels were uploaded
-        id: built
-        run: echo "built=true" >> "$GITHUB_OUTPUT"
 
   test:
     needs: wheels
-    # A failed abi3 build skips its tests instead of failing them at the
-    # download. Every other kind, `cp` included, keeps the default (run when
-    # `needs` succeeded), so this cannot skip a test of the wheels a tag
-    # publishes: a skipped test would let the publish jobs go ahead.
-    if: inputs.kind != 'abi3' || needs.wheels.outputs.built == 'true'
-    continue-on-error: ${{ inputs.kind == 'abi3' }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.13", "3.14"]
+        # Every CPython the abi3 wheel claims, up to the newest that pyarrow
+        # and the test dependencies have wheels for. The wheel does not
+        # change between versions, but the Python layer and the runtime do
+        # (#476), so each version is tested.
+        python-version: ["3.13", "3.14", "3.15"]
     runs-on: ${{ inputs.os }}
     steps:
       # The checkout supplies the tests, the README and the Quickstart
@@ -131,10 +114,10 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: wheels-${{ inputs.kind }}-${{ inputs.os }}
+          name: wheels-${{ inputs.os }}
           path: dist
 
-      # pip picks the one wheel in dist/ this interpreter takes. The second
+      # dist/ holds the platform's one abi3 wheel. The second
       # install is the README's own Installation line, read from the README,
       # so the Quickstart runs with exactly the dependencies a reader is told
       # to install; it adds them from the index and leaves the installed
