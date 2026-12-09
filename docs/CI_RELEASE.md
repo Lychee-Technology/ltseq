@@ -261,12 +261,17 @@ each run's head commit, not from the run: whether its
 `5153023` (2026-12-04 06:20 UTC, #460) put on all 18 heartbeat tests, the
 file's timing tests, leaving one of its 19 tests to run.
 
+Each run has twelve abi3 jobs: four wheel builds, one per platform, and
+eight test jobs, one per platform and Python version. Only the test jobs
+run the suite, so only they can run the heartbeat tests. The third
+column counts all twelve; every failed job the table names is a test job.
+
 | Run | Head | abi3 jobs passed | Failed jobs | Heartbeat tests |
 | --- | --- | --- | --- | --- |
 | 46379139300 (attempt 2) | `6892622e596b` | 11 / 12 | abi3 macos-15 3.14 | ran |
 | 46540892922 | `95c02d639d9d` | 10 / 12 | abi3 macos-15 3.13, 3.14; cp macos-15 3.13; cp ubuntu-24.04-arm 3.13 | ran |
 | 46544080111 | `5153269e21de` | 9 / 12 | abi3 macos-15 3.13, ubuntu-24.04 3.13, ubuntu-24.04-arm 3.14; cp macos-15 3.13, ubuntu-24.04-arm 3.13, 3.14 | ran |
-| 46544448413 (attempt 3) | `f28d1f3ea7b2` | 12 / 12, 3 of them only on a re-run | cp macos-15 3.13 | ran |
+| 46544448413 (attempt 3) | `f28d1f3ea7b2` | 12 / 12; 3 of the 8 test jobs only on a re-run | cp macos-15 3.13 | ran |
 | 47238022522 | `a7f7abae1b9a` | 9 / 12 | abi3 ubuntu-24.04-arm 3.13, 3.14, macos-15 3.14; cp macos-15 3.14, ubuntu-24.04-arm 3.14 | ran |
 | 47238744563 | `dfecd8787a19` | 9 / 12 | abi3 ubuntu-24.04-arm 3.13, 3.14, macos-15 3.13; cp ubuntu-24.04-arm 3.13 | ran |
 | 47252867564 | `7e2b3b3b06ec` | 11 / 12 | abi3 macos-15 3.14; cp macos-15 3.13, 3.14 | ran |
@@ -304,9 +309,13 @@ tests and one other, in each abi3 test job:
 | ubuntu-24.04-arm 3.13 | 18/19; failed `test_is_subset_releases_gil` | 19/19 passed |
 | ubuntu-24.04-arm 3.14 | 18/19; failed `test_is_subset_releases_gil` | 19/19 passed |
 
-So every abi3 test job of this run passed the full suite, the heartbeat
-tests included, in some attempt: nine in the first attempt, three only on
-a re-run. `test (cp, macos-15, 3.13)` failed in all three attempts. The
+So all eight abi3 test jobs of this run passed the full suite, the
+heartbeat tests included, in some attempt: five in the first attempt,
+three only on a re-run. The four abi3 wheel builds passed in the first
+attempt: each platform's first-attempt test jobs installed the wheels
+that the build's last step uploads. The run's "12 / 12" above counts
+those four builds with the eight test jobs; the builds do not run the
+suite. `test (cp, macos-15, 3.13)` failed in all three attempts. The
 operator names the failures as the timing floors that #460 describes, in
 both kinds.
 
@@ -318,8 +327,9 @@ both kinds.
   that the GIL was held; a call shorter than the floor fails without
   saying anything about the GIL, as the #328 run's abi3 jobs did at
   28–29 ms. In run 46544448413 the abi3 wheels passed every heartbeat
-  test on all four targets and both Python versions, three of the twelve
-  jobs only on a re-run after a heartbeat failure.
+  test on all four targets and both Python versions, in all eight abi3
+  test jobs, three of the eight only on a re-run after a heartbeat
+  failure.
 - Both kinds failed the floors in that run: three abi3 jobs in the first
   attempt, then passing on a re-run, and one `cp` job in all three
   attempts. One run cannot tell whether abi3 fails the floors more often
