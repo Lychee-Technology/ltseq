@@ -307,8 +307,9 @@ What is missing before any of it:
   `ubuntu-latest` and `macos-15`, on both Python versions, each at least
   twice, with S measured from the jobs' step times (`tools/ci_baseline.py`).
 - The owner's decision on required checks and on the runner-minute target.
-- #436's worker policy, verified, or sharding measured without xdist (each
-  shard serial), which this page did not measure.
+- ~~#436's worker policy, verified~~: #472 verified and adopted it
+  (`docs/CI_PARALLEL_TESTS.md`), so shards would run in xdist workers as
+  measured here.
 - Grouping by function measured, if more than three shards are wanted:
   by module, four shards cannot balance.
 

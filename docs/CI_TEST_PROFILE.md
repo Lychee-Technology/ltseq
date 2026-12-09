@@ -16,10 +16,10 @@ about 15%, but a run of all six files took the same time before and after,
 within one run's noise ("Measured in parallel", below). What the split does
 change is that neither test can hold one worker for six minutes any more.
 The largest saving measured, 4.4 times on these files at the same commit,
-comes from compiling the dependencies with optimization. That is a build
-and coverage decision for the owner, and it is not adopted. So the profile
-and the audit are complete, but this change saves no time in a run of the
-suite. A saving there needs one of the owner decisions below.
+comes from compiling the dependencies with optimization. That was a build
+and coverage decision for the owner, not adopted here; #472 adopted it
+later ("Adopted in #472", below). So the profile and the audit are
+complete, but this change saves no time in a run of the suite.
 
 ## How it was measured
 
@@ -241,7 +241,8 @@ What the runs show:
 ## For the owner: what was not changed
 
 Both of these would save more than the split, but each reduces what a test
-covers or changes the build, which #437 leaves to the owner.
+covers or changes the build, which #437 leaves to the owner. The first was
+adopted later, in #472.
 
 **Compile the dependencies with optimization.** With
 `--config 'profile.dev.package."*".opt-level=2'`, the crates other than
@@ -285,6 +286,49 @@ above replace it. The costs:
 
 Whether the speed-up holds for the rest of the suite was not measured:
 these six files spend more of their time in the engine than most.
+
+**Adopted in #472.** The owner adopted optimized dependencies together
+with #436's pytest-xdist policy, as `[profile.dev.package."*"]` in
+`Cargo.toml` with `opt-level = 2` and `debug = false`, so local builds get
+it too. On the costs above:
+
+- *Cold build.* On GitHub's runners the extension's build took 7–15 min on
+  Linux and about 18 min on macOS with an empty cache, and the 3.13 jobs
+  build the dependencies a second time for `cargo test` (10 min on Linux,
+  16 on macOS). The cargo cache absorbs this: its key now hashes
+  `Cargo.toml` with `Cargo.lock`, so a profile change saves a new entry
+  instead of restoring the old artifacts as an exact hit.
+- *Debug info.* The first attempt kept the dependencies' debug info. The
+  extension alone was 2.2 GB, one job's `target/` reached 45 GB, and the
+  five cargo entries of a run (13 GB compressed) exceeded the repository's
+  10 GB cache quota, so they evicted each other and `main`'s. Without it,
+  `target/` is 1.5–3.2 GB and the five entries 2.6 GB. Backtraces still
+  name `ltseq_core`'s lines, not the dependencies'.
+- *Stack-depth tests.* `DEEP` stays at 500, by the owner's decision, until
+  DataFusion's planning time on deep plans is fixed upstream. Optimized
+  dependencies use smaller frames, so the small-thread cases now have more
+  margin to hide a regression in; recalibrating them waits for that fix.
+  Locally, `test_expression_depth.py` passed (32 tests) in 148 s, with the
+  `align` cases at 29 s against about 110 s.
+- *`check_extension_build.py`* needed no change: the build is still the
+  `dev` profile in `target/debug`.
+
+Measured on #472's run 48154968522 (main at `d41da22` merged), with xdist
+in both:
+
+| | Without (xdist only) | Cold cache | Warm cache |
+| --- | --- | --- | --- |
+| pytest, Linux | 23–37 min | 5.1–8.0 min | 6.1–8.2 min |
+| pytest, macOS | 24–39 min | 6.8–8.3 min | 6.7–7.5 min |
+| Whole run, first job start to last job end | 39–42 min | 48 min | 13 min |
+
+The "without" column is #472's three earlier runs at `cb73981` (25,520
+tests); these two ran 25,625. Against `main`'s serial run at `d41da22`,
+the reports differ only by the cache test #472 renamed. A warm run is the
+usual case only while the entries survive: a stable Rust release changes
+every artifact's hash without changing the key (`docs/CI_RUST_CACHE.md`),
+and every job then pays the cold build until `Cargo.toml` or `Cargo.lock`
+changes.
 
 **Run `align` at `DISTINCT_DEEP`.** That would cut about 210 s from a serial
 run and make the deep-plan test's longest case under 45 s. But the check
