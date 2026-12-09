@@ -224,7 +224,7 @@ decision rests on; "the switch (#476)" at its end has what was added.
 This section records the OD-L3 evidence: the runs, their attempts, which
 jobs passed, whether the heartbeat tests ran, and what the evidence cannot
 show. It does not judge whether OD-L3's criterion is met. That judgment,
-and the switch itself, belong to #476 (draft PR #479) and the owner
+and the switch itself, belong to #476 (PR #479) and the owner
 ([owner decision on #443, 2026-12-09](https://github.com/Lychee-Technology/ltseq/issues/443#issuecomment-7544307641)).
 
 **The criterion.** #328 (owner decision OD-L3, 2026-10-21) allows one
@@ -371,6 +371,16 @@ change to the `kind` list and to what a tag publishes.
 
 **The switch (#476).** What #476 added to the record above:
 
+- **The run.** Manual Release run
+  [48252051265](https://github.com/Lychee-Technology/ltseq/actions/runs/48252051265)
+  at `a0dcce4`, #476's first commit plus #478's fix, built one `cp313-abi3`
+  wheel per target and passed all 12 test jobs: four targets on 3.13, 3.14
+  and 3.15. On 3.15, 25,568 tests passed on Linux and 25,562 on macOS,
+  with the 18 heartbeat tests deselected. The result and its links are
+  recorded on #328
+  ([comment](https://github.com/Lychee-Technology/ltseq/issues/328#issuecomment-7560116334)),
+  as OD-L3 asks.
+
 - **GIL release.** The heartbeat tests stay skipped until #460 lands a
   deterministic check. The owner decided (2026-12-09) that the switch does
   not wait for it: #460 goes ahead, and its check runs on the abi3 wheels
@@ -394,11 +404,11 @@ change to the `kind` list and to what a tag publishes.
   macOS and arm64 were not measured.
 - **Python 3.15.** The abi3 wheel installs on every later CPython, so the
   test matrix adds 3.15, the newest version with pyarrow and test
-  dependency wheels. Locally, the abi3 wheel on 3.15.2 failed 158 tests,
-  all of the unrewritable `is None` check, which misses 3.15's
-  `LOAD_COMMON_CONSTANT` (#477, fixed by #478); the same wheel and the
-  same dependency versions passed the whole suite on 3.14.10. A 3.15 user
-  building from the sdist had the same bug before this switch.
+  dependency wheels. Locally, before #478, the abi3 wheel on 3.15.2 failed
+  158 tests, all of the unrewritable `is None` check, which missed 3.15's
+  `LOAD_COMMON_CONSTANT` (#477); the same wheel and the same dependency
+  versions passed the whole suite on 3.14.10. A 3.15 user building from
+  the sdist had the same bug. `ci.yml` does not test 3.15 yet (#480).
 - **Free-threaded builds.** 3.13t and 3.14t cannot load an abi3 wheel. The
   cp wheels did not serve them either (they are `cp313`/`cp314`, not
   `cp313t`/`cp314t`), so they build from the sdist as before.
