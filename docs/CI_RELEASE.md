@@ -2,7 +2,9 @@
 
 Since #476 the release builds one abi3 wheel per platform, so the `kind`
 dimension, the `cp` wheels and the non-gating abi3 jobs described below as
-#443 left them are gone; the abi3 section's end records that switch.
+#443 left them are gone; the abi3 section's end records that switch. Since
+#481 it builds no Intel macOS (x86-64) wheel; the runs and figures below
+that name `macos-15-intel` predate that.
 
 Issue #443 (CI-10 of EPIC #433) asked for three things in `release.yml`:
 per-platform build and test pipelines instead of one matrix barrier, an
@@ -419,8 +421,9 @@ change to the `kind` list and to what a tag publishes.
 
 - The release test jobs run the suite serially. `ci.yml` runs it in
   pytest-xdist workers (#472), which was verified on Linux x86-64 and
-  macOS arm64 but not on Linux arm64 or Intel macOS, the release
-  workflow's other two platforms. Adopting it there changes the release
+  macOS arm64 but not on Linux arm64, the release workflow's other
+  platform (Intel macOS, which it was not verified on either, was dropped
+  in #481). Adopting it there changes the release
   gate's test run, so it is not part of this change.
 - Cancelling superseded pull-request runs of the release workflow is a
   release decision `docs/CI_CONCURRENCY.md` leaves open; this change adds
