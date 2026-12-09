@@ -179,8 +179,11 @@ def test_no_workflow_runs_in_the_base_context_for_a_fork(path):
     assert not re.search(r"^\s*(pull_request_target|workflow_run)\s*:", text, re.MULTILINE), path.name
 
 
-def test_the_release_workflow_builds_without_a_cache():
-    # A published wheel is built from a clean tree, never from a cache.
-    text = (WORKFLOWS / "release.yml").read_text()
+@pytest.mark.parametrize("name", ["release.yml", "release-platform.yml"])
+def test_the_release_workflow_builds_without_a_cache(name):
+    # A published wheel is built from a clean tree, never from a cache;
+    # #443 evaluated a cache for the manylinux builds and left them without
+    # one (docs/CI_RELEASE.md).
+    text = (WORKFLOWS / name).read_text()
     assert "actions/cache" not in text
     assert "rust-cache" not in text and "sccache" not in text

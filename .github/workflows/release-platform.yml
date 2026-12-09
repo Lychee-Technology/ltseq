@@ -1,0 +1,171 @@
+name: Release platform
+
+# One platform's part of release.yml (#443): build one kind of wheel for
+# one platform from the sdist, then install it into a clean virtual
+# environment on that platform and run the README Quickstart and the suite
+# on Python 3.13 and 3.14. release.yml calls this once per kind and
+# platform, so each platform's tests start as soon as its own wheels are
+# built instead of waiting for every platform's (docs/CI_RELEASE.md).
+#
+# Nothing here publishes: the publish jobs stay in release.yml, after every
+# call of this workflow has passed. A called workflow does not inherit the
+# caller's `env`, so the deployment target is set here.
+
+on:
+  workflow_call:
+    inputs:
+      kind:
+        description: "`cp`, the wheels a tag publishes, or `abi3`, the non-gating OD-L3 experiment"
+        type: string
+        required: true
+      os:
+        description: The runner image that builds and tests the wheels
+        type: string
+        required: true
+      target:
+        description: The architecture maturin builds for
+        type: string
+        required: true
+      manylinux:
+        description: The manylinux policy of a Linux build (its container), empty on macOS
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  # pyarrow's macOS wheels start at macOS 12, so a lower floor gains nothing.
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+
+jobs:
+  wheels:
+    # The abi3 experiment records its result without failing the run.
+    continue-on-error: ${{ inputs.kind == 'abi3' }}
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdist
+          path: sdist
+
+      - name: Unpack the sdist
+        run: |
+          mkdir build
+          tar xzf sdist/*.tar.gz -C build --strip-components 1
+
+      # The manylinux container has its own interpreters; macOS builds
+      # against these.
+      - uses: actions/setup-python@v7
+        if: runner.os == 'macOS'
+        with:
+          python-version: |
+            3.13
+            3.14
+
+      - name: Choose the wheels
+        id: kind
+        run: |
+          if [ "${{ inputs.kind }}" = "abi3" ]; then
+            echo "args=--features pyo3/abi3-py313 -i python3.13" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=-i python3.13 -i python3.14" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Built from a clean tree, never from a cache (docs/CI_RELEASE.md).
+      - name: Build the wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: build
+          target: ${{ inputs.target }}
+          manylinux: ${{ inputs.manylinux || 'auto' }}
+          container: ${{ inputs.manylinux && format('quay.io/pypa/manylinux_{0}_{1}', inputs.manylinux, inputs.target) || '' }}
+          rust-toolchain: stable
+          args: --release --out dist ${{ steps.kind.outputs.args }}
+
+      - name: Check the metadata
+        run: |
+          python3 -m venv /tmp/twine
+          /tmp/twine/bin/pip install twine
+          /tmp/twine/bin/twine check --strict build/dist/*.whl
+          ls -l build/dist
+
+      # The publish jobs download the `cp` kind by this name's prefix.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-${{ inputs.kind }}-${{ inputs.os }}
+          path: build/dist/*.whl
+
+  test:
+    needs: wheels
+    continue-on-error: ${{ inputs.kind == 'abi3' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.14"]
+    runs-on: ${{ inputs.os }}
+    steps:
+      # The checkout supplies the tests, the README and the Quickstart
+      # runner; the package under test comes from the wheel.
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheels-${{ inputs.kind }}-${{ inputs.os }}
+          path: dist
+
+      # pip picks the one wheel in dist/ this interpreter takes. The second
+      # install is the README's own Installation line, read from the README,
+      # so the Quickstart runs with exactly the dependencies a reader is told
+      # to install; it adds them from the index and leaves the installed
+      # ltseq alone. Nothing else is installed before the Quickstart runs.
+      - name: Install the wheel into a clean virtual environment
+        run: |
+          "${{ steps.python.outputs.python-path }}" -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/pip" install --no-index --no-deps --find-links dist ltseq
+          requirement="$("$RUNNER_TEMP/venv/bin/python" tools/quickstart_smoke.py --requirement README.md)"
+          echo "README installs: $requirement"
+          "$RUNNER_TEMP/venv/bin/pip" install --find-links dist "$requirement"
+          "$RUNNER_TEMP/venv/bin/pip" list
+
+      - name: Run the README Quickstart
+        working-directory: ${{ runner.temp }}
+        run: python "$GITHUB_WORKSPACE/tools/quickstart_smoke.py" "$GITHUB_WORKSPACE/README.md"
+
+      # The test dependencies ci.yml's dev group provides: pytest, and the
+      # notebook stack test_show_returns_none.py executes a notebook with.
+      # The import check makes a missing one fail here instead of turning
+      # that test into a skip.
+      - name: Install the test dependencies
+        run: |
+          pip install "pytest>=9.1.1" "nbclient>=0.11.0" "nbformat>=5.11.1" "ipykernel>=7.4.0"
+          python -c "import pytest, nbclient, nbformat, ipykernel"
+
+      # py-ltseq/tests is a package, so pytest puts py-ltseq/ on sys.path,
+      # where the checkout's sources would shadow the wheel; some tests also
+      # read the package's sources by path. The checkout's package is
+      # replaced by a link to the installed one, so every route leads to
+      # the wheel's files and its release-built extension.
+      - name: Point the checkout's package at the installed wheel
+        run: |
+          installed="$(cd "$RUNNER_TEMP" && python -c 'import ltseq, os; print(os.path.dirname(ltseq.__file__))')"
+          rm -rf py-ltseq/ltseq
+          ln -s "$installed" py-ltseq/ltseq
+          python - <<'EOF'
+          import os, sys
+          sys.path.insert(0, "py-ltseq")
+          import ltseq, ltseq.ltseq_core
+          core = os.path.realpath(ltseq.ltseq_core.__file__)
+          assert core.startswith(os.path.realpath(sys.prefix)), core
+          print(ltseq.__version__, core)
+          EOF
+
+      - name: Run tests
+        run: python -m pytest py-ltseq/tests/ -v -rs

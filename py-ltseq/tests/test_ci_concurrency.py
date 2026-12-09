@@ -402,10 +402,12 @@ def test_no_other_workflow_shares_ci_groups():
     assert names.count(workflow_name(CI_YML)) == 1
 
 
-def test_release_runs_are_never_cancelled_or_replaced():
+@pytest.mark.parametrize("path", [RELEASE_YML, WORKFLOWS / "release-platform.yml"], ids=lambda p: p.name)
+def test_release_runs_are_never_cancelled_or_replaced(path):
     # Tags, publishing, manual runs and the packaging dry runs on pull
-    # requests all run to completion; #438 leaves release policy unchanged.
-    assert concurrency_keys(RELEASE_YML) == []
+    # requests all run to completion; #438 leaves release policy unchanged,
+    # and so does the per-platform workflow release.yml calls (#443).
+    assert concurrency_keys(path) == []
 
 
 # --------------------------------------------------------------------------
