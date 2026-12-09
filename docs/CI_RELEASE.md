@@ -5,10 +5,12 @@ per-platform build and test pipelines instead of one matrix barrier, an
 evaluation of a cache for the manylinux container builds, and a review of
 the OD-L3 abi3 evidence, all without changing what a release builds, tests
 or publishes. This page records what changed, what was decided against,
-and what is still unmeasured. It was written with the change, without
-access to GitHub's run data; the OD-L3 review and the run evidence below
-were added after review round 1 of the pull request, from GitHub's public
-API (issue #328 and the Release workflow's runs, read on 2026-12-09).
+and what is still unverified. It was written with the change, without
+access to GitHub's run data. The OD-L3 review was added after review round
+1 of the pull request, from GitHub's public API (issue #328 and the Release
+workflow's runs, read on 2026-12-09). The results of the new graph's runs
+were added after review round 2, from the operator's record of them on #443
+([comment](https://github.com/Lychee-Technology/ltseq/issues/443#issuecomment-7543169381)).
 
 ## The barrier
 
@@ -70,7 +72,8 @@ What did not change, and how it was checked:
 - **The abi3 experiment.** A job that calls a workflow cannot take
   `continue-on-error`, so the called `wheels` and `test` jobs carry
   `continue-on-error: ${{ inputs.kind == 'abi3' }}`, the same expression
-  as before, on the same jobs.
+  as before, on the same jobs. One thing was added after the forced-failure
+  run below: the abi3 tests start only when their wheels were uploaded.
 
 `test_release_workflow.py` holds this graph and these properties;
 `test_ci_rust_cache.py` and `test_ci_concurrency.py` now check the called
@@ -78,56 +81,95 @@ workflow for caches and `concurrency` keys as they check `release.yml`.
 actionlint 1.7.12 reports nothing on either file, and does report a call
 whose inputs do not match the called workflow's.
 
-### Expected effect, not yet measured
+### Measured effect
 
 The job count does not change: one sdist, eight wheel jobs and sixteen
-test jobs on a pull request, four and eight on a tag. Runner minutes should
-not change beyond noise. The critical path changes from the slowest wheel
-job plus the slowest test job, each taken over all platforms, to the
-slowest platform's own wheel job plus its tests. The Linux tests should
-report about as soon as the Linux wheels are built, without waiting for
-macOS wheels.
+test jobs on a pull request, four and eight on a tag. The critical path
+changes from the slowest wheel job plus the slowest test job, each taken
+over all platforms, to the slowest platform's own wheel job plus its tests.
 
-The macOS queue is not fixed by this. In group 6 the macOS test jobs
-waited 31–89 min (P50) for a runner, and that wait comes from how many
-macOS jobs GitHub runs at once for the repository, not from the job graph.
-The last macOS platform to finish still sets the run's wall time.
+Two pull-request runs of the new graph completed on 2026-12-09, both
+`success` with all 25 build and test jobs passing: four platforms, both
+kinds, Python 3.13 and 3.14. `publish-testpypi` and `publish-pypi` were
+skipped by their `if:`, as on every non-tag run; no tag was made. The
+operator compared them with the two old-graph runs of the same week, not
+with group 6, whose late-November macOS queue was longer:
 
-### What is unverified
+| Graph | Run | Head | Wall | First test result | All Linux tests done |
+| --- | --- | --- | --- | --- | --- |
+| new | [48224908459](https://github.com/Lychee-Technology/ltseq/actions/runs/48224908459) | `740a2722772f` | 158.2 min | 25.6 min | 47.9 min |
+| new | [48225588980](https://github.com/Lychee-Technology/ltseq/actions/runs/48225588980) | `8d8d50d2912e` | 164.0 min | 28.6 min | 45.0 min |
+| old | [48154968604](https://github.com/Lychee-Technology/ltseq/actions/runs/48154968604) | `8964c82da820` | 143.2 min | 97.9 min | 104.1 min |
+| old | [48198568715](https://github.com/Lychee-Technology/ltseq/actions/runs/48198568715) | `137bfa25cb0c` | 149.9 min | 112.5 min | 118.2 min |
 
-- **No completed run of the new graph has been observed.** The pull
-  request that makes this change runs the Release workflow (it changes
-  `release.yml`), without publishing. Its run for the workflow commit
-  `740a2722772f3c116ab63306b261be3e286cb38b` is
-  [48224908459](https://github.com/Lychee-Technology/ltseq/actions/runs/48224908459)
-  (event `pull_request`, created 2026-12-09 03:58 UTC). At 04:03 UTC
-  it had run `sdist` (success) and started the eight `wheels`
-  jobs, the two abi3 macOS ones still queued for a runner; no test job
-  had started. A commit that changes only this page does not match the
-  workflow's `paths` and starts no other run, so that run tests the same
-  workflow files. Its result per platform, kind and Python version, its
-  wall time, its first feedback and its runner minutes are the "after"
-  figures, to be collected with `tools/ci_baseline.py` and compared with
-  group 6. A tag run has not been made and must not be made for this.
-- **Check names change.** The jobs should now read `cp ubuntu-24.04 / wheels`
-  and `cp ubuntu-24.04 / test (3.13)` instead of `wheels (cp, ubuntu-24.04,
-  x86_64, 2_28)` and `test (cp, ubuntu-24.04, 3.13)`. No check is required
+- **The barrier is gone.** The first test result arrives after 26–29 min
+  instead of 98–113, and every Linux result after 45–48 min instead of
+  104–118.
+- **The wall time is not shorter.** It was 158–164 min against 143–150 for
+  the old graph, because the last macOS tests still set it; the macOS
+  queues in the new runs were 33–57 min. That wait comes from how many
+  macOS jobs GitHub runs at once for the repository, not from the job
+  graph. The new runs are faster than group 6's 258 min P50, but that
+  difference is the queue's.
+- **Runner minutes** (`tools/ci_baseline.py`, P50 of the two new runs
+  against old run 48198568715): Linux 200 against 174, macOS 396 against
+  426. They differ by 15% at most, in both directions, with the job count
+  unchanged; two runs cannot tell that from noise.
+
+`ci_baseline.py`'s "first useful feedback" equals the wall time for these
+runs, because none failed, so the "first test result" column is computed
+from the jobs' completion times instead. Two runs per graph, on different
+heads and different days' queues, measure the shape of the change, not its
+P95. The raw collection is in the operator's state directory and is not
+committed.
+
+### What the runs showed, and what they did not
+
+- **Every push to the pull request starts a Release run.** `pull_request`
+  path filters match the pull request's whole diff against its base, not
+  the last push, so once a pull request changes a listed file, each later
+  commit starts a run, one that changes only this page included. Run
+  48225588980 is one: its head changed only this page.
+- **Check names change,** for example from `wheels (cp, ubuntu-24.04,
+  x86_64, 2_28)` and `test (cp, ubuntu-24.04, 3.13)` to `cp ubuntu-24.04 /
+  wheels` and `cp ubuntu-24.04 / test (3.13)`. No check is required
   (`docs/CI_CHANGE_AWARE.md`), so nothing gates on the old names, but a
   comparison with #434's baseline has to map one set onto the other.
-- **The abi3 jobs' effect on the run's result.** GitHub documents that a
-  job with `continue-on-error` does not fail its workflow. Whether a failed
-  abi3 job inside a called workflow also leaves the calling job, and so
-  the run, green has not been observed. If it does not, a failing abi3 job
-  turns a pull-request run red where it was green before; a tag builds no
-  abi3, so publishing is unaffected either way. The old graph's behaviour
-  was observed: in run
+- **A failing abi3 job does not fail the run.** A throwaway manual run,
+  [48231891578](https://github.com/Lychee-Technology/ltseq/actions/runs/48231891578)
+  (`087f44bca6f5`, a branch since deleted), ran these workflows on the two
+  Linux platforms only, with the suite cut to `test_core_api.py`, and with
+  `exit 1` forced into `abi3 ubuntu-24.04 / test (3.13)` and `abi3
+  ubuntu-24.04-arm / wheels`. It concluded `success`, each failed abi3 job
+  showed as failed, and every `cp` job passed. So `continue-on-error`
+  inside the called workflow keeps the run green, as on the old graph,
+  where in run
   [46379139300](https://github.com/Lychee-Technology/ltseq/actions/runs/46379139300)
-  (attempt 2, `6892622e596b`), `test (abi3, macos-15, 3.14)` failed in
-  its test step and the run concluded `success`. abi3 jobs have passed in
-  every full run since 2026-12-04 06:20 UTC (see below), so run
-  48224908459 may well have no abi3 failure in it, and then it does not
-  show the new graph's behaviour either; that would take a run in which
-  an abi3 job fails.
+  (attempt 2) `test (abi3, macos-15, 3.14)` failed and the run concluded
+  `success`. Those failures were forced; a real failure in a full run's
+  suite has not been seen on the new graph.
+- **A failed abi3 wheel job did not skip its tests.** In the same run both
+  `abi3 ubuntu-24.04-arm / test` jobs started and failed at
+  `actions/download-artifact`, because `continue-on-error` makes the failed
+  `wheels` job count as succeeded for `needs`; a guard on
+  `needs.wheels.result` would read `success` too. A broken abi3 build thus
+  showed as three failures, two of them misleading. The `wheels` job now
+  sets an output, `built`, from its last step, after the upload, and the
+  abi3 tests run only when it is `true`. The `cp` tests keep the default
+  condition: a guard that could skip them would let the publish jobs go
+  ahead on untested wheels, because a skipped job does not fail its
+  caller. `test_release_workflow.py` evaluates the guard for a failure at
+  each step of the `wheels` job under GitHub's documented rules.
+  The guard's failure path has not run on GitHub; that takes another
+  forced-failure run like 48231891578. The pull request's next Release run
+  shows only its passing path, the abi3 tests starting after an upload.
+- **The publish gate was not exercised.** The publish jobs need `sdist`
+  and every `platform` call, which `test_release_workflow.py` and
+  actionlint check in the files. No run tested it: a non-tag run skips both
+  publish jobs through their `if:`, and a tag run must not be made for
+  this. That a failed `cp` job fails its `platform` call, and so skips
+  publishing, is GitHub's documented behaviour for called workflows; no
+  run here had a failing `cp` job.
 
 ## Caching the manylinux builds: evaluated, not adopted
 
@@ -203,57 +245,81 @@ passed in all eight abi3 test jobs, but the suite failed in five of eight:
 **What happened since, not recorded on #328.** The Release workflow's
 pull-request runs after that one, read from GitHub's jobs API (latest
 attempt of each run; the job logs need a token and were not read, so the
-failing tests are not named here, only the failing step, `Run tests`):
+failing tests are not named from them, only the failing step, `Run
+tests`). The last column is read from each run's head commit, not from the
+run: whether its `test_gil_release.py` carries the `pytest.mark.skip` that
+commit `5153023` (2026-12-04 06:20 UTC, #460) put on all 18 heartbeat
+tests, the file's timing tests, leaving one of its 19 tests to run.
 
-| Run | Head | abi3 jobs passed | Failed jobs |
-| --- | --- | --- | --- |
-| 46379139300 (attempt 2) | `6892622e596b` | 11 / 12 | abi3 macos-15 3.14 |
-| 46540892922 | `95c02d639d9d` | 10 / 12 | abi3 macos-15 3.13, 3.14; cp macos-15 3.13; cp ubuntu-24.04-arm 3.13 |
-| 46544080111 | `5153269e21de` | 9 / 12 | abi3 macos-15 3.13, ubuntu-24.04 3.13, ubuntu-24.04-arm 3.14; cp macos-15 3.13, ubuntu-24.04-arm 3.13, 3.14 |
-| 46544448413 (attempt 3) | `f28d1f3ea7b2` | 12 / 12 | cp macos-15 3.13 |
-| 47238022522 | `a7f7abae1b9a` | 9 / 12 | abi3 ubuntu-24.04-arm 3.13, 3.14, macos-15 3.14; cp macos-15 3.14, ubuntu-24.04-arm 3.14 |
-| 47238744563 | `dfecd8787a19` | 9 / 12 | abi3 ubuntu-24.04-arm 3.13, 3.14, macos-15 3.13; cp ubuntu-24.04-arm 3.13 |
-| 47252867564 | `7e2b3b3b06ec` | 11 / 12 | abi3 macos-15 3.14; cp macos-15 3.13, 3.14 |
-| 47264501522 | `9a894c8ac856` | 9 / 12 | abi3 macos-15 3.13, 3.14, ubuntu-24.04-arm 3.13; cp macos-15 3.13, ubuntu-24.04-arm 3.13, 3.14 |
-| 47280543618 | `5153023f4450` | 12 / 12 | none |
-| 47990145166 | `e0a2b10941e6` | 12 / 12 | none |
-| 47999768935 | `864de82fc23e` | 12 / 12 | none |
-| 48006144888 | `b9eaa0747afc` | 12 / 12 | none |
-| 48154968604 | `8964c82da820` | 12 / 12 | none |
-| 48198568715 | `137bfa25cb0c` | 12 / 12 | none |
+| Run | Head | abi3 jobs passed | Failed jobs | Heartbeat tests |
+| --- | --- | --- | --- | --- |
+| 46379139300 (attempt 2) | `6892622e596b` | 11 / 12 | abi3 macos-15 3.14 | ran |
+| 46540892922 | `95c02d639d9d` | 10 / 12 | abi3 macos-15 3.13, 3.14; cp macos-15 3.13; cp ubuntu-24.04-arm 3.13 | ran |
+| 46544080111 | `5153269e21de` | 9 / 12 | abi3 macos-15 3.13, ubuntu-24.04 3.13, ubuntu-24.04-arm 3.14; cp macos-15 3.13, ubuntu-24.04-arm 3.13, 3.14 | ran |
+| 46544448413 (attempt 3) | `f28d1f3ea7b2` | 12 / 12 | cp macos-15 3.13 | ran |
+| 47238022522 | `a7f7abae1b9a` | 9 / 12 | abi3 ubuntu-24.04-arm 3.13, 3.14, macos-15 3.14; cp macos-15 3.14, ubuntu-24.04-arm 3.14 | ran |
+| 47238744563 | `dfecd8787a19` | 9 / 12 | abi3 ubuntu-24.04-arm 3.13, 3.14, macos-15 3.13; cp ubuntu-24.04-arm 3.13 | ran |
+| 47252867564 | `7e2b3b3b06ec` | 11 / 12 | abi3 macos-15 3.14; cp macos-15 3.13, 3.14 | ran |
+| 47264501522 | `9a894c8ac856` | 9 / 12 | abi3 macos-15 3.13, 3.14, ubuntu-24.04-arm 3.13; cp macos-15 3.13, ubuntu-24.04-arm 3.13, 3.14 | ran |
+| 47280543618 | `5153023f4450` | 12 / 12 | none | skipped |
+| 47990145166 | `e0a2b10941e6` | 12 / 12 | none | skipped |
+| 47999768935 | `864de82fc23e` | 12 / 12 | none | skipped |
+| 48006144888 | `b9eaa0747afc` | 12 / 12 | none | skipped |
+| 48154968604 | `8964c82da820` | 12 / 12 | none | skipped |
+| 48198568715 | `137bfa25cb0c` | 12 / 12 | none | skipped |
+| 48224908459 (new graph) | `740a2722772f` | 12 / 12 | none | skipped |
+| 48225588980 (new graph) | `8d8d50d2912e` | 12 / 12 | none | skipped |
 
 Run 48139293882 (`f1cc78d38c2e`) was cancelled during its macOS arm64
-wheel builds and is left out. Run 46379139300 concluded `success` with
-its abi3 job failed, which is the non-gating `continue-on-error` working
-as intended on the old graph.
+wheel builds and is left out. The heartbeat skip is the only unconditional
+skip in any listed head's suite: `git grep -nE 'mark\.skip\(|mark\.xfail\('
+<head> -- py-ltseq/tests` finds nothing else that runs (the `xfail` in
+`test_pytest_shard.py` is in a sample suite that test writes out). The
+other skips are `skipif` and `importorskip`, which depend on the platform
+or on installed packages, not on the kind of wheel. A run counts toward
+the criterion only if its head passes that check.
 
 **Findings.**
 
-- abi3 and `cp` failed in the same test step on the same platforms (macOS
-  arm64 and Linux arm64) in the same runs, so most of the abi3 failures
-  after 2026-11-30 were most likely not abi3-specific. Without the logs
-  that is an inference, not a reading.
-- Every abi3 job, the suite included, has passed in the six full runs
-  since 2026-12-04 06:20 UTC (run 47280543618 on), on all four targets
-  and both Python versions. Taken alone, those runs meet the experiment's
-  criterion.
-- That does not establish acceptance. Nobody has recorded these results
-  on #328, as the criterion requires. The GIL timing margin has not been
-  checked as #328 asked; six passing runs show the floors held, not by how
-  much. Free-threaded builds (3.13t, 3.14t), which an abi3 wheel cannot
-  serve, are still not covered by the decisions. And the owner has not
-  accepted abi3.
+- The passing runs and the skip begin at the same commit. Every run whose
+  head ran the heartbeat tests had a failed test job, abi3 or `cp`; every
+  run whose head skips them passed. abi3 and `cp` failed in the same step
+  on the same platforms (macOS arm64 and Linux arm64) in the same runs. The
+  operator's reading of the logs, recorded on #328
+  ([comment](https://github.com/Lychee-Technology/ltseq/issues/328#issuecomment-7542447171)),
+  names a heartbeat test as every failure since 2026-11-30, with `cp`
+  failing as often as abi3; this page did not read the logs, but the job
+  results agree with it.
+- So the eight passing runs do not meet the experiment's criterion. It
+  asks for the full suite, and those runs left out the 18 heartbeat tests,
+  the tests in which the #328 run's only abi3-specific failures were. They
+  show that the abi3 wheels build, install into clean 3.13 and 3.14
+  environments, import, and pass the Quickstart and the rest of the suite
+  on all four targets. They show nothing about whether the abi3 extension
+  releases the GIL, or by what margin.
+- The GIL timing margin that #328 asked to be checked is still unchecked,
+  and cannot be checked with the heartbeat tests while they are skipped.
+  #460 is to replace the timing with a deterministic check in the kernel;
+  until an abi3 run passes that check, or the heartbeat tests, on every
+  target, no run meets the criterion.
+- Acceptance needs more besides: the results recorded on #328, as the
+  criterion requires; a decision on the free-threaded builds (3.13t,
+  3.14t), which an abi3 wheel cannot serve; and the owner's explicit
+  acceptance, which has not been given.
 
-**Limitations.** This review reads the runs' job conclusions, not their
-logs: it names no failing test after 2026-11-30 and cannot tell an abi3
-regression from a shared flaky test. Every run listed is a pull-request
-run of some branch, not of `main`; the six passing runs are of three
-branches. No timing of the abi3 jobs against the `cp` ones was compared.
+**Limitations.** This review reads the runs' job conclusions and their
+head commits, not their logs, so it names no failing test after
+2026-11-30 from its own reading and cannot tell an abi3 regression from a
+flaky test both kinds share. The skip is read from the head commit a run
+tested; a run made with a modified test step would not show in it. Every
+run listed is a pull-request run of some branch, not of `main`. No timing
+of the abi3 jobs against the `cp` ones was compared.
 
 **Decision for this change.** The release keeps cp313 and cp314 wheels.
-Switching to abi3 needs the results recorded on #328, the GIL timing
-margin checked, and the owner's explicit acceptance; it would be a
-separate change to the `kind` list and to what a tag publishes.
+Switching to abi3 needs a run in which the abi3 wheels pass the full
+suite, the GIL check included, on every target, the results recorded on
+#328, and the owner's explicit acceptance; it would be a separate change
+to the `kind` list and to what a tag publishes.
 
 ## Left for other issues
 

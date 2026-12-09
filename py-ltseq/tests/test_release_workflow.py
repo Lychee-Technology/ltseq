@@ -5,7 +5,8 @@ and platform; each call builds that platform's wheels and tests them, so a
 platform's tests wait for its own wheels only. The publish jobs wait for
 every call. These tests read the two files as text and hold that graph and
 what the release relies on: every platform and Python version, the abi3
-experiment's non-gating jobs, the artifact names the publish jobs download,
+experiment's non-gating jobs and the guard that skips its tests when its
+wheels were not uploaded, the artifact names the publish jobs download,
 and no publishing outside release.yml. They cannot replace a run on GitHub
 (docs/CI_RELEASE.md).
 """
