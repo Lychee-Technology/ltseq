@@ -44,6 +44,8 @@ jobs:
     # The abi3 experiment records its result without failing the run.
     continue-on-error: ${{ inputs.kind == 'abi3' }}
     runs-on: ${{ inputs.os }}
+    outputs:
+      built: ${{ steps.built.outputs.built }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -97,8 +99,20 @@ jobs:
           name: wheels-${{ inputs.kind }}-${{ inputs.os }}
           path: build/dist/*.whl
 
+      # The last step, so it runs only when every step before it passed:
+      # the test job reads it to tell an uploaded wheel from a failed abi3
+      # build, which `continue-on-error` reports to `needs` as a success.
+      - name: Record that the wheels were uploaded
+        id: built
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
+
   test:
     needs: wheels
+    # A failed abi3 build skips its tests instead of failing them at the
+    # download. Every other kind, `cp` included, keeps the default (run when
+    # `needs` succeeded), so this cannot skip a test of the wheels a tag
+    # publishes: a skipped test would let the publish jobs go ahead.
+    if: inputs.kind != 'abi3' || needs.wheels.outputs.built == 'true'
     continue-on-error: ${{ inputs.kind == 'abi3' }}
     strategy:
       fail-fast: false

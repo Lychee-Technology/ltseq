@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -138,3 +139,63 @@ def test_a_change_to_either_file_runs_the_release_on_its_pull_request():
     paths = top_level(RELEASE, "on")
     for name in ("release.yml", "release-platform.yml"):
         assert f"      - .github/workflows/{name}\n" in paths, name
+
+
+def steps(job: str) -> list[str]:
+    """A job's steps, each the lines of one `- ` item under `steps:`."""
+    body = job.split("    steps:\n", 1)[1]
+    return re.split(r"^      - ", body, flags=re.MULTILINE)[1:]
+
+
+WHEEL_STEPS = steps(PLATFORM_JOBS["wheels"])
+TEST_IF = key(PLATFORM_JOBS["test"], "if")
+
+
+def the_tests_run(kind: str, failed_step: int | None) -> bool:
+    """Whether GitHub starts a platform's test jobs, given the wheel step that failed.
+
+    The rules this applies, all documented by GitHub: a step without a status
+    function in its `if` runs only when every step before it passed, so the
+    last step sets `built` only when no step failed; an output that was
+    never set reads as ''; a failed job with `continue-on-error` counts as
+    succeeded for `needs` (run 48231891578 showed it for a called workflow,
+    docs/CI_RELEASE.md); and a job `if` without a status function also
+    needs its `needs` to have succeeded.
+    """
+    built = "true" if failed_step is None else ""
+    wheels_succeeded = failed_step is None or kind == "abi3"
+    # The guard uses only `||`, `==`, `!=` and quoted strings, which mean the
+    # same in Python once `||` is spelled `or`.
+    assert not re.search(r"&&|!(?!=)|\(", TEST_IF), TEST_IF
+    context = SimpleNamespace(kind=kind)
+    needs = SimpleNamespace(wheels=SimpleNamespace(outputs=SimpleNamespace(built=built)))
+    guard = eval(TEST_IF.replace("||", "or"), {"__builtins__": {}}, {"inputs": context, "needs": needs})
+    return wheels_succeeded and guard
+
+
+def test_the_wheels_job_reports_an_upload_only_from_its_last_step():
+    job = PLATFORM_JOBS["wheels"]
+    assert "    outputs:\n      built: ${{ steps.built.outputs.built }}\n" in job
+    last = WHEEL_STEPS[-1]
+    assert "id: built\n" in last
+    assert 'run: echo "built=true" >> "$GITHUB_OUTPUT"\n' in last
+    assert "if:" not in last
+    assert "actions/upload-artifact" in WHEEL_STEPS[-2]
+    # A step that runs after a failure, or that does not stop the job when
+    # it fails, would let the last step report a wheel that was not uploaded.
+    for step in WHEEL_STEPS:
+        assert "continue-on-error" not in step, step
+        assert not re.search(r"\b(always|failure|cancelled)\(", step), step
+    assert sum("id: built" in step for step in WHEEL_STEPS) == 1
+
+
+def test_the_tests_guard_names_only_the_abi3_kind():
+    assert TEST_IF == "inputs.kind != 'abi3' || needs.wheels.outputs.built == 'true'"
+
+
+@pytest.mark.parametrize("failed_step", [None, *range(len(WHEEL_STEPS))])
+@pytest.mark.parametrize("kind", ["cp", "abi3"])
+def test_a_platforms_tests_start_only_after_its_wheels_were_uploaded(kind, failed_step):
+    # The forced-failure run 48231891578 started both abi3 tests after a
+    # failed abi3 wheel job; they failed at the download (#443).
+    assert the_tests_run(kind, failed_step) == (failed_step is None)
