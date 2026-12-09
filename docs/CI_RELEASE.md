@@ -372,8 +372,12 @@ change to the `kind` list and to what a tag publishes.
 **The switch (#476).** What #476 added to the record above:
 
 - **GIL release.** The heartbeat tests stay skipped until #460 lands a
-  deterministic check. #476 does not merge before an abi3 run passes that
-  check on every target; this is the criterion's one open part.
+  deterministic check. The owner decided (2026-12-09) that the switch does
+  not wait for it: #460 goes ahead, and its check runs on the abi3 wheels
+  once it lands. Until then the evidence is run 46544448413, in which every
+  abi3 test job passed all 19 heartbeat tests in some attempt, three of
+  twelve only on a re-run after a timing floor that `cp` missed too
+  ([record on #443](https://github.com/Lychee-Technology/ltseq/issues/443#issuecomment-7544307641)).
 - **Performance.** The release wheels of run 48224908459 were compared on
   Linux x86-64 (8 CPUs), cp313/cp314 against cp313-abi3, CPython 3.13.18
   and 3.14.10, 15 interleaved rounds. abi3/cp ratios of medians:
