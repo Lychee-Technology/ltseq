@@ -64,7 +64,7 @@ PYTHON_JOBS = [name for name, commands in JOBS.items() if uv_commands(commands, 
 
 
 def test_the_workflow_parses_into_its_jobs():
-    assert set(JOBS) == {"build-and-test", "macos", "platform-skips", "memory-harness", "ci-gate"}
+    assert set(JOBS) == {"build-and-test", "macos", "platform-skips", "memory-harness", "ci-gate", "ci-report"}
     assert PYTHON_JOBS == ["build-and-test", "macos", "memory-harness"]
 
 

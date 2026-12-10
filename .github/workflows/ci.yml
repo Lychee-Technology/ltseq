@@ -470,3 +470,41 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 tools/ci_gate.py --expect build-and-test macos platform-skips memory-harness
+
+  ci-report:
+    # Continuous CI performance reporting (#445, docs/CI_REPORTING.md). It
+    # needs the gate, so its result can never reach the gate and it blocks
+    # nothing: it summarises this run's attempt (wall time, critical path,
+    # queue, runner minutes, cargo cache, suites, failures and test
+    # inventory) into the ci-run-summary artifact, compares it with earlier
+    # runs of its cohort read back from their artifacts, and writes the trend
+    # to the job summary. A regression is flagged there, never failed on.
+    # It reads the run through the API with this job's read-only token, uses
+    # no secret, and runs no code but this checkout's tool, on the runner's
+    # own Python. A cancelled run is not timed, so it is not reported.
+    needs: [ci-gate]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Summarise the run and compare it with earlier runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 tools/ci_report.py run --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --default-branch "$DEFAULT_BRANCH" --workflow-file .github/workflows/ci.yml --out ci-report
+
+      # One summary per run: a re-run's replaces its earlier attempt's.
+      - name: Upload the run summary
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-run-summary
+          path: ci-report/
+          retention-days: 90
+          overwrite: true

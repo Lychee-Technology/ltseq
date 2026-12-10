@@ -106,7 +106,7 @@ CACHE_JOBS = [job for job, _, _ in CACHES]
 
 
 def test_the_parser_reads_the_workflow():
-    assert set(JOBS) == {"build-and-test", "macos", "platform-skips", "memory-harness", "ci-gate"}
+    assert set(JOBS) == {"build-and-test", "macos", "platform-skips", "memory-harness", "ci-gate", "ci-report"}
     assert all(step.get("name") or step.get("uses") for steps in JOBS.values() for step in steps)
     assert CACHE_JOBS == ["build-and-test", "macos", "memory-harness"]
 
