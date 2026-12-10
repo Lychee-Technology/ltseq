@@ -199,7 +199,12 @@ proposal.
   (`docs/CI_RUST_CACHE.md`). How the build time splits between those
   parts on GitHub's runners is not known; the one local figure, 772 s for
   the `uv sync` that built the extension in the release profile
-  (`docs/CI_BASELINE.md`), is one machine and does not split it.
+  (`docs/CI_BASELINE.md`), is one machine and does not split it. #444
+  later measured the profile itself on one 8-CPU machine
+  (`benchmarks/release_profiles/REPORT.md`): a rebuild that recompiles
+  only `ltseq_core` took 574 s on one thread, against 761–815 s for a
+  cold build, so cached dependencies would have saved at most about a
+  quarter of a build there.
 - **The container makes it harder.** The Linux wheels build inside the
   manylinux container that `maturin-action` starts. A cache has to restore
   into paths that container sees and be keyed by the image as well as the
