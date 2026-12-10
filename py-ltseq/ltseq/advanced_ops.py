@@ -1,4 +1,4 @@
-"""Advanced operations for LTSeq: align, search_first, pivot, set operations."""
+"""Advanced operations for LTSeq: search_first, pivot, set operations."""
 
 from typing import Any, Callable, TYPE_CHECKING, cast
 
@@ -270,83 +270,6 @@ class SetOpsMixin(LTSeqLike):
 
 class AdvancedOpsMixin(LTSeqLike):
     """Mixin class providing advanced operations for LTSeq."""
-
-    def align(self, ref_sequence: list[Any], key: Callable) -> "LTSeq":
-        """
-        Align table rows to a reference sequence.
-
-        Reorders rows to match ref_sequence order. For each reference key
-        the table lacks, inserts a row whose key column holds that
-        reference key and whose other columns are NULL. Rows whose key is
-        not in ref_sequence are dropped; a key the table holds several
-        times yields all of its rows at that reference position, in no
-        specified order.
-
-        The result declares no sort order, even when ref_sequence ascends:
-        call ``sort()`` before an operation that needs one.
-
-        ``align`` is removed in v0.5 (§13.2). The migration pattern is a
-        LEFT JOIN from an axis table holding the reference keys, followed by
-        a ``sort``. ``LTSeq.from_dict({"k": ref_sequence}).join(t, on="k",
-        how="left")`` builds the axis by type inference, which suits
-        references of plain ints, floats or strings matching an int64,
-        float64 or string key. Where inference is unsuitable, build the axis
-        with the key column's type, as in ``LTSeq.from_arrow(pa.table({"k":
-        pa.array(ref_sequence, pa.uint64())}))``: ``from_dict`` raises
-        ``OverflowError`` on a uint64 value above ``2**63 - 1``, and ISO
-        date strings stay strings, where ``align`` parses them into the date
-        column's type. The join's key column is the axis table's, so its
-        type is the one the axis was built with. A join keeps no row order:
-        sort by the key when the reference ascends, and otherwise add a
-        position column to the axis table and sort by it.
-
-        Args:
-            ref_sequence: List of key values defining output order
-            key: Lambda extracting key column (e.g., lambda r: r.date)
-
-        Returns:
-            Aligned LTSeq
-
-        Example:
-            >>> aligned = t.align(["2024-01-01", "2024-01-02"], key=lambda r: r.date)
-        """
-        from .core import LTSeq
-
-        if not self._schema:
-            raise ValueError(
-                "Schema not initialized. Call read_csv() first to populate the schema."
-            )
-
-        if not ref_sequence:
-            raise ValueError("ref_sequence cannot be empty")
-
-        if not callable(key):
-            raise TypeError(f"key must be callable, got {type(key).__name__}")
-
-        key_expr = self._capture_expr(key)
-
-        if key_expr.get("type") != "Column" or "name" not in key_expr:
-            raise TypeError(
-                "key must be a simple column reference (e.g., lambda r: r.date). "
-                "Complex expressions are not supported."
-            )
-
-        key_col = key_expr["name"]
-
-        if key_col not in self._schema:
-            raise AttributeError(
-                f"Column '{key_col}' not found in schema. "
-                f"Available columns: {list(self._schema.keys())}"
-            )
-
-        try:
-            result_inner = self._inner.align(ref_sequence, key_col)
-        except RuntimeError as e:
-            raise RuntimeError(f"align() failed: {e}")
-
-        result = LTSeq._from_inner(result_inner)
-
-        return result
 
     def search_first(self, predicate: Callable) -> "LTSeq | None":
         """

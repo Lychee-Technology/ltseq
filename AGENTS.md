@@ -64,7 +64,7 @@ src/                           # Rust kernel
 │   ├── grouping.rs           # group_ordered / group_id helpers
 │   ├── linear_scan.rs        # linear-scan fast path for ordered predicates
 │   ├── pivot.rs              # pivoting
-│   └── ...                   # align, io, mutation, pattern_match, sort, ...
+│   └── ...                   # io, mutation, pattern_match, sort, ...
 ├── transpiler/               # PyExpr → DataFusion Expr conversion
 │   ├── mod.rs                # Main transpilation logic
 │   ├── window_native.rs      # Native window expression builders

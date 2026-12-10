@@ -4,16 +4,15 @@
 
 > **Level** ★★★ · **Domain** IoT · **Prereqs** Cases 06, 14
 >
-> **APIs used**: `from_rows` (`datetime` values) / `dt.diff(other, unit=)` / `//` floor bucketing / `group_by().agg()` / `align(ref, key=)` / `join(how="left")` / `fold` (forward fill)
+> **APIs used**: `from_rows` (`datetime` values) / `dt.diff(other, unit=)` / `//` floor bucketing / `group_by().agg()` / `join(how="left")` / `fold` (forward fill)
 
 **Learning goals**
 
 - **Resample** irregular timestamps onto a fixed grid: `dt.diff(anchor, unit)`
   + `//` floor = time bucketing
 - **Align** the aggregated result to a full calendar — missing ticks appear
-  as explicit rows that keep their key and hold NULL elsewhere: `align()`
-  inserts them from a list, a left join from an axis table inserts them from
-  a table
+  as explicit rows that keep their key and hold NULL elsewhere: a left
+  join from an axis table inserts them
 - **Forward-fill** the gaps with `fold` so downstream computation gets a
   continuous series
 
@@ -128,47 +127,11 @@ per_min.show()
   (`to_dicts()` for min/max); this case hardcodes constants to keep the
   method in focus.
 
-## Step 2 · Calendar alignment: align() materializes missing rows
+## Step 2 · Calendar alignment: an axis table materializes missing rows
 
-`align(ref_sequence, key=)` reorders the table along a reference sequence,
-auto-inserting a row for each key **present in the reference but not the
-table** — on the 0-4 axis, the missing minute gets a row of its own, keyed by
-that minute.
-
-```python
-aligned = per_min.align([0, 1, 2, 3, 4], key=lambda r: r.minute)
-
-aligned.show()
-```
-
-> **Expected output**
->
-> ```text
-> +--------+----------+----------+------+
-> | minute | avg_temp | max_temp | n    |
-> +--------+----------+----------+------+
-> | 0      | 20.5     | 20.5     | 1    |
-> | 1      | 21       | 21       | 1    |
-> | 2      | None     | None     | None |
-> | 3      | 19.5     | 19.5     | 1    |
-> | 4      | 20       | 20       | 1    |
-> +--------+----------+----------+------+
-> ```
-
-**Notes**
-
-- The missing minute is now a row, third in reference order. Its key
-  `minute` is 2, the reference value it was inserted for; every other column
-  is NULL, because the table has nothing for minute 2.
-- `align` is one of LTSeq's few "**sequence-first**" operators: row order
-  obeys the reference, and reference keys missing from the table become rows
-  of their own.
-- `align` declares no sort order, even for an ascending reference: it cannot
-  know the list is sorted. Before an order-dependent step such as Step 3's
-  `fold`, call `sort("minute")`; minute 2 sorts back into place because its
-  row keeps the key.
-- `align` is removed in v0.5. What replaces it builds the axis as a table
-  and left-joins the data onto it, which is what the rest of this case uses.
+Build the full 0-4 axis as a one-column table and left-join the per-minute
+result onto it. A key **present in the axis but not in the data** gets a row
+of its own — the missing minute, keyed by that minute.
 
 ```python
 axis = LTSeq.from_rows([{"minute": m} for m in range(5)])
@@ -194,9 +157,10 @@ grid.show()
 
 **Notes**
 
-- The same five rows `align` gave: the axis table supplies minute 2's key,
-  and `how="left"` keeps every axis row whether or not `per_min` has a
-  match. The left join drops `per_min`'s copy of the key column.
+- The missing minute is now a row. The axis table supplies its key,
+  `minute` 2, and `how="left"` keeps every axis row whether or not `per_min`
+  has a match; every other column is NULL, because `per_min` has nothing for
+  minute 2. The left join drops `per_min`'s copy of the key column.
 - A join returns rows in no particular order, so `sort("minute")` restores
   time order and declares it — Step 3's `fold` requires a declared order.
   Here the axis runs in key order; an axis in any other order needs a
@@ -256,9 +220,8 @@ filled.show()
 - **The axis is the ordered world's coordinate system**: declaring what the
   full axis looks like turns missing from "nonexistent" into "explicit
   NULL" — packet-loss monitoring, calendar reports, experiment alignment all
-  lean on it. `align()` declares it with a Python list; an axis table
-  declares it as data, and is the form that remains when v0.5 removes
-  `align()`.
+  lean on it. An axis table declares it as data, so the axis can be built,
+  filtered and joined like any other table.
 - **ffill belongs to fold, second proof**: stateful carry ("remember the
   last valid value") lives outside window expressions; one fold line does
   it.

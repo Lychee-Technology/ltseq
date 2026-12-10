@@ -58,7 +58,6 @@ pub(crate) mod window;
 
 // Split from advanced.rs (Phase 3 refactoring)
 pub(crate) mod aggregation;
-pub(crate) mod align;
 pub(crate) mod asof_join;
 pub(crate) mod grouping;
 pub(crate) mod join;
