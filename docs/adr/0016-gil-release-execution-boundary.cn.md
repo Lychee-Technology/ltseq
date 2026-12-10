@@ -16,7 +16,7 @@ PyO3 0.29 的两个事实决定了修法：
 
 ## 决策
 
-**所有做真实执行或 IO 的入口，都经 `gil::detached` 执行。** 计划构建（`filter`、`select`、`derive`、`sort`、`join`、`union`、`slice`、`align` 等）是同步且廉价的，留在 GIL 下；原来包裹它们的 `block_on` 已删除，因为其中没有任何 await。
+**所有做真实执行或 IO 的入口，都经 `gil::detached` 执行。** 计划构建（`filter`、`select`、`derive`、`sort`、`join`、`union`、`slice` 等）是同步且廉价的，留在 GIL 下；原来包裹它们的 `block_on` 已删除，因为其中没有任何 await。
 
 分层按 API 固定：
 
