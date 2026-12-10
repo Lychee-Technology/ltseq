@@ -45,7 +45,10 @@ Python 3.13.18 and pyarrow 25.0.1. It was otherwise idle; each record holds
 the load average before and after its run.
 
 `benchmarks/release_profiles/run.py` drives every step. Its docstring has
-the commands; the raw records are in `results/`. A variant sets only
+the commands; the raw records are in `results/`, with `run.json`, the
+commit, toolchain and machine they were measured on. The driver refuses to
+add a measurement from another environment to them, so a new measurement
+goes into a directory of its own (`--results`). A variant sets only
 `CARGO_PROFILE_RELEASE_LTO` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`, so
 `opt-level = 3`, `strip = "symbols"` and the default unwinding panic come
 from `Cargo.toml` as they do for a release. The verbose cargo log of each

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Build and measure the extension under candidate release profiles (#444).
 
-    python benchmarks/release_profiles/run.py build VARIANT --kind cold|warm
-    python benchmarks/release_profiles/run.py bench --trials N [VARIANT ...]
+    python benchmarks/release_profiles/run.py build VARIANT --kind cold|warm --results DIR
+    python benchmarks/release_profiles/run.py bench --trials N --results DIR [VARIANT ...]
     python benchmarks/release_profiles/run.py install VARIANT
-    python benchmarks/release_profiles/run.py summary
+    python benchmarks/release_profiles/run.py summary [--results DIR]
 
 Each variant overrides only `lto` and `codegen-units` of `[profile.release]`,
 through cargo's `CARGO_PROFILE_RELEASE_*` variables, so `Cargo.toml` is not
@@ -15,7 +15,19 @@ python3.13`, `.github/workflows/release-platform.yml`) on the host, not in
 the manylinux container, into a target directory of its own under
 `target/release-profiles/`, so its warm builds reuse only its own artifacts.
 
-`build` runs one build and appends a record to `results/builds.jsonl`: wall
+Each experiment keeps its records in a directory of its own, which `build`
+and `bench` must be given with `--results` (the published one is
+`benchmarks/release_profiles/results`). The first measurement written there
+also writes `run.json`, the environment the experiment measures: the
+commit, whether `src`, `Cargo.toml` or `Cargo.lock` had uncommitted
+changes, rustc's version, the machine's architecture and its CPU count.
+A later `build` or `bench` into that directory from another environment is
+refused before it measures anything, and `summary` refuses a directory
+whose records do not all match its `run.json`, so measurements of two
+commits, toolchains or machines are never pooled into one median: measure
+another one into a new directory.
+
+`build` runs one build and appends a record to `builds.jsonl`: wall
 time, the CPU time and the peak resident memory of the build's process
 tree (from `wait4`, so the peak is the largest single process: rustc or the
 linker, not a sum), the `-C lto` and `-C codegen-units` that cargo passed
@@ -36,10 +48,13 @@ that the tests' subprocesses import the checkout's package too.
 `bench` runs `benchmarks/bench_core.py` once per trial and variant, each in
 a fresh process, rotating the variants' order every trial so that drift on
 the machine does not favour one of them. It records each run's results,
-peak RSS (the process's own `VmHWM`) and load average in
-`results/bench.jsonl`.
+peak RSS (the process's own `VmHWM`) and load average in `bench.jsonl`.
+`bench_core.py` writes each run's results to a file of its own under
+`target/release-profiles/bench/`, never to `benchmarks/results.json`, so
+a result of an earlier `bench_core.py` run there is left alone.
 
-`summary` prints Markdown tables of the medians and ranges of both files.
+`summary` prints Markdown tables of the medians and ranges of both files of
+one directory (by default the published one).
 """
 
 from __future__ import annotations
@@ -48,6 +63,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import statistics
@@ -60,7 +76,13 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-RESULTS = HERE / "results"
+# The published experiment's records; a new one goes into a directory of its own.
+PUBLISHED = HERE / "results"
+MANIFEST = "run.json"
+# What one experiment's records must share. Affinity is not among them: one
+# experiment may restrict some builds to fewer CPUs, and the summary keeps
+# those apart by CPU count.
+IDENTITY = ("commit", "dirty", "rustc", "machine", "cpu_count")
 TARGETS = ROOT / "target" / "release-profiles"
 PACKAGE = ROOT / "py-ltseq" / "ltseq"
 
@@ -84,6 +106,45 @@ def _commit() -> str:
 def _dirty() -> bool:
     out = subprocess.check_output(["git", "status", "--porcelain", "--", "src", "Cargo.toml", "Cargo.lock"], cwd=ROOT, text=True)
     return bool(out.strip())
+
+
+def _environment() -> dict[str, Any]:
+    """What this host would measure, in the terms of IDENTITY."""
+    return {
+        "commit": _commit(),
+        "dirty": _dirty(),
+        "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip(),
+        "machine": platform.machine(),
+        "cpu_count": os.cpu_count(),
+    }
+
+
+def _mismatch(expected: dict[str, Any], record: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
+    """The IDENTITY fields ``record`` holds with another value than ``expected``."""
+    return {k: (expected.get(k), record[k]) for k in IDENTITY if k in record and record[k] != expected.get(k)}
+
+
+def _open_run(results: Path) -> dict[str, Any]:
+    """The environment to record into ``results``; refuse another experiment's directory.
+
+    Called before anything is built or measured, so a refused run costs nothing.
+    """
+    here = _environment()
+    manifest = results / MANIFEST
+    if manifest.exists():
+        differ = _mismatch(json.loads(manifest.read_text()), here)
+        if differ:
+            raise SystemExit(
+                f"{results} holds another experiment's records ({manifest.name} differs: "
+                + ", ".join(f"{k} {a!r} there, {b!r} here" for k, (a, b) in sorted(differ.items()))
+                + "); measure into a new --results directory"
+            )
+        return here
+    if any(results.glob("*.jsonl")):
+        raise SystemExit(f"{results} has records but no {MANIFEST}; measure into a new --results directory")
+    results.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps(here, indent=2, sort_keys=True) + "\n")
+    return here
 
 
 def _sha256(data: bytes) -> str:
@@ -149,6 +210,7 @@ def _extension(wheel: Path) -> tuple[str, bytes]:
 
 def build(args: argparse.Namespace) -> int:
     variant = args.variant
+    environment = _open_run(args.results)
     target = TARGETS / variant
     if args.kind == "cold":
         shutil.rmtree(target, ignore_errors=True)
@@ -187,14 +249,11 @@ def build(args: argparse.Namespace) -> int:
         "extension": name,
         "extension_bytes": len(so),
         "extension_sha256": _sha256(so),
-        "commit": _commit(),
-        "dirty": _dirty(),
-        "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip(),
-        "cpu_count": os.cpu_count(),
+        **environment,
         "affinity": sorted(os.sched_getaffinity(0)),
         "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
-    _append(RESULTS / "builds.jsonl", record)
+    _append(args.results / "builds.jsonl", record)
     print(json.dumps(record, sort_keys=True))
     return 0
 
@@ -223,18 +282,22 @@ def bench(args: argparse.Namespace) -> int:
     unknown = set(variants) - set(VARIANTS)
     if unknown:
         raise SystemExit(f"unknown variants: {sorted(unknown)}")
+    environment = _open_run(args.results)
     work = TARGETS / "bench"
     work.mkdir(parents=True, exist_ok=True)
-    produced = ROOT / "benchmarks" / "results.json"
     for trial in range(args.trials):
         shift = trial % len(variants)
         for variant in variants[shift:] + variants[:shift]:
             sha = _install(variant)
-            produced.unlink(missing_ok=True)
             log = work / f"{variant}-{args.label}-{trial}.log"
+            # bench_core.py's own output file, so that a results.json of an
+            # earlier run in benchmarks/ is neither read nor overwritten.
+            produced = work / f"{variant}-{args.label}-{trial}.json"
+            produced.unlink(missing_ok=True)
             peak = work / "peak.txt"
             peak.unlink(missing_ok=True)
-            command = [sys.executable, __file__, "child", "--peak-file", str(peak), str(ROOT / "benchmarks" / "bench_core.py")]
+            bench_core = ROOT / "benchmarks" / "bench_core.py"
+            command = [sys.executable, __file__, "child", "--peak-file", str(peak), str(bench_core), "--output", str(produced)]
             measured = _run_measured(command, dict(os.environ), log)
             # wait4's figure for a child counts the pages it shared with this
             # process before exec; the child's own high-water mark does not.
@@ -251,12 +314,11 @@ def bench(args: argparse.Namespace) -> int:
                 **measured,
                 "engine": data["engine"],
                 "results": {f"{r['name']}@{r['rows']}": r["time_ms"] for r in data["results"]},
-                "commit": _commit(),
+                **environment,
                 "started": data["timestamp"],
             }
-            _append(RESULTS / "bench.jsonl", record)
+            _append(args.results / "bench.jsonl", record)
             print(f"trial {trial} {variant}: {measured['wall_s']} s, peak {measured['peak_process_rss_mib']} MiB", flush=True)
-    produced.unlink(missing_ok=True)
     return 0
 
 
@@ -264,7 +326,7 @@ def child(args: argparse.Namespace) -> int:
     """Run a script as __main__, then write its peak RSS (VmHWM, KiB)."""
     import runpy
 
-    sys.argv = [args.script]
+    sys.argv = [args.script, *args.script_args]
     try:
         runpy.run_path(args.script, run_name="__main__")
     finally:
@@ -285,8 +347,31 @@ def _span(values: list[float], fmt: str = "{:.1f}") -> str:
     return f"{fmt.format(statistics.median(values))} ({fmt.format(min(values))}–{fmt.format(max(values))})"
 
 
+def _load_run(results: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The build and bench records of one experiment, each checked against its run.json."""
+    manifest = results / MANIFEST
+    if not manifest.exists():
+        raise SystemExit(f"{results} has no {MANIFEST}: not the records of one experiment")
+    expected = json.loads(manifest.read_text())
+    loaded = []
+    for name in ("builds.jsonl", "bench.jsonl"):
+        records = _load(results / name)
+        for line, record in enumerate(records, 1):
+            if "commit" not in record:
+                raise SystemExit(f"{results / name}:{line}: the record names no commit")
+            differ = _mismatch(expected, record)
+            if differ:
+                raise SystemExit(
+                    f"{results / name}:{line}: a record of another experiment ("
+                    + ", ".join(f"{k} {b!r}, {MANIFEST} {a!r}" for k, (a, b) in sorted(differ.items()))
+                    + "); summarize each experiment's directory on its own"
+                )
+        loaded.append(records)
+    return loaded[0], loaded[1]
+
+
 def summary(args: argparse.Namespace) -> int:
-    builds = _load(RESULTS / "builds.jsonl")
+    builds, bench_runs = _load_run(args.results)
     print("| Variant | Kind | CPUs | Runs | Wall (s) | CPU user+sys (s) | Peak process RSS (MiB) | Wheel (bytes) | Extension (bytes) |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     cpus = sorted({len(b["affinity"]) for b in builds}, reverse=True)
@@ -302,7 +387,7 @@ def summary(args: argparse.Namespace) -> int:
                 f"| {sorted({r['wheel_bytes'] for r in rows})} | {sorted({r['extension_bytes'] for r in rows})} |"
             )
 
-    runs = [r for r in _load(RESULTS / "bench.jsonl") if args.label is None or r["label"] == args.label]
+    runs = [r for r in bench_runs if args.label is None or r["label"] == args.label]
     if not runs:
         return 0
     reference = args.reference
@@ -343,18 +428,22 @@ def main(argv: list[str]) -> int:
     b = sub.add_parser("build", help="build one variant's wheel and record the build")
     b.add_argument("variant", choices=list(VARIANTS))
     b.add_argument("--kind", choices=["cold", "warm"], required=True)
+    b.add_argument("--results", type=Path, required=True, help="the experiment's records directory")
     i = sub.add_parser("install", help="put a variant's extension where py-ltseq imports it from")
     i.add_argument("variant", choices=list(VARIANTS))
     r = sub.add_parser("bench", help="run bench_core.py per variant, trials interleaved")
     r.add_argument("variants", nargs="*", default=[])
     r.add_argument("--trials", type=int, default=5)
     r.add_argument("--label", default="core")
+    r.add_argument("--results", type=Path, required=True, help="the experiment's records directory")
     s = sub.add_parser("summary", help="print Markdown tables of the recorded results")
     s.add_argument("--reference", default="fat-cgu1")
     s.add_argument("--label")
+    s.add_argument("--results", type=Path, default=PUBLISHED, help="the experiment's records directory (default: the published one)")
     c = sub.add_parser("child", help=argparse.SUPPRESS)
     c.add_argument("--peak-file", required=True)
     c.add_argument("script")
+    c.add_argument("script_args", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     return {"build": build, "install": install, "bench": bench, "summary": summary, "child": child}[args.command](args)
 

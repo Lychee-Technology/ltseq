@@ -18,7 +18,8 @@ region contains:
 Each timed call returns its result to the harness, which executes it with
 ``collect()`` (see ``consume``).
 
-Results are printed as one table per group and saved to benchmarks/results.json
+Results are printed as one table per group and saved to benchmarks/results.json,
+or to the file ``--output`` names.
 
 ``--target-partitions`` and ``--batch-size`` pin the engine layout for the
 whole run through the test-only override of #274 (default: the CPU count and
@@ -699,8 +700,11 @@ def save_results(results: list[BenchmarkResult], path: str) -> None:
     print(f"\nResults saved to {path}")
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """Run all benchmarks. ``argv`` defaults to the command line's arguments."""
+DEFAULT_OUTPUT = Path(__file__).parent / "results.json"
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """The command line's options. ``argv`` defaults to the command line's arguments."""
     defaults = current_engine_config()
     parser = argparse.ArgumentParser(description="LTSeq core benchmarks")
     parser.add_argument(
@@ -714,7 +718,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         type=int,
         help=f"pin the engine's batch size (default: {defaults['default_batch_size']})",
     )
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT,
+        help="where to write the results JSON (default: benchmarks/results.json)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Run all benchmarks. ``argv`` defaults to the command line's arguments."""
+    args = parse_args(argv)
 
     print("LTSeq Performance Benchmarks")
     print("=" * 70)
@@ -731,8 +746,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         print_results(bench.results)
 
         # Save results
-        results_path = Path(__file__).parent / "results.json"
-        save_results(bench.results, str(results_path))
+        save_results(bench.results, str(args.output))
 
 
 if __name__ == "__main__":
