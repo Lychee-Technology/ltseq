@@ -4,6 +4,8 @@
 - Decision date: 2026-11-28, owner decision D3 on #188 (roadmap #281, step 53) · Recorded: 2026-11-28
 - Amends: [ADR 0006](0006-multi-path-execution-strategy.md)
 
+[中文版](0020-shared-expression-execution-for-sequence-operations.cn.md)
+
 ## Context
 
 `search_pattern` and `search_pattern_count` evaluate their step predicates with their own interpreter of `PyExpr` (`src/ops/pattern_match.rs`: `eval_predicate`, `eval_expr`, `eval_binop`, `eval_call`). The sorted-Parquet count (`src/ops/parallel_scan.rs`) calls the same interpreter. `filter`, `derive` and `search_first` go through the transpiler instead (`src/transpiler/`), which resolves types with DataFusion's coercion ([ADR 0018](0018-literal-exactness-facts-and-policy.md)) and hands the expression to DataFusion.

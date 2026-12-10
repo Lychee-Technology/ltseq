@@ -3,6 +3,8 @@
 - Status: Accepted
 - Decision date: predates this record · Recorded: 2026-07-26 · Amended: 2026-10-22 (declared order is also the order rows come back in, #311; `assume_sorted` collects rows in their input order, #148)
 
+[中文版](0008-explicit-sort-metadata.cn.md)
+
 ## Context
 
 Sequence operations (`shift`, `diff`, `rolling`, `pct_change`, cumulative ops, `group_ordered`, merge joins) are undefined without a known row order. An early attempt at implicit ordered semantics "led to confusing results and fragile APIs" (design lesson §7.1).

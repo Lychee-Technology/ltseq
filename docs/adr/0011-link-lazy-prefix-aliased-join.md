@@ -4,6 +4,8 @@
 - Supersedes: the earlier pointer/take linking design (see Evolution)
 - Decision date: predates this record · Recorded: 2026-07-26
 
+[中文版](0011-link-lazy-prefix-aliased-join.cn.md)
+
 ## Context
 
 Foreign-key navigation and fact-to-dimension enrichment need cross-table access; multi-hop chains need unambiguous column names. The question was what `link()` actually *is* under the hood, and how it relates to plain `join()`.

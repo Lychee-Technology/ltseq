@@ -3,6 +3,8 @@
 - Status: Proposed (becomes Accepted when #232, the pipeline IR, merges)
 - Decision date: proposed in #229 and #238; not yet accepted · Recorded: 2026-11-11
 
+[中文版](0019-pipeline-compilation.cn.md)
+
 ## Context
 
 Every LTSeq operation today builds its DataFusion plan when it is called. `filter`, `derive`, `sort` and the rest each turn their captured expression into a DataFusion `Expr` and extend the table's `DataFrame`. The kernel then hands the result to DataFusion's optimizer ([ADR 0006](0006-multi-path-execution-strategy.md)). Specialized sequence paths, such as the linear-scan kernel for `group_ordered().first().count()` and the sorted-Parquet pattern count, decide case by case whether a call fits them. Each one looks only at its own call. No step of the system sees the whole chain of operations, so a decision that depends on the chain cannot be made. Examples are merging adjacent steps, choosing one kernel for several ops, and saying why a kernel did not apply. The EPIC #229 proposes a whole-pipeline compiler to make those decisions, built in workstreams B (IR, #232), C (#233), D (#236), E1 (#235) and F (#237).

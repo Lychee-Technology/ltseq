@@ -3,6 +3,8 @@
 - Status: Accepted
 - Decision date: predates this record · Recorded: 2026-07-26 · Amended: 2026-11-28 (specialized sequence paths share expression execution with the DataFusion-first path; [ADR 0020](0020-shared-expression-execution-for-sequence-operations.md), D3 on #188)
 
+[中文版](0006-multi-path-execution-strategy.cn.md)
+
 ## Context
 
 LTSeq is not a pure wrapper around DataFusion. Some operations map cleanly onto native logical plans; some sequence workloads (funnel matching, as-of joins, physical-position ops) are better served by dedicated algorithms than by a generic planner. Design lesson §7.3: "DataFusion Is Strong, but Not Sufficient for Everything."

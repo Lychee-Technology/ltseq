@@ -4,6 +4,8 @@
 - Decision date: 2026-04-05 (design spec) · Recorded: 2026-07-26
 - Issue: [#8](https://github.com/Lychee-Technology/ltseq/issues/8)
 
+[中文版](0014-pyi-stubs-typed-surface.cn.md)
+
 ## Context
 
 The expression DSL is dynamic by design ([ADR 0007](0007-lambda-dsl-schemaproxy.md)): `SchemaProxy`, `ColumnExpr`, and `CallExpr` all rely on `__getattr__` at runtime, so IDEs and type checkers see nothing. At the same time, three deprecated methods lingered in the API.

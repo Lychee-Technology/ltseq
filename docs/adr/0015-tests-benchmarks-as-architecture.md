@@ -3,6 +3,8 @@
 - Status: Accepted
 - Decision date: predates this record · Recorded: 2026-07-26 · Amended: 2026-11-11 (supervised autoresearch controller retired; the gate keeps its JSON contract and gains exit statuses and input checks, #174)
 
+[中文版](0015-tests-benchmarks-as-architecture.cn.md)
+
 ## Context
 
 The hardest recurring questions in this codebase are empirical: where does DataFusion suffice, where does materialization dominate, when is specialized Rust worthwhile, and did an architectural change help real workloads ([ADR 0006](0006-multi-path-execution-strategy.md)). Answering them requires treating validation and performance measurement as part of the system, "not just project hygiene."

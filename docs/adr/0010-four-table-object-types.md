@@ -3,6 +3,8 @@
 - Status: Accepted
 - Decision date: predates this record · Recorded: 2026-07-26
 
+[中文版](0010-four-table-object-types.cn.md)
+
 ## Context
 
 Grouping, linking, and partitioning all attach extra semantics to a table. Collapsing everything into a single class would hide those semantics; SQL-style grouping that immediately collapses rows would lose the sequential questions LTSeq cares about ("what are the rows inside each consecutive run?", "first/last row of each run?").

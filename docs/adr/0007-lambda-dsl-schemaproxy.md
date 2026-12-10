@@ -3,6 +3,8 @@
 - Status: Accepted
 - Decision date: predates this record · Recorded: 2026-07-26
 
+[中文版](0007-lambda-dsl-schemaproxy.cn.md)
+
 ## Context
 
 The API should read like Python (`t.filter(lambda r: r.age > 18)`) without paying Python per-row execution cost. That requires turning Python lambdas into something Rust can plan and execute.

@@ -3,6 +3,8 @@
 - Status: Accepted
 - Decision date: predates this record · Recorded: 2026-07-26
 
+[中文版](0005-no-materialization-rule.cn.md)
+
 ## Context
 
 Benchmarking and design experience identified materialization as "the main architectural cost center": the most important performance problems come not from low-level compute kernels but from collect/register/re-query patterns around complex operations (design lesson §7.4). Without a hard rule, convenience materialization (round-tripping through pandas/Arrow/Python rows inside query APIs) accretes silently.

@@ -3,6 +3,8 @@
 - Status: Accepted
 - Decision date: predates this record · Recorded: 2026-07-26
 
+[中文版](0002-rust-core-python-surface.cn.md)
+
 ## Context
 
 The project needs both a fluent, Pythonic API (lambdas, method chaining, good error messages) and high-performance, consistent execution over large columnar data. Doing everything in Python is too slow; doing everything in Rust sacrifices ergonomics.
