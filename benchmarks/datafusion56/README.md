@@ -1,5 +1,7 @@
 # DataFusion 56 compatibility spike (#411)
 
+> The scripts, patches, probe crates and raw results this page names were removed in #487. They are readable at commit `5fb8160`; the reports and the Markdown under `results/` remain.
+
 #411 asks whether LTSeq can move from DataFusion 55.0.0 to 56, and whether
 56 fixes #296 (DataFusion's simplifier combining two membership tests of one
 value wrongly), before anyone opens an upgrade PR. The findings and the

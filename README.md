@@ -573,6 +573,7 @@ MIT License - See LICENSE file for details.
   - `linking_join_types.py` - All four join types
   - `linking_composite_keys.py` - Multi-column join keys
   - `linking_filtering.py` - Filtering patterns
+  - `stock_consecutive_up.py` - Stocks that rose 9.5% or more on three or more consecutive days
 
 ## FAQ
 

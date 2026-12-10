@@ -1,5 +1,7 @@
 # DataFusion 56.0.0 stable: D6 evidence for PR #423 (#296)
 
+> The scripts, patches, probe crates and raw results this page names were removed in #487. They are readable at commit `5fb8160`; the reports and the Markdown under `results/` remain.
+
 The owner's decision on PR #423's review round 1 (R1-F5) puts the evidence
 for the **stable** DataFusion 56.0.0 upgrade here. `benchmarks/datafusion56/`
 stays frozen as the #411 spike's **56.0.0-rc1** archive; nothing in this
