@@ -40,6 +40,29 @@ def at(seconds: float) -> str:
     return (base + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+SPECS = cr.workflow_suites(CI_YML.read_text())
+
+
+def suite_steps(name, start, end, conclusion):
+    """A job's steps: its cache step, then each report's test and upload steps as ci.yml names them.
+
+    In a failed job the first test step failed and the later ones were
+    skipped; every upload step runs unless the run was cancelled.
+    """
+    steps = [{"name": "Cache Cargo", "conclusion": "success", "started_at": at(start), "completed_at": at(start + 10)}]
+    expected = cr.expected_suites([{"name": name}], SPECS)
+    if not expected:
+        return steps + [{"name": "Run tests", "conclusion": conclusion, "started_at": at(start + 10), "completed_at": at(end)}]
+    span = (end - start - 10) / len(expected)
+    t = start + 10
+    for i, e in enumerate(expected):
+        ran = conclusion if i == 0 else ("success" if conclusion == "success" else "skipped")
+        steps.append({"name": e["test_step"], "conclusion": ran, "started_at": at(t), "completed_at": at(t + span - 5)})
+        steps.append({"name": e["upload_step"], "conclusion": "success", "started_at": at(t + span - 5), "completed_at": at(t + span)})
+        t += span
+    return steps
+
+
 def job(jid, name, start, end, conclusion="success", created=0, labels=("ubuntu-latest",), steps=None, status="completed"):
     return {
         "id": jid,
@@ -50,12 +73,7 @@ def job(jid, name, start, end, conclusion="success", created=0, labels=("ubuntu-
         "started_at": at(start),
         "completed_at": at(end) if status == "completed" else None,
         "labels": list(labels),
-        "steps": steps
-        if steps is not None
-        else [
-            {"name": "Cache Cargo", "conclusion": "success", "started_at": at(start), "completed_at": at(start + 10)},
-            {"name": "Run tests", "conclusion": conclusion, "started_at": at(start + 10), "completed_at": at(end)},
-        ],
+        "steps": steps if steps is not None else suite_steps(name, start, end, conclusion),
     }
 
 
@@ -109,12 +127,15 @@ NEEDS = cr.workflow_needs(CI_YML.read_text())
 
 
 def junit(*cases: tuple[str, str, float, str | None]) -> str:
-    """A JUnit report: (classname, name, time, outcome) with outcome None, "failure", "skipped:REASON" or "xfail:REASON"."""
+    """A JUnit report: (classname, name, time, outcome) with outcome None, "failure", "collection", "skipped:REASON" or "xfail:REASON"."""
     body = []
     for classname, name, took, outcome in cases:
         inner = ""
         if outcome == "failure":
             inner = '<failure message="boom">trace</failure>'
+        elif outcome == "collection":
+            # How pytest records a file it could not collect.
+            inner = '<error message="collection failure">ImportError</error>'
         elif outcome and outcome.startswith("skipped:"):
             inner = f'<skipped type="pytest.skip" message="{outcome[8:]}"/>'
         elif outcome and outcome.startswith("xfail:"):
@@ -130,7 +151,21 @@ SUITE = junit(
 )
 
 
-def summary(run_id=100, wall_end=1800, created=START, kind_event="pull_request", branch="feature", state="exact", suites=None, failure=None):
+def reports_for(jobs, suites, specs=None):
+    """The run's JUnit artifacts: one per suite, uploaded when the job expected to upload it ended."""
+    by_suite = {e["suite"]: e["job"] for e in cr.expected_suites(jobs, specs or SPECS)}
+    out = {}
+    for name in suites:
+        uploader = by_suite.get(name)
+        out[name] = {"created_at": (uploader or {}).get("completed_at") or START, "state": "read"}
+    return out
+
+
+def summary(
+    run_id=100, wall_end=1800, created=START, kind_event="pull_request", branch="feature", state="exact", suites=None, failure=None, missing=(), specs=None
+):
+    """A run of ci.yml whose every expected report was uploaded (`suites` replaces some, `missing` leaves some out)."""
+    specs = specs or SPECS
     run = run_record(run_id, kind_event, branch, created=created)
     BASE[0] = created
     try:
@@ -141,9 +176,11 @@ def summary(run_id=100, wall_end=1800, created=START, kind_event="pull_request",
     ref = "refs/heads/main" if kind_event == "push" else "refs/pull/7/merge"
     logs = {j["id"]: metrics_log(state, ref, sha) for j in jobs if j["id"] in (1, 2, 3, 4, 5)}
     logs.update({j["id"]: "" for j in jobs if j["id"] in (6, 7, 8)})
-    if suites is None:
-        suites = {"pytest-linux-py3.13": cr.suite_summary(SUITE)}
-    return cr.summarise_run(run, jobs, logs, suites, NEEDS)
+    found = {e["suite"]: cr.suite_summary(SUITE) for e in cr.expected_suites(jobs, specs)}
+    found.update(suites or {})
+    for name in missing:
+        found.pop(name, None)
+    return cr.summarise_run(run, jobs, logs, found, NEEDS, reports=reports_for(jobs, found, specs), specs=specs)
 
 
 # --------------------------------------------------------------------------
@@ -439,97 +476,247 @@ def test_a_later_run_is_never_a_baseline():
     assert cr.baseline(summary(), later) == []
 
 
+FOUR_TESTS = junit(
+    ("py-ltseq.tests.test_a", "test_one", 1.5, None),
+    ("py-ltseq.tests.test_a", "test_two", 0.5, "skipped:needs duckdb"),
+    ("py-ltseq.tests.test_b.TestX", "test_three[p]", 10.0, None),
+    ("py-ltseq.tests.test_c", "test_new", 1, None),
+)
+EXPECTED = sorted(e["suite"] for e in cr.expected_suites(ci_jobs(), SPECS))
+
+
+def without_memory_harness_report():
+    """ci.yml's expected reports after a change that stops uploading the memory harness's."""
+    specs = json.loads(json.dumps(SPECS))
+    specs["memory-harness"]["suites"] = []
+    return specs
+
+
+def test_ci_yml_names_a_test_step_for_every_report_it_uploads():
+    # The expected suites come from the workflow file, not from what a run
+    # happened to upload: every pytest-* upload is one, with the step that
+    # writes its report.
+    text = CI_YML.read_text().splitlines()
+    uploads = [
+        line.strip()[len("name: ") :]
+        for i, line in enumerate(text)
+        if line.strip().startswith("name: " + cr.JUNIT_PREFIX) and any("actions/upload-artifact" in prev for prev in text[max(0, i - 3) : i])
+    ]
+    templates = [s["artifact"] for spec in SPECS.values() for s in spec["suites"]]
+    assert sorted(templates) == sorted(uploads) and len(uploads) == 4
+    assert all(s["test_step"] and s["upload_step"] for spec in SPECS.values() for s in spec["suites"])
+    assert EXPECTED == [
+        "pytest-linux-py3.13",
+        "pytest-linux-py3.14",
+        "pytest-macos-py3.13",
+        "pytest-macos-py3.14",
+        "pytest-memory",
+        "pytest-tutorials-linux-py3.13",
+        "pytest-tutorials-linux-py3.14",
+    ]
+
+
+def test_a_green_run_with_every_report_has_a_complete_inventory():
+    s = summary()
+    assert s["inventory"]["complete"] is True and s["inventory"]["reasons"] == []
+    assert sorted(s["inventory"]["suites"]) == EXPECTED
+    assert all(e["complete"] for e in s["inventory"]["suites"].values())
+
+
 def test_the_inventory_is_compared_with_the_latest_main_run():
     old_main = summary(run_id=1, kind_event="push", branch="main", created="2026-11-01T10:00:00Z")
-    new_main = summary(
-        run_id=2,
-        kind_event="push",
-        branch="main",
-        created="2026-11-02T10:00:00Z",
-        suites={
-            "pytest-linux-py3.13": cr.suite_summary(
-                junit(
-                    ("py-ltseq.tests.test_a", "test_one", 1.5, None),
-                    ("py-ltseq.tests.test_a", "test_two", 0.5, "skipped:needs duckdb"),
-                    ("py-ltseq.tests.test_b.TestX", "test_three[p]", 10.0, None),
-                    ("py-ltseq.tests.test_c", "test_new", 1, None),
-                )
-            ),
-            "pytest-memory": cr.suite_summary(junit(("t.test_m", "x", 1, None))),
-        },
-    )
-    pr = summary()
+    new_main = summary(run_id=2, kind_event="push", branch="main", created="2026-11-02T10:00:00Z", suites={"pytest-linux-py3.13": cr.suite_summary(FOUR_TESTS)})
+    # The pull request removes a test and stops uploading the memory harness's report.
+    specs = without_memory_harness_report()
+    pr = summary(missing=["pytest-memory"], specs=specs)
+    assert pr["inventory"]["complete"] is True
     assert cr.inventory_reference(pr, [old_main, new_main])["run_id"] == 2
     changes = {c["suite"]: c for c in cr.inventory_changes(pr, new_main)}
     linux = changes["pytest-linux-py3.13"]
     assert (linux["tests_before"], linux["tests_after"], linux["dropped"]) == (4, 3, True)
     assert linux["files_removed"] == ["py-ltseq/tests/test_c.py"] and not linux["files_changed"]
     assert changes["pytest-memory"]["dropped"] is True and changes["pytest-memory"]["tests_after"] is None
+    assert set(changes) == {"pytest-linux-py3.13", "pytest-memory"}
     assert cr.inventory_unavailable(pr, new_main) == []
-    assert cr.inventory_changes(pr, summary(run_id=3, created="2026-11-03T10:00:00Z")) == []
+    assert cr.inventory_changes(pr, summary(run_id=3, created="2026-11-03T10:00:00Z", missing=["pytest-memory"], specs=specs)) == []
 
 
-TWO_SUITES = {
-    "pytest-linux-py3.13": SUITE,
-    "pytest-memory": junit(("t.test_m", "x", 1, None)),
-}
-
-
-def main_run(run_id, created, failure=None, suites=TWO_SUITES):
+def main_run(run_id, created, failure=None, suites=None, missing=()):
     return summary(
         run_id=run_id,
         kind_event="push",
         branch="main",
         created=created,
         failure=failure,
-        suites={k: cr.suite_summary(v) for k, v in suites.items()},
+        suites={k: cr.suite_summary(v) for k, v in (suites or {"pytest-linux-py3.13": FOUR_TESTS}).items()},
+        missing=missing,
     )
 
 
-def test_a_suite_missing_from_a_failed_run_is_unavailable_not_removed():
-    # R1-F2: a build that failed before the memory harness ran uploads no
-    # report; that is not a deleted suite.
+def assert_not_compared(pr, reference, suite, reason):
+    """The suite is listed as not compared, with the reason, and never as fewer tests."""
+    assert pr["inventory"]["complete"] is False
+    assert suite not in {c["suite"] for c in cr.inventory_changes(pr, reference)}
+    [entry] = [u for u in cr.inventory_unavailable(pr, reference) if u["suite"] == suite]
+    assert reason in entry["reason"]
+    result = cr.trend(pr, [reference])
+    assert result["inventory_reference"] == reference["run_id"]
+    text = cr.markdown(pr, [reference], result)
+    assert "Not compared" in text
+    assert not [line for line in text.splitlines() if line.startswith(f"| {cr.cell(suite)} |") and "fewer tests" in line]
+    assert cr.inventory_reference(summary(run_id=900, created="2026-12-02T10:00:00Z", kind_event="push", branch="main"), [pr]) is None
+
+
+def test_a_failed_test_steps_readable_report_is_not_compared():
+    # R2-F1: the step that wrote the Linux report failed; the report it left
+    # is readable and holds 3 tests where main had 4, but whether every test
+    # ran is unknown, so it is not "fewer tests". The tutorial step after it
+    # never ran, so its suite is unknown too.
     reference = main_run(2, "2026-11-02T10:00:00Z")
     pr = summary(failure=1)
-    assert pr["inventory"]["complete"] is False
-    assert cr.inventory_changes(pr, reference) == []
-    [gone] = cr.inventory_unavailable(pr, reference)
-    assert gone["suite"] == "pytest-memory" and gone["tests_before"] == 1 and "did not succeed" in gone["reason"]
-    result = cr.trend(pr, [reference])
-    text = cr.markdown(pr, [reference], result)
-    assert "fewer tests" not in text and "Not compared" in text and "pytest-memory" in text
+    assert_not_compared(pr, reference, "pytest-linux-py3.13", "its test step ended failure")
+    assert_not_compared(pr, reference, "pytest-tutorials-linux-py3.13", "its test step ended skipped")
+    # The suites with evidence are still compared.
+    assert pr["inventory"]["suites"]["pytest-macos-py3.13"]["complete"] is True
+
+
+def test_a_report_recording_a_collection_error_is_not_compared():
+    # R2-F1: pytest wrote a readable report of the files it could collect.
+    broken = cr.suite_summary(junit(("py-ltseq.tests.test_a", "test_one", 1.5, None), ("", "py-ltseq.tests.test_b", 0, "collection")))
+    assert broken["collection_errors"] == 1
+    reference = main_run(2, "2026-11-02T10:00:00Z")
+    pr = summary(suites={"pytest-linux-py3.13": broken})
+    assert_not_compared(pr, reference, "pytest-linux-py3.13", "collection error")
+
+
+def test_a_missing_report_on_a_green_run_is_not_a_removal():
+    # R2-F1: the upload step succeeded but uploaded nothing (an upload that
+    # matches no file only warns); the run is green.
+    reference = main_run(2, "2026-11-02T10:00:00Z")
+    pr = summary(missing=["pytest-memory"])
+    assert pr["conclusion"] == "success"
+    assert_not_compared(pr, reference, "pytest-memory", "no report was uploaded")
 
 
 def test_an_unreadable_report_is_unavailable_even_in_a_green_run():
-    run = run_record()
-    jobs = ci_jobs()
-    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2, 3, 4, 5)}
-    suites = {"pytest-linux-py3.13": cr.suite_summary(SUITE)}
-    pr = cr.summarise_run(run, jobs, logs, suites, NEEDS, unavailable_suites=["pytest-memory"])
-    assert pr["conclusion"] == "success" and pr["inventory"]["complete"] is False
     reference = main_run(2, "2026-11-02T10:00:00Z")
-    assert cr.inventory_changes(pr, reference) == []
-    assert [u["reason"] for u in cr.inventory_unavailable(pr, reference)] == ["its report could not be read"]
+    pr = summary()
+    pr_suites = dict(pr["suites"])
+    del pr_suites["pytest-memory"]
+    jobs = ci_jobs()
+    reports = reports_for(jobs, pr["suites"])
+    reports["pytest-memory"]["state"] = "unreadable"
+    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2, 3, 4, 5)}
+    pr = cr.summarise_run(run_record(), jobs, logs, pr_suites, NEEDS, reports=reports, specs=SPECS)
+    assert pr["conclusion"] == "success"
+    assert_not_compared(pr, reference, "pytest-memory", "its report could not be read")
+
+
+def green_parts():
+    jobs = ci_jobs()
+    suites = {name: cr.suite_summary(SUITE) for name in EXPECTED}
+    return jobs, suites, reports_for(jobs, suites)
+
+
+def break_suite(defect, name, jobs, suites, reports):
+    exp = next(e for e in cr.expected_suites(jobs, SPECS) if e["suite"] == name)
+    steps = {st["name"]: st for st in exp["job"]["steps"]}
+    if defect == "test step failed":
+        steps[exp["test_step"]]["conclusion"] = "failure"
+    elif defect == "test step skipped":
+        steps[exp["test_step"]]["conclusion"] = "skipped"
+    elif defect == "upload step skipped":
+        steps[exp["upload_step"]]["conclusion"] = "skipped"
+    elif defect == "no artifact":
+        del reports[name]
+        del suites[name]
+    elif defect == "an earlier attempt's artifact":
+        reports[name]["created_at"] = "2026-11-30T10:00:00Z"
+    elif defect == "unreadable":
+        reports[name]["state"] = "unreadable"
+        del suites[name]
+    elif defect == "expired":
+        reports[name]["state"] = "expired"
+        del suites[name]
+    elif defect == "collection error":
+        suites[name] = cr.suite_summary(junit(("", "py-ltseq.tests.test_b", 0, "collection")))
+
+
+DEFECTS = [
+    "test step failed",
+    "test step skipped",
+    "upload step skipped",
+    "no artifact",
+    "an earlier attempt's artifact",
+    "unreadable",
+    "expired",
+    "collection error",
+]
+
+
+@pytest.mark.parametrize("defect", DEFECTS)
+@pytest.mark.parametrize("name", EXPECTED)
+def test_every_suite_needs_evidence_of_each_part_of_its_production(name, defect):
+    # R2-F1 as a class: for every report ci.yml uploads, losing any one
+    # piece of evidence (its test step, its upload, the artifact, its age,
+    # its readability, its collection) makes it not compared and the run's
+    # inventory incomplete, whatever the run's conclusion.
+    jobs, suites, reports = green_parts()
+    break_suite(defect, name, jobs, suites, reports)
+    s = cr.summarise_run(run_record(), jobs, {}, suites, NEEDS, reports=reports, specs=SPECS)
+    evidence = s["inventory"]["suites"]
+    assert evidence[name]["complete"] is False and evidence[name]["reason"]
+    assert all(e["complete"] for other, e in evidence.items() if other != name)
+    assert s["inventory"]["complete"] is False and s["inventory"]["unavailable_suites"] == [name]
+    reference = main_run(2, "2026-11-02T10:00:00Z")
+    assert name not in {c["suite"] for c in cr.inventory_changes(s, reference)}
+    assert [u["suite"] for u in cr.inventory_unavailable(s, reference)] == [name]
+
+
+def test_a_report_without_its_workflow_is_not_evidence():
+    jobs, suites, reports = green_parts()
+    s = cr.summarise_run(run_record(), jobs, {}, suites, NEEDS, reports=reports, specs=None)
+    assert s["inventory"]["complete"] is False
+    assert not any(e["complete"] for e in s["inventory"]["suites"].values())
+
+
+def test_a_rerun_job_without_a_new_report_does_not_reuse_the_old_one():
+    # R2-F1: attempt 2 re-ran build-and-test (3.13); the only Linux report
+    # in the run is attempt 1's, uploaded before the job re-ran.
+    run = run_record(attempt=2)
+    run["run_started_at"] = at(3600)
+    jobs = rerun_only_jobs()
+    suites = {"pytest-linux-py3.13": cr.suite_summary(SUITE)}
+    reports = {"pytest-linux-py3.13": {"created_at": at(1500), "state": "read"}}
+    pr = cr.summarise_run(run, jobs, {11: metrics_log()}, suites, NEEDS, run_jobs=every_attempts_jobs(), reports=reports, specs=SPECS)
+    linux = pr["inventory"]["suites"]["pytest-linux-py3.13"]
+    assert linux["complete"] is False and "earlier attempt" in linux["reason"]
 
 
 def test_a_partial_reruns_missing_suites_are_unavailable():
     run = run_record(attempt=2)
     run["run_started_at"] = at(3600)
-    suites = {"pytest-linux-py3.13": cr.suite_summary(SUITE)}
-    pr = cr.summarise_run(run, rerun_only_jobs(), {11: metrics_log()}, suites, NEEDS, run_jobs=every_attempts_jobs())
+    jobs = rerun_only_jobs()
+    suites = {"pytest-linux-py3.13": cr.suite_summary(FOUR_TESTS)}
+    pr = cr.summarise_run(run, jobs, {11: metrics_log()}, suites, NEEDS, run_jobs=every_attempts_jobs(), reports=reports_for(jobs, suites), specs=SPECS)
+    assert pr["inventory"]["suites"]["pytest-linux-py3.13"]["complete"] is True
     reference = main_run(2, "2026-11-02T10:00:00Z")
-    assert [u["suite"] for u in cr.inventory_unavailable(pr, reference)] == ["pytest-memory"]
+    assert [u["suite"] for u in cr.inventory_unavailable(pr, reference)] == [n for n in EXPECTED if n != "pytest-linux-py3.13"]
     assert cr.inventory_changes(pr, reference) == []
 
 
 def test_only_a_complete_main_run_is_the_inventory_reference():
     good = main_run(1, "2026-11-01T10:00:00Z")
-    failed = main_run(2, "2026-11-02T10:00:00Z", failure=1, suites={"pytest-linux-py3.13": SUITE})
-    partial = main_run(3, "2026-11-03T10:00:00Z")
-    partial["attempt_scope"], partial["inventory"] = "partial", {"complete": False, "unavailable_suites": [], "reasons": ["a partial attempt"]}
+    failed = main_run(2, "2026-11-02T10:00:00Z", failure=1)
+    missing = main_run(3, "2026-11-03T10:00:00Z", missing=["pytest-memory"])
+    partial = main_run(4, "2026-11-04T10:00:00Z")
+    partial["attempt_scope"], partial["inventory"] = "partial", {**partial["inventory"], "complete": False}
+    # A summary that says it is complete without per-suite evidence is not believed.
+    legacy = main_run(5, "2026-11-05T10:00:00Z")
+    legacy["inventory"] = {"complete": True, "unavailable_suites": [], "reasons": []}
     pr = summary()
-    assert cr.inventory_reference(pr, [good, failed, partial])["run_id"] == 1
-    assert cr.inventory_reference(pr, [failed, partial]) is None
+    assert cr.inventory_reference(pr, [good, failed, missing, partial, legacy])["run_id"] == 1
+    assert cr.inventory_reference(pr, [failed, missing, partial, legacy]) is None
 
 
 def test_the_failure_rate_counts_the_same_workflow_and_kind():
@@ -685,6 +872,75 @@ def test_a_main_run_reads_only_the_default_branch():
     assert tally["not needed"] == 62 and result["stopped"] == "listing ended"
 
 
+def inverted_history():
+    """A cohort whose runs uploaded out of start order, behind 20 newer runs of another cohort and a main run.
+
+    Ten cohort runs started at hours 10 to 19 and uploaded an hour later;
+    run 77 started at 10:30, after the oldest of the ten, but uploaded at
+    10:48, before it, so the listing (newest upload first) shows it after
+    all ten. Run 60 is older in both orders.
+    """
+    runs = [summary(run_id=1000 + i, created=stamp(100 + i), state="cold", branch=f"other-{i}") for i in range(20)]
+    runs.append(main_run(1, stamp(50)))
+    cohort = [summary(run_id=100 + i, created=stamp(10 + i)) for i in range(10)]
+    late = summary(run_id=77, created=stamp(10.5))
+    early = summary(run_id=60, created=stamp(1))
+    runs += cohort + [late, early]
+    uploaded = {r["run_id"]: r["created_at"] for r in runs}
+    uploaded.update({r["run_id"]: stamp(11 + i) for i, r in enumerate(cohort)})
+    uploaded[77] = stamp(10.8)
+    arts = [artifact(r["run_id"], uploaded[r["run_id"]], branch="main" if r["kind"] == "main" else "x") for r in runs]
+    return runs, arts
+
+
+def test_a_run_that_started_later_but_uploaded_sooner_is_not_passed_over():
+    # R2-F2: once the ten cohort runs uploaded latest are read, the cohort
+    # has its 10, but run 77, listed after them, started after the oldest
+    # of them (100). The search goes on until no unread summary can have
+    # started later than the baseline's oldest, so 77 replaces 100.
+    runs, arts = inverted_history()
+    current = summary(run_id=5000)
+    found, tally, result, reads, _ = scan(runs, arts, current)
+    assert 77 in reads and reads[-1] == 60
+    chosen = [h["run_id"] for h in cr.baseline(current, found)]
+    assert 77 in chosen and 100 not in chosen and len(chosen) == cr.BASELINE_RUNS
+    assert result["stopped"] == "satisfied" and result["short"] == {} and result["unsettled"] == []
+    t = cr.trend(current, found, tally, None, result)
+    assert t["history_uncertain"] == [] and t["history_note"] is None and 77 in t["baseline_runs"]
+
+
+def test_a_limit_that_leaves_recency_unknown_is_reported():
+    # R2-F2: stopped by its read limit right after the ten cohort runs, the
+    # search has a full baseline but cannot know it is the latest one; the
+    # trend says so instead of presenting it as the latest.
+    runs, arts = inverted_history()
+    current = summary(run_id=5000)
+    found, tally, result, reads, _ = scan(runs, arts, current, limit=31)
+    assert len(reads) == 31 and 77 not in reads
+    assert result["stopped"] == "read limit" and result["short"] == {} and result["unsettled"] == ["cohort runs"]
+    note = cr.scan_note(result)
+    assert "the cohort's baseline may not be the latest" in note
+    t = cr.trend(current, found, tally, None, result)
+    assert t["history_uncertain"] == ["cohort runs"] and t["history_note"] == note
+    assert "History: " in cr.markdown(current, found, t)
+
+
+def test_a_selection_is_settled_only_when_nothing_unread_can_have_started_later():
+    current = summary(run_id=5000)
+    older_main = main_run(1, stamp(1))
+    # Listed down to an upload at hour 3: an unread main run may have started at hour 2.
+    assert cr.history_unsettled(current, [older_main], stamp(3)) == ["main inventory"]
+    assert cr.history_unsettled(current, [older_main], stamp(1)) == []
+    assert cr.history_unsettled(current, [older_main], None) == ["main inventory"]
+    window = [summary(run_id=200 + i, created=stamp(10 + i), state="cold") for i in range(cr.FAILURE_WINDOW - 1)]
+    assert cr.history_unsettled(current, window, stamp(10.5)) == ["runs of the kind"]
+    assert cr.history_unsettled(current, window, stamp(10)) == []
+    cohort = [summary(run_id=300 + i, created=stamp(10 + i)) for i in range(cr.BASELINE_RUNS)]
+    assert cr.history_unsettled(current, cohort, stamp(11)) == ["cohort runs"]
+    # Fewer than the cohort's 10 is missing, not unsettled: the search goes on for it anyway.
+    assert cr.history_unsettled(current, cohort[1:], stamp(11)) == []
+
+
 def test_a_summary_must_be_of_the_run_that_uploaded_it():
     s = summary(run_id=7)
     assert cr.accept_summary(s, 7) is s
@@ -771,11 +1027,11 @@ def fake(history_runs=6, wall_end=1800):
     jobs = ci_jobs(wall_end)
     logs = {j["id"]: metrics_log(ref="refs/pull/7/merge", sha=run["head_sha"]) for j in jobs[:5]}
     logs.update({6: "", 7: "", 8: None})
-    arts = [
-        {"name": "pytest-linux-py3.13", "expired": False, "archive_download_url": "blob:linux"},
-        {"name": "cargo-timings-linux", "expired": False, "archive_download_url": "blob:timings"},
-    ]
-    blobs = {"blob:linux": zipped("pytest-results.xml", SUITE)}
+    arts = [{"name": "cargo-timings-linux", "expired": False, "created_at": at(1500), "archive_download_url": "blob:timings"}]
+    blobs = {}
+    for e in cr.expected_suites(jobs, SPECS):
+        arts.append({"name": e["suite"], "expired": False, "created_at": e["job"]["completed_at"], "archive_download_url": f"blob:{e['suite']}"})
+        blobs[f"blob:{e['suite']}"] = zipped("results.xml", SUITE)
     hist = []
     for i, s in enumerate(history(history_runs)):
         hist.append(artifact(s["run_id"], f"2026-11-{10 + i:02d}T11:00:00Z"))
@@ -825,22 +1081,38 @@ def test_run_reports_a_rerun_of_some_jobs_as_partial(tmp_path, monkeypatch):
     assert not [r for r in t["comparisons"] if r["figure"].startswith("run:")]
 
 
-def test_run_reports_an_unreadable_report_as_unavailable(tmp_path, monkeypatch):
-    # R1-F2 end to end: the memory report cannot be read; the history's main
-    # run has it, and the trend does not call it removed.
+@pytest.mark.parametrize("defect", ["unreadable", "missing", "earlier attempt"])
+def test_run_reports_a_report_without_evidence_as_unavailable(tmp_path, monkeypatch, defect):
+    # R1-F2 and R2-F1 end to end: the memory report cannot be read, was
+    # never uploaded, or is an earlier attempt's; the history's main run has
+    # it, and the trend does not call it removed.
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     gh = fake()
-    gh.artifacts.append({"name": "pytest-memory", "expired": False, "archive_download_url": "blob:memory"})
-    gh.blobs["blob:memory"] = b"not a zip"
-    reference = main_run(50, "2026-11-25T10:00:00Z")
+    memory = next(a for a in gh.artifacts if a["name"] == "pytest-memory")
+    if defect == "unreadable":
+        gh.blobs["blob:pytest-memory"] = b"not a zip"
+    elif defect == "missing":
+        gh.artifacts.remove(memory)
+    else:
+        memory["created_at"] = "2026-11-30T10:00:00Z"
+    reference = main_run(50, "2026-11-25T10:00:00Z", suites={"pytest-linux-py3.13": SUITE})
     gh.history.append(artifact(50, "2026-11-25T11:00:00Z", branch="main"))
     gh.blobs[gh.history[-1]["archive_download_url"]] = zipped("run.json", json.dumps(reference))
     assert cr.run_command(args(tmp_path), gh) == 0
     s = json.loads((tmp_path / "out" / "run.json").read_text())
+    assert s["conclusion"] == "success"
     assert s["inventory"]["unavailable_suites"] == ["pytest-memory"] and s["inventory"]["complete"] is False
     t = json.loads((tmp_path / "out" / "trend.json").read_text())
     assert t["inventory_reference"] == 50 and t["inventory"] == []
     assert [u["suite"] for u in t["inventory_unavailable"]] == ["pytest-memory"]
+
+
+def test_run_of_a_green_run_with_every_report_is_complete(tmp_path, monkeypatch):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    gh = fake()
+    assert cr.run_command(args(tmp_path), gh) == 0
+    s = json.loads((tmp_path / "out" / "run.json").read_text())
+    assert s["inventory"]["complete"] is True and sorted(s["suites"]) == EXPECTED
 
 
 def test_run_stands_without_a_history(tmp_path, monkeypatch):

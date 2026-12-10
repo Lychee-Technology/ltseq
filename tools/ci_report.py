@@ -42,10 +42,18 @@ of a changed matrix starts a cohort of its own.
 The history only ever holds summaries uploaded by runs of this repository's
 own branches (`_untrusted`): a pull request from a fork can upload any
 `ci-run-summary` it likes, so its summaries are read by no other run. It is
-searched newest first until it holds the cohort's baseline, a complete
-`main` inventory and the failure rate's window, within a bounded number of
-requests (`scan_history`); the trend says when that bound, not the history,
-left it short.
+searched newest upload first until it holds the cohort's baseline, a
+complete `main` inventory and the failure rate's window, and until no
+summary not yet listed can belong to a run that started later than those
+it holds, within a bounded number of requests (`scan_history`); the trend
+says when that bound, not the history, left it short or unsure it holds the
+latest runs.
+
+A suite's inventory is compared only on evidence that its report is
+complete (`suite_evidence`): the suites a run should have come from the
+workflow file's upload steps (`workflow_suites`), and each must have been
+written by a test step that succeeded and uploaded by its job in this
+attempt, then read without a collection error.
 
 Figures are defined as in tools/ci_baseline.py, whose functions compute
 them; the critical path and the inventory are this module's. Only the
@@ -158,6 +166,228 @@ def workflow_needs(text: str) -> dict[str, list[str]]:
     return found
 
 
+
+_MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
+_JUNIT_ARG = re.compile(r"--junitxml(?:=|\s+)(\S+)")
+
+
+def _key_value(text: str) -> tuple[str, str]:
+    key, _, value = text.partition(":")
+    return key.strip(), value.strip().strip("'\"")
+
+
+def workflow_suites(text: str) -> dict[str, dict[str, Any]]:
+    """Each job id of a workflow file, its matrix keys and the JUnit reports it uploads.
+
+    The expected suites of a run come from here, not from what the run
+    happened to upload: every `actions/upload-artifact` step whose artifact
+    name starts with `JUNIT_PREFIX` is a suite, with the step that writes
+    its report (the step before it whose `run` passes `--junitxml` the
+    uploaded path) and the upload step itself, by name, as the jobs API
+    names them. A minimal reader for this repository's layout (as
+    `workflow_needs`): jobs at indent 2, job keys at 4, matrix keys at 8,
+    steps at 6, step keys at 8 and `with:` entries at 10. Each suite is
+    `{"artifact", "report", "test_step", "upload_step"}`; `test_step` is
+    None when no step writes the uploaded path.
+    """
+    jobs: dict[str, dict[str, Any]] = {}
+    job: dict[str, Any] | None = None
+    in_jobs = False
+    section = None
+    in_matrix = False
+    step: dict[str, Any] | None = None
+    key: str | None = None
+    for raw in text.splitlines():
+        if raw.lstrip().startswith("#"):
+            continue
+        line = raw.split(" #", 1)[0].rstrip()
+        stripped = line.strip()
+        if not stripped:
+            continue
+        depth = len(line) - len(line.lstrip())
+        if depth == 0:
+            in_jobs, job = stripped == "jobs:", None
+            continue
+        if not in_jobs:
+            continue
+        if depth == 2 and stripped.endswith(":"):
+            job = {"matrix": [], "steps": []}
+            jobs[stripped[:-1].strip().strip("'\"")] = job
+            section, step = None, None
+            continue
+        if job is None:
+            continue
+        if depth == 4:
+            section, in_matrix, step = _key_value(stripped)[0], False, None
+            continue
+        if section == "strategy":
+            if depth == 6:
+                in_matrix = _key_value(stripped)[0] == "matrix"
+            elif depth == 8 and in_matrix and _key_value(stripped)[0] not in ("include", "exclude"):
+                job["matrix"].append(_key_value(stripped)[0])
+            continue
+        if section != "steps":
+            continue
+        if depth == 6 and stripped.startswith("- "):
+            step = {"with": {}}
+            job["steps"].append(step)
+            key, value = _key_value(stripped[2:])
+            step[key] = value
+        elif step is None:
+            continue
+        elif depth == 8:
+            key, value = _key_value(stripped)
+            if key != "with":
+                step[key] = value
+        elif key == "with":
+            if depth == 10:
+                k, value = _key_value(stripped)
+                step["with"][k] = value
+            elif step["with"]:
+                # A block value (`path: |`) of the latest `with:` entry.
+                last = list(step["with"])[-1]
+                step["with"][last] = f"{step['with'][last]}\n{stripped}".strip()
+        elif key is not None:
+            step[key] = f"{step.get(key) or ''}\n{stripped}"
+    out: dict[str, dict[str, Any]] = {}
+    for name, found in jobs.items():
+        suites = []
+        for i, st in enumerate(found["steps"]):
+            artifact = st["with"].get("name", "")
+            if not str(st.get("uses", "")).startswith("actions/upload-artifact") or not artifact.startswith(JUNIT_PREFIX):
+                continue
+            report = st["with"].get("path", "")
+            writer = next(
+                (
+                    w.get("name")
+                    for w in reversed(found["steps"][:i])
+                    if any(Path(m).name == Path(report).name for m in _JUNIT_ARG.findall(str(w.get("run", ""))))
+                ),
+                None,
+            )
+            suites.append({"artifact": artifact, "report": report, "test_step": writer, "upload_step": st.get("name")})
+        out[name] = {"matrix": found["matrix"], "suites": suites}
+    return out
+
+
+def _render(template: str | None, values: dict[str, str]) -> str | None:
+    """A workflow string with its `${{ matrix.KEY }}` expressions filled in, or None when one cannot be."""
+    if template is None:
+        return None
+    try:
+        text = _MATRIX_REF.sub(lambda m: values[m.group(1)], template)
+    except KeyError:
+        return None
+    return None if "${{" in text else text
+
+
+def expected_suites(jobs: list[dict[str, Any]], specs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The JUnit reports each job of an attempt should have uploaded (`workflow_suites`).
+
+    A matrix job's API name is `family (v1, v2)`, its matrix values in the
+    order the workflow declares the keys, which fill in the artifact's and
+    the steps' names. Each entry: `suite` (None when the name cannot be
+    filled in), `template`, `job` (the API job) and the two step names.
+    """
+    out = []
+    for job in jobs:
+        family = cb.job_family(job["name"])
+        spec = specs.get(family)
+        if not spec or not spec["suites"]:
+            continue
+        found = re.fullmatch(r".*? \((.*)\)", job["name"])
+        given = found.group(1).split(", ") if found else []
+        values = dict(zip(spec["matrix"], given)) if len(given) == len(spec["matrix"]) else {}
+        for suite in spec["suites"]:
+            out.append(
+                {
+                    "suite": _render(suite["artifact"], values),
+                    "template": suite["artifact"],
+                    "job": job,
+                    "test_step": _render(suite["test_step"], values),
+                    "upload_step": _render(suite["upload_step"], values),
+                }
+            )
+    return out
+
+
+def suite_evidence(
+    jobs: list[dict[str, Any]],
+    specs: dict[str, dict[str, Any]],
+    suites: dict[str, dict[str, Any]],
+    reports: dict[str, dict[str, Any]],
+    carried: set[Any] = frozenset(),  # type: ignore[assignment]
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """For each suite, whether this attempt holds evidence that its report is complete, and why not.
+
+    Every suite the workflow expects of the attempt's jobs (`expected_suites`)
+    is checked, as is every report the run holds that no job of the attempt
+    is expected to upload. A suite's report is complete only when all of
+    this holds:
+
+    - its job ran in this attempt (not carried over from an earlier one);
+    - the step that writes the report succeeded: pytest exits 0 only when
+      it collected every test and each passed, skipped or xfailed, so a
+      failed step (failed tests, a collection error, a crash) leaves it
+      unknown whether every test ran;
+    - its upload step succeeded, and an artifact of that name exists (an
+      upload that matched no file only warns, so success alone is not
+      enough);
+    - that artifact was uploaded after its job started, so it is not a
+      report an earlier attempt left in the run;
+    - it was read and parsed, and records no collection error.
+
+    `reports` maps an artifact name to the newest artifact of that name
+    (`created_at`, `state` "read", "expired" or "unreadable"). Returns the
+    evidence per suite, `{"job", "complete", "reason"}`, and the problems
+    that keep the expected set itself from being known (a name that cannot
+    be filled in).
+    """
+    evidence: dict[str, dict[str, Any]] = {}
+    problems: list[str] = []
+    for exp in expected_suites(jobs, specs):
+        job = exp["job"]
+        name = exp["suite"]
+        if name is None:
+            problems.append(f"the name of a report of {job['name']} could not be worked out")
+            continue
+        if name in evidence:
+            evidence[name].update(complete=False, reason="more than one job uploads a report of this name")
+            continue
+        steps = {s.get("name"): s for s in job.get("steps") or []}
+        test, upload = steps.get(exp["test_step"]), steps.get(exp["upload_step"])
+        report = reports.get(name)
+        if job.get("status") != "completed":
+            reason = "its job had not finished"
+        elif job.get("id") in carried:
+            reason = "its job ran in an earlier attempt"
+        elif exp["test_step"] is None:
+            reason = "the workflow names no step writing its report"
+        elif test is None or test.get("conclusion") != "success":
+            ended = "did not run" if test is None else f"ended {test.get('conclusion')}"
+            reason = f"its test step {ended}, so whether every test ran is unknown"
+        elif upload is None or upload.get("conclusion") != "success":
+            reason = "its upload step " + ("did not run" if upload is None else f"ended {upload.get('conclusion')}")
+        elif report is None:
+            reason = "no report was uploaded"
+        elif (lag := cb.seconds(job.get("started_at"), report.get("created_at"))) is None or lag < 0:
+            reason = "its only report predates its job, left by an earlier attempt"
+        elif report.get("state") != "read" or name not in suites:
+            reason = f"its report {'expired' if report.get('state') == 'expired' else 'could not be read'}"
+        elif suites[name].get("collection_errors"):
+            reason = f"its report records {suites[name]['collection_errors']} collection error(s)"
+        else:
+            reason = None
+        evidence[name] = {"job": job["name"], "complete": reason is None, "reason": reason}
+    for name in sorted((set(suites) | set(reports)) - set(evidence)):
+        evidence[name] = {
+            "job": None,
+            "complete": False,
+            "reason": "no job of this attempt is expected to upload it (an earlier attempt's report, or one the workflow file does not name)",
+        }
+    return dict(sorted(evidence.items())), problems
+
+
 def _offsets(job: dict[str, Any], start: str | None) -> tuple[float | None, float | None]:
     return cb.seconds(start, job.get("started_at")), cb.seconds(start, job.get("completed_at"))
 
@@ -250,7 +480,9 @@ def suite_summary(xml: bytes | str) -> dict[str, Any]:
 
     `files` maps each test file to its number of tests, their summed time
     and `digest`, a hash of its sorted node IDs, so that two runs' inventories
-    compare file by file without keeping 25,000 node IDs. A report holding a
+    compare file by file without keeping 25,000 node IDs. `collection_errors`
+    counts the files pytest could not collect, whose tests the report
+    therefore lacks (`suite_evidence`). A report holding a
     DOCTYPE or an entity declaration is refused: pytest writes neither, and
     the report of a pull request's run is untrusted input here.
     """
@@ -263,6 +495,7 @@ def suite_summary(xml: bytes | str) -> dict[str, Any]:
     nodes: dict[str, list[str]] = defaultdict(list)
     failed: list[str] = []
     reasons: dict[tuple[str, str], int] = defaultdict(int)
+    collection_errors = 0
     cases = []
     for case in root.iter("testcase"):
         node = cb.node_id(case.get("classname", ""), case.get("name", ""))
@@ -273,6 +506,9 @@ def suite_summary(xml: bytes | str) -> dict[str, Any]:
                 reason = child.get("message", "") or "(no reason)"
             elif child.tag in ("failure", "error"):
                 status = child.tag
+                # pytest records a file it could not collect as an error with this message.
+                if child.tag == "error" and child.get("message") == "collection failure":
+                    collection_errors += 1
         try:
             took = float(case.get("time") or 0)
         except ValueError:
@@ -298,6 +534,7 @@ def suite_summary(xml: bytes | str) -> dict[str, Any]:
         "test_time_s": round(sum(c[0] for c in cases), 3),
         "failed": sorted(failed)[:MAX_FAILED_NODES],
         "failed_total": len(failed),
+        "collection_errors": collection_errors,
         "slowest": [{"node": n, "seconds": t} for t, n in cases[:SLOWEST]],
         "skips": [
             {"status": s, "reason": r, "count": n}
@@ -353,7 +590,8 @@ def summarise_run(
     default_branch: str = "main",
     workflow: str | None = None,
     run_jobs: list[dict[str, Any]] | None = None,
-    unavailable_suites: Iterable[str] = (),
+    reports: dict[str, dict[str, Any]] | None = None,
+    specs: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The machine-readable summary of one run's attempt (`SCHEMA`).
 
@@ -362,8 +600,9 @@ def summarise_run(
     listed in `excluded_jobs`, so every figure covers the jobs up to and
     including the gate. `logs` maps a job id to its log text (None when it
     could not be read), `suites` maps a JUnit artifact's name to its
-    `suite_summary`, and `unavailable_suites` names the JUnit artifacts
-    that could not be read. Without a conclusion on the run record (the run is
+    `suite_summary`, `reports` maps each JUnit artifact's name to the
+    newest artifact of that name the run holds (`suite_evidence`), and
+    `specs` are the workflow's expected reports (`workflow_suites`). Without a conclusion on the run record (the run is
     still in progress while it reports itself) the conclusion is the jobs':
     "failure" when one failed, timed out or was cancelled, else "success".
 
@@ -372,9 +611,10 @@ def summarise_run(
     and the list lacks none of the run's jobs (`missing_jobs`, given
     `run_jobs` for a re-run). Otherwise it is "partial", or "unknown" when
     a re-run's earlier jobs could not be read, and the attempt has no
-    run-level figures. `inventory` says whether the run's test inventory is
-    complete: only a successful full attempt whose reports were all read
-    has every suite it should, so only its missing suite means removed tests.
+    run-level figures. `inventory` holds each suite's evidence of a
+    complete report (`suite_evidence`) and says whether the whole inventory
+    is complete (`_inventory_state`): only then does a missing suite mean
+    removed tests.
     """
     done = [j for j in jobs if j.get("status") == "completed"]
     excluded = [{"name": j["name"], "status": j.get("status")} for j in jobs if j.get("status") != "completed"]
@@ -474,7 +714,7 @@ def summarise_run(
         "jobs": job_rows,
         "excluded_jobs": excluded,
         "suites": dict(sorted(suites.items())),
-        "inventory": _inventory_state(scope, conclusion, unavailable_suites),
+        "inventory": _inventory_state(scope, jobs, specs, suites, reports or {}, metrics["jobs"]),
         "failures": {
             "jobs": failed_jobs,
             "tests": {name: s["failed"] for name, s in sorted(suites.items()) if s["failed"]},
@@ -489,29 +729,54 @@ def summarise_run(
     return summary
 
 
-def _inventory_state(scope: str, conclusion: str, unavailable: Iterable[str]) -> dict[str, Any]:
-    """Whether a run's suites are all the suites it should have, and why not.
+INVENTORY_BASIS = "per-suite evidence"
 
-    A suite is missing from a run for many reasons other than removed tests:
-    a build that failed before the tests ran, a report that could not be
-    read, a re-run of some jobs only. So a run's inventory counts as
-    complete only when its attempt ran every job (`attempt_scope` "full"),
-    it succeeded (every test step ran and uploaded its report), and every
-    report it uploaded was read.
+
+def _inventory_state(
+    scope: str,
+    jobs: list[dict[str, Any]],
+    specs: dict[str, dict[str, Any]] | None,
+    suites: dict[str, dict[str, Any]],
+    reports: dict[str, dict[str, Any]],
+    rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Each suite's evidence of a complete report, and whether the run's inventory is complete.
+
+    The inventory is complete only when the attempt ran every job
+    (`attempt_scope` "full"), the workflow's expected reports were read and
+    every expected suite, and every report the run holds, has evidence of a
+    complete report (`suite_evidence`). A suite is never taken as complete
+    from the run's conclusion or from the mere presence of its report.
     """
-    unreadable = sorted(set(unavailable))
     reasons = []
     if scope != "full":
         reasons.append(f"a {scope} attempt")
-    if conclusion != "success":
-        reasons.append("the run did not succeed, so a suite may not have run")
-    if unreadable:
-        reasons.append(f"{len(unreadable)} report(s) could not be read")
-    return {"complete": not reasons, "unavailable_suites": unreadable, "reasons": reasons}
+    if specs is None:
+        evidence: dict[str, dict[str, Any]] = {
+            name: {"job": None, "complete": False, "reason": "the workflow file's test reports were not read"}
+            for name in sorted(set(suites) | set(reports))
+        }
+        reasons.append("the workflow file's test reports were not read, so which suites to expect is unknown")
+    else:
+        carried = {row["id"] for row in rows if row.get("carried_over")}
+        evidence, problems = suite_evidence(jobs, specs, suites, reports, carried)
+        reasons += problems
+    lacking = [name for name, e in evidence.items() if not e["complete"]]
+    if lacking:
+        reasons.append(f"{len(lacking)} suite(s) without evidence of a complete report")
+    return {"basis": INVENTORY_BASIS, "complete": not reasons, "suites": evidence, "unavailable_suites": lacking, "reasons": reasons}
 
 
 def _complete(summary: dict[str, Any]) -> bool:
-    return (summary.get("inventory") or {}).get("complete") is True
+    inventory = summary.get("inventory") or {}
+    return inventory.get("basis") == INVENTORY_BASIS and inventory.get("complete") is True
+
+
+def _suite_complete(summary: dict[str, Any], name: str) -> bool:
+    inventory = summary.get("inventory") or {}
+    if inventory.get("basis") != INVENTORY_BASIS:
+        return False
+    return ((inventory.get("suites") or {}).get(name) or {}).get("complete") is True
 
 
 def _int(value: str | None) -> int | None:
@@ -653,27 +918,34 @@ def inventory_reference(current: dict[str, Any], history: Iterable[dict[str, Any
 
 
 def inventory_unavailable(current: dict[str, Any], reference: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """The reference's suites the run has no report of and cannot be said to have lost.
+    """The suites whose tests the run cannot be said to have kept, lost or changed.
 
-    When the run's inventory is incomplete (a failed or partial run, or a
-    report that could not be read), a suite it lacks may simply not have
-    run; such a suite is reported here, not as removed tests.
+    A suite is compared only on evidence (`_inventory_state`): its report
+    in this run is complete, or, for a suite the run has no report of, the
+    run's whole inventory is complete, so the workflow no longer runs it.
+    Every other suite the run expected, holds or the reference holds is
+    listed here with the reason, not compared.
     """
     if reference is None:
         return []
-    after_all = current.get("suites") or {}
+    before_all, after_all = reference.get("suites") or {}, current.get("suites") or {}
     state = current.get("inventory") or {}
-    unreadable = set(state.get("unavailable_suites") or [])
+    evidence = state.get("suites") or {}
     reasons = "; ".join(state.get("reasons") or ["the run's inventory is not known to be complete"])
-    return [
-        {
-            "suite": name,
-            "tests_before": suite.get("tests"),
-            "reason": "its report could not be read" if name in unreadable else reasons,
-        }
-        for name, suite in sorted((reference.get("suites") or {}).items())
-        if name not in after_all and (name in unreadable or not _complete(current))
-    ]
+    out = []
+    for name in sorted(set(before_all) | set(after_all) | set(evidence)):
+        if _suite_complete(current, name) or (name not in after_all and name not in evidence and _complete(current)):
+            continue
+        reason = (evidence.get(name) or {}).get("reason") if name in evidence else None
+        out.append(
+            {
+                "suite": name,
+                "tests_before": (before_all.get(name) or {}).get("tests"),
+                "tests_after": (after_all.get(name) or {}).get("tests"),
+                "reason": reason or reasons,
+            }
+        )
+    return out
 
 
 def inventory_changes(current: dict[str, Any], reference: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -682,10 +954,10 @@ def inventory_changes(current: dict[str, Any], reference: dict[str, Any] | None)
     Each entry: the suite, its test counts before and after, the files added,
     removed and changed (same file, different node IDs), skip and xfail
     reasons that appeared or disappeared, and `dropped`: whether the suite
-    lost tests or is missing altogether. A suite whose tests failed is
-    compared too: its inventory is complete even when its time is not. A
-    suite the run lacks counts as removed only when the run's inventory is
-    complete; otherwise it is left to `inventory_unavailable`.
+    lost tests or is missing altogether. Only suites with evidence are
+    compared (`inventory_unavailable` lists the rest): a suite whose report
+    is complete, and a suite missing from a run whose inventory is
+    complete, which counts as removed.
     """
     if reference is None:
         return []
@@ -746,6 +1018,38 @@ def history_wants(current: dict[str, Any], history: Iterable[dict[str, Any]]) ->
     return {k: v for k, v in wants.items() if v > 0}
 
 
+def history_unsettled(current: dict[str, Any], history: Iterable[dict[str, Any]], frontier: str | None) -> list[str]:
+    """What the trend holds but cannot yet be sure is the latest, given how far the listing was read.
+
+    The artifact list is ordered by upload, the comparisons by attempt
+    start, and the two disagree when runs overlap or are re-run: a run that
+    started later can upload sooner. But a run's summary is uploaded after
+    its attempt started, so every artifact not yet listed, uploaded no
+    later than `frontier` (the oldest upload listed so far), belongs to a
+    run that started no later than `frontier`. So a selection is settled
+    once its oldest member started at or after `frontier`: nothing unseen
+    can displace it. `history_wants`' needs that are met but not settled
+    are returned; with no artifact listed (`frontier` None) none is settled.
+    """
+    history = list(history)
+
+    def settled(oldest: dict[str, Any]) -> bool:
+        gap = cb.seconds(frontier, _start(oldest)) if frontier else None
+        return gap is not None and gap >= 0
+
+    out = []
+    cohort = baseline(current, history)
+    if len(cohort) == BASELINE_RUNS and not settled(cohort[-1]):
+        out.append("cohort runs")
+    reference = _main_reference(current, history)
+    if reference is not None and not settled(reference):
+        out.append("main inventory")
+    window = _same_kind(current, history)[: FAILURE_WINDOW - 1]
+    if len(window) == FAILURE_WINDOW - 1 and not settled(window[-1]):
+        out.append("runs of the kind")
+    return out
+
+
 def _untrusted(art: dict[str, Any], repository_id: Any, current_run_id: Any, seen: set[Any]) -> str | None:
     """Why an artifact may not be read as history, or None when it may.
 
@@ -777,11 +1081,14 @@ def scan_history(
     """Earlier runs' summaries, read newest first until the trend has what it needs.
 
     `list_page(n)` returns page n (from 1) of the repository's
-    `ci-run-summary` artifacts, newest first, `PAGE` per page; `read(art)`
-    downloads one and returns its summary or None. Artifacts are taken in
-    order and checked by `_untrusted`; summaries are downloaded only while
-    `history_wants` names something still missing, so a burst of other
-    cohorts' runs costs reads but cannot end the search early. An artifact
+    `ci-run-summary` artifacts, newest upload first, `PAGE` per page;
+    `read(art)` downloads one and returns its summary or None. Artifacts
+    are taken in order and checked by `_untrusted`; summaries are
+    downloaded while `history_wants` names something still missing, so a
+    burst of other cohorts' runs costs reads but cannot end the search
+    early, and while `history_unsettled` names something found but not yet
+    known to be the latest by attempt start, so a run that started later
+    but uploaded sooner than the runs found cannot be passed over. An artifact
     whose branch cannot hold what is still wanted (a `main` run's cohort
     and kind are on the default branch, as is the main inventory) is
     skipped without a download. Without a `current` run every trusted
@@ -789,20 +1096,23 @@ def scan_history(
 
     The search is bounded: at most `limit` downloads and `max_pages` list
     pages. The returned `scan` says how far it went, why it stopped
-    ("satisfied", "listing ended", "read limit" or "page limit") and what
-    was still missing (`short`), so a trend can say when the limit, not the
-    history, is why it has too few runs.
+    ("satisfied", "listing ended", "read limit" or "page limit"), what
+    was still missing (`short`) and what was found but not known to be the
+    latest (`unsettled`), so a trend can say when the limit, not the
+    history, is why it has too few runs, or may not have the latest ones.
     """
     history: list[dict[str, Any]] = []
     seen: set[Any] = set()
     tally = {"expired": 0, "fork": 0, "current": 0, "duplicate": 0, "not needed": 0, "unreadable": 0}
     scan: dict[str, Any] = {"limit": limit, "max_pages": max_pages, "read": 0, "listed": 0, "pages": 0, "stopped": "listing ended"}
     current_id = current.get("run_id") if current else None
+    frontier: str | None = None
 
     def wants() -> dict[str, int]:
         if current is None:
             return {"summaries": limit - scan["read"]} if scan["read"] < limit else {}
-        return history_wants(current, history)
+        missing = history_wants(current, history)
+        return {**missing, **{what: 0 for what in history_unsettled(current, history, frontier) if what not in missing}}
 
     stopped = None
     for number in range(1, max_pages + 1):
@@ -817,6 +1127,10 @@ def scan_history(
                 stopped = "satisfied"
                 break
             scan["listed"] += 1
+            # Listed newest upload first: nothing after this was uploaded later.
+            created = art.get("created_at")
+            if created and (frontier is None or (cb.seconds(created, frontier) or 0) > 0):
+                frontier = created
             why = _untrusted(art, repository_id, current_id, seen)
             if why:
                 tally[why] += 1
@@ -849,20 +1163,35 @@ def scan_history(
     else:
         stopped = "page limit"
     scan["stopped"] = stopped
-    scan["short"] = wants() if current is not None else {}
+    scan["frontier"] = frontier
+    if current is None:
+        scan["short"], scan["unsettled"] = {}, []
+    elif stopped == "listing ended":
+        # Every artifact was seen, so what was found is the latest there is.
+        scan["short"], scan["unsettled"] = history_wants(current, history), []
+    else:
+        scan["short"] = history_wants(current, history)
+        scan["unsettled"] = [w for w in history_unsettled(current, history, frontier) if w not in scan["short"]]
     return history, tally, scan
 
 
 def scan_note(scan: dict[str, Any] | None) -> str | None:
-    """A sentence for the trend when the scan's limit, not the history, left it short."""
-    if not scan or not scan.get("short") or scan.get("stopped") not in ("read limit", "page limit"):
+    """A sentence for the trend when the scan's limit, not the history, left it short or uncertain."""
+    if not scan or scan.get("stopped") not in ("read limit", "page limit"):
         return None
-    short = ", ".join(f"{n} {what}" if what != "main inventory" else "a complete main inventory" for what, n in scan["short"].items())
+    short, unsettled = scan.get("short") or {}, scan.get("unsettled") or []
+    if not short and not unsettled:
+        return None
     limit = f"{scan['limit']} summaries read" if scan["stopped"] == "read limit" else f"{scan['max_pages']} pages listed"
-    return (
-        f"the search stopped at its limit ({limit}, {scan['listed']} artifacts listed) still lacking {short}; "
-        "earlier runs may exist (raise --history to look further)"
-    )
+    parts = []
+    if short:
+        lacking = ", ".join(f"{n} {what}" if what != "main inventory" else "a complete main inventory" for what, n in short.items())
+        parts.append(f"still lacking {lacking}")
+    if unsettled:
+        named = {"cohort runs": "the cohort's baseline", "main inventory": "the main inventory reference", "runs of the kind": "the failure rate's window"}
+        which = ", ".join(named.get(w, w) for w in unsettled)
+        parts.append(f"{which} may not be the latest: an unread summary, uploaded earlier, may be of a run that started later")
+    return f"the search stopped at its limit ({limit}, {scan['listed']} artifacts listed); " + "; ".join(parts) + "; raise --history to look further"
 
 
 def accept_summary(data: Any, run_id: Any) -> dict[str, Any] | None:
@@ -946,6 +1275,8 @@ def trend(
         "history_skipped": tally or {},
         "history_note": note or scan_note(scan),
         "history_scan": scan,
+        # What the trend holds that may not be the latest by attempt start (`history_unsettled`).
+        "history_uncertain": list((scan or {}).get("unsettled") or []),
         "baseline_runs": [h.get("run_id") for h in baseline(current, history)],
         "rules": {k: {"relative": r, "absolute": a} for k, (r, a) in RULES.items()},
         "min_baseline": MIN_BASELINE,
@@ -1121,27 +1452,31 @@ def read_run(gh: Any, repo: str, run_id: int, attempt: int) -> dict[str, Any]:
             logs[job["id"]] = None
             problems.append(f"no log for job {job['name']}: HTTP {e.code}")
     suites: dict[str, dict[str, Any]] = {}
-    unreadable: set[str] = set()
-    # Oldest first, so that an artifact a later attempt uploaded again under the same name wins.
+    reports: dict[str, dict[str, Any]] = {}
+    # Only the newest artifact of each name is read: a report an earlier
+    # attempt left under the same name is older than the job that should
+    # have replaced it, which `suite_evidence` checks.
     artifacts = _paged(gh, f"/repos/{repo}/actions/runs/{run_id}/artifacts", "artifacts")
+    newest: dict[str, dict[str, Any]] = {}
     for art in sorted(artifacts, key=lambda a: a.get("created_at") or ""):
-        if not art["name"].startswith(JUNIT_PREFIX):
-            continue
+        if art["name"].startswith(JUNIT_PREFIX):
+            newest[art["name"]] = art
+    for name, art in sorted(newest.items()):
+        report = {"created_at": art.get("created_at"), "state": "read"}
+        reports[name] = report
         if art.get("expired"):
-            unreadable.add(art["name"])
-            problems.append(f"artifact {art['name']} expired")
+            report["state"] = "expired"
+            problems.append(f"artifact {name} expired")
             continue
         try:
             members = _read_zip(gh.request(art["archive_download_url"], raw=True), ".xml")
             if len(members) != 1:
                 raise ValueError(f"it holds {len(members)} XML reports, not one")
-            suites[art["name"]] = suite_summary(next(iter(members.values())))
-            unreadable.discard(art["name"])
+            suites[name] = suite_summary(next(iter(members.values())))
         except (urllib.error.HTTPError, ValueError, ET.ParseError, zipfile.BadZipFile) as e:
-            unreadable.add(art["name"])
-            suites.pop(art["name"], None)
-            problems.append(f"artifact {art['name']} unreadable: {type(e).__name__}: {e}")
-    return {"run": run, "jobs": jobs, "run_jobs": run_jobs, "logs": logs, "suites": suites, "unavailable_suites": sorted(unreadable), "problems": problems}
+            report["state"] = "unreadable"
+            problems.append(f"artifact {name} unreadable: {type(e).__name__}: {e}")
+    return {"run": run, "jobs": jobs, "run_jobs": run_jobs, "logs": logs, "suites": suites, "reports": reports, "problems": problems}
 
 
 def read_history(
@@ -1183,7 +1518,9 @@ def run_command(args: argparse.Namespace, gh: Any = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     read = read_run(gh, args.repo, args.run_id, args.attempt)
     run, problems = read["run"], read["problems"]
-    needs = workflow_needs(Path(args.workflow_file).read_text()) if args.workflow_file else None
+    workflow_text = Path(args.workflow_file).read_text() if args.workflow_file else None
+    needs = workflow_needs(workflow_text) if workflow_text is not None else None
+    specs = workflow_suites(workflow_text) if workflow_text is not None else None
     current = summarise_run(
         run,
         read["jobs"],
@@ -1192,7 +1529,8 @@ def run_command(args: argparse.Namespace, gh: Any = None) -> int:
         needs,
         args.default_branch,
         run_jobs=read["run_jobs"],
-        unavailable_suites=read["unavailable_suites"],
+        reports=read["reports"],
+        specs=specs,
     )
     current["problems"] = problems
     (out / "run.json").write_text(json.dumps(current, indent=1, default=str))

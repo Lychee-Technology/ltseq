@@ -89,27 +89,54 @@ absorb is unmeasured, and runs of the same commit have differed by 20
 minutes, so expect both false flags and missed regressions until they are
 tuned (see the refresh policy below).
 
-A suite can be missing from a run for reasons other than removed tests: a
-build that failed before the tests ran, a report that could not be read, a
-re-run of some jobs. So each summary records whether its inventory is
-complete (`inventory` in `run.json`): only a successful attempt that ran
-every job and whose reports were all read is. The inventory is compared
-with the latest earlier `main` run whose inventory is complete, which is
-what a pull request is about to change, or, without one, with the cohort's
-latest complete run; a failed or partial run is never the reference. A
-suite that lost tests is marked **fewer tests**, and so is a suite missing
-from a run whose inventory is complete. A suite missing from a run whose
-inventory is not complete is listed apart, as not compared, with the
-reason.
+A suite can be missing or short in a run for reasons other than removed
+tests: a build that failed before the tests ran, a collection error that
+leaves a readable report of fewer tests, an upload that matched no file
+(which only warns, so the run stays green), a report that could not be
+read, a re-run that left an earlier attempt's report behind. Neither the
+run's conclusion nor the presence of a report says which. So each suite
+needs evidence of its own (`suite_evidence`, recorded per suite under
+`inventory` in `run.json`). The suites a run should have are read from the
+checked-out `ci.yml`: every `actions/upload-artifact` step uploading a
+`pytest-*` artifact, with the step whose `--junitxml` writes the uploaded
+file, its matrix values filled in from the job's name. A suite's report is
+complete only when its job ran in this attempt, its test step succeeded
+(pytest exits 0 only when it collected every test and none failed), its
+upload step succeeded, an artifact of its name exists and was uploaded
+after its job started (so it is not an earlier attempt's), and that
+artifact was read and records no collection error. A run's inventory is
+complete only when its attempt ran every job and every expected suite has
+that evidence.
+
+The inventory is compared with the latest earlier `main` run whose
+inventory is complete, which is what a pull request is about to change,
+or, without one, with the cohort's latest complete run; no other run is the
+reference. A suite with evidence that lost tests is marked **fewer tests**,
+and so is a suite missing from a run whose inventory is complete, which
+means the workflow no longer uploads it. Every other suite is listed apart,
+as not compared, with the reason. A suite whose tests failed is therefore
+not compared either: a failed step does not say whether pytest ran every
+test or stopped at a collection error.
 
 ## Finding the history
 
 The history is not a fixed number of the latest summaries, which a burst of
 other pull requests or another cache class could fill. The report lists the
-`ci-run-summary` artifacts newest first and downloads them one by one
-until it holds the cohort's 10 latest earlier full runs, a complete `main`
-inventory and the 19 earlier runs of the workflow and kind the failure rate
-needs. Which cohort a summary belongs to is known only once it is
+`ci-run-summary` artifacts newest upload first and downloads them one by
+one until it holds the cohort's 10 latest earlier full runs, a complete
+`main` inventory and the 19 earlier runs of the workflow and kind the
+failure rate needs.
+
+Holding them is not enough to stop. The listing is ordered by upload, but
+the comparisons take the latest runs by attempt start, and the two orders
+differ when runs overlap or are re-run: a run that started later can
+upload its summary sooner, and so be listed after runs that started before
+it. A summary is always uploaded after its run's attempt started, so every
+artifact not yet listed belongs to a run that started no later than the
+oldest upload listed so far. The search therefore goes on until the oldest
+run of each selection (the baseline's 10th run, the `main` reference, the
+failure window's 19th run) started at or after that upload: only then can
+no unread summary displace it (`history_unsettled`). Which cohort a summary belongs to is known only once it is
 downloaded, so another cohort's summaries still cost a download each; but
 an artifact whose branch cannot hold what is still missing is skipped
 unread (a `main` run's cohort is on the default branch, and once only the
@@ -117,9 +144,13 @@ unread (a `main` run's cohort is on the default branch, and once only the
 
 The search is bounded: at most 60 downloads (`--history`) and 10 pages of
 100 listed artifacts. When it stops at a bound while still lacking
-something, the trend says so (`history_scan` in `trend.json`, and a
-"History:" line in the job summary), so too few earlier runs caused by the
-bound is not mistaken for too few runs.
+something, or holding a selection it cannot yet know is the latest, the
+trend says so (`history_scan` and `history_uncertain` in `trend.json`, and
+a "History:" line in the job summary), so too few earlier runs caused by
+the bound is not mistaken for too few runs, and a baseline that may not be
+the latest is not presented as the latest. A run that started earlier but
+has not uploaded its summary yet (it is still running) cannot be in the
+history at all.
 
 ## Trust and secrets
 
@@ -154,9 +185,10 @@ Its API use is about 20 requests to read the run (the attempt, its jobs,
 the jobs of every attempt for a re-run, 8 job logs, the artifact list, 7
 JUnit artifacts) plus the history search: one request per page of the
 summary list and one per summary downloaded, at most 10 and 60. It stops as
-soon as it has what it needs, which should take some 20 to 30 summaries
-when most recent runs share a cohort (not yet measured); the bound is about
-90 requests. `GITHUB_TOKEN` allows
+soon as it has what it needs and nothing unread can be more recent, which
+should take some 20 to 30 summaries when most recent runs share a cohort
+and upload in about the order they started (not yet measured); the bound is
+about 90 requests. `GITHUB_TOKEN` allows
 1,000 requests an hour per repository, shared with everything else the
 workflows do, so at the bound about 11 runs an hour would exhaust it; lower
 `--history` if CI gets that busy.
@@ -209,8 +241,9 @@ GitHub credential. The pull request's own run is the first test of what the
 tests assume about the API, namely that a job still running is listed as
 `in_progress`, that a completed job's log and an uploaded artifact can be
 read while their run is still going, that the artifact list filters by
-`name` and lists the newest first, and that a run's jobs read with
-`filter=all` carry their `run_attempt`. If one does not hold, `ci-report` fails visibly, blocks nothing, and
+`name` and lists the newest upload first, that an artifact's `created_at`
+is when it was uploaded, and that a run's jobs read with `filter=all` carry
+their `run_attempt`. If one does not hold, `ci-report` fails visibly, blocks nothing, and
 `problems` in `run.json` says what was missing.
 
 Other limitations:
