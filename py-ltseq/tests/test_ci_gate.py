@@ -30,6 +30,8 @@ gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 
 JOBS = ["build-and-test", "macos", "platform-skips", "memory-harness"]
+# Jobs that need the gate and so run after it, outside what it decides.
+AFTER_GATE = {"ci-report"}
 
 
 def run(monkeypatch, capsys, needs, expect=JOBS, may_skip=(), summary: Path | None = None):
@@ -179,14 +181,31 @@ def gate_step(path: Path) -> list[str]:
     return body
 
 
+def needs_of(keys: dict[str, str]) -> list[str]:
+    return [name.strip() for name in keys.get("needs", "").strip("[]").split(",") if name.strip()]
+
+
 def test_the_gate_needs_every_other_job():
+    # Except the jobs that run after it: they need the gate, so their result
+    # can never reach it. ci-report (#445) is the only one.
     workflow = jobs(CI_YML)
     assert GATE in workflow
     listed = re.fullmatch(r"\[(.*)\]", workflow[GATE]["needs"])
     assert listed, "the gate's needs is a flow list"
     needs = [name.strip() for name in listed.group(1).split(",")]
-    assert sorted(needs) == sorted(set(workflow) - {GATE})
+    after = {job for job, keys in workflow.items() if GATE in needs_of(keys)}
+    assert after == AFTER_GATE
+    assert sorted(needs) == sorted(set(workflow) - {GATE} - after)
     assert len(needs) == len(set(needs))
+
+
+def test_a_job_after_the_gate_needs_nothing_else_and_nothing_needs_it():
+    # Needing a job before the gate as well would not change when it runs,
+    # but a job that needed it would sit outside the gate.
+    workflow = jobs(CI_YML)
+    for job in AFTER_GATE:
+        assert needs_of(workflow[job]) == [GATE]
+        assert not any(job in needs_of(keys) for keys in workflow.values())
 
 
 def test_the_gate_expects_exactly_the_jobs_it_needs_and_allows_no_skip():
