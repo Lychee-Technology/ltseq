@@ -26,9 +26,13 @@ Pinned down here:
 - A build and a trial get only the environment the driver gives them, so
   no exported variable configures them, and what does configure a build
   from outside the sources (the cargo configuration files it reads, the
-  toolchain's homes) is part of the identity. A build whose `ltseq_core`
-  rustc did not get the variant's profile with the unwinding panic is
-  refused.
+  toolchain's homes) is part of the identity, as is every program the
+  build can run by name through its PATH and the Rust toolchain rustup
+  selects. A build whose `ltseq_core` rustc did not get the variant's
+  profile with the unwinding panic is refused.
+- `bench` measures each variant's wheel unpacked outside the checkout and
+  refuses a trial that imported another `ltseq_core`, so the checkout's own
+  extension is the same after a run, finished or failed.
 - `summary` never pools trials of different layouts (CPUs, engine
   settings, label) or builds on different CPU sets into one median.
 """
@@ -37,6 +41,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -121,6 +126,7 @@ ENVIRONMENT = {
     "cpu_count": 8,
     "host_id": "3" * 32,
     "build_config_sha256": "9" * 64,
+    "toolchain_sha256": "b" * 64,
 }
 
 
@@ -170,6 +176,10 @@ def sandbox(tmp_path, monkeypatch):
         "cpus_during_bench": None,
         "engine": {"target_partitions": 4, "batch_size": 8192},
         "time_ms": 1.5,
+        # The ltseq_core a trial imports; by default the staged one, as the
+        # real child imports it from --package.
+        "imported": None,
+        "staged": [],
     }
 
     def fake_build(command, env, log):
@@ -197,6 +207,9 @@ def sandbox(tmp_path, monkeypatch):
         state["runs"] += 1
         state["bench_envs"].append(dict(env))
         assert command[2] == "child"
+        package = Path(_arg(command, "--package"))
+        staged = package / "ltseq" / "ltseq_core.abi3.so"
+        state["staged"].append(staged.read_bytes())
         script_args = command[command.index(str(root / "benchmarks" / "bench_core.py")) + 1 :]
         output = Path(_arg(script_args, "--output")) if "--output" in script_args else earlier
         output.write_text(
@@ -208,7 +221,8 @@ def sandbox(tmp_path, monkeypatch):
                 }
             )
         )
-        Path(_arg(command, "--peak-file")).write_text("2048")
+        imported = state["imported"] or staged
+        Path(_arg(command, "--report")).write_text(json.dumps({"vmhwm_kib": 2048, "extension": str(imported)}))
         log.write_text("ran\n")
         state["environment"].update(state["during_bench"])
         if state["cpus_during_bench"] is not None:
@@ -285,10 +299,19 @@ def test_the_child_passes_the_script_its_arguments(tmp_path, monkeypatch):
     seen = tmp_path / "argv.json"
     script = tmp_path / "script.py"
     script.write_text(f"import json, sys\nopen({str(seen)!r}, 'w').write(json.dumps(sys.argv[1:]))\n")
-    peak = tmp_path / "peak.txt"
-    assert driver.main(["child", "--peak-file", str(peak), str(script), "--output", "x.json"]) == 0
+    report = tmp_path / "report.json"
+    # A staged package whose `ltseq_core` is a stand-in: the child imports it first.
+    _write(tmp_path / "package" / "ltseq" / "__init__.py", "from . import ltseq_core\n")
+    core = _write(tmp_path / "package" / "ltseq" / "ltseq_core.py", "")
+    for name in [m for m in sys.modules if m == "ltseq" or m.startswith("ltseq.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    args = ["child", "--package", str(tmp_path / "package"), "--report", str(report), str(script), "--output", "x.json"]
+    assert driver.main(args) == 0
     assert json.loads(seen.read_text()) == ["--output", "x.json"]
-    assert int(peak.read_text()) > 0
+    assert sys.modules["ltseq"].__file__ == str(tmp_path / "package" / "ltseq" / "__init__.py")
+    ran = json.loads(report.read_text())
+    assert ran["vmhwm_kib"] > 0 and ran["extension"] == str(core)
 
 
 @pytest.mark.parametrize("command", [["bench"], ["build", "fat-cgu1", "--kind", "cold"]], ids=["bench", "build"])
@@ -309,9 +332,10 @@ def test_each_record_carries_the_provenance_of_what_it_measured(sandbox):
     assert provenance["extension_sha256"] == built["extension_sha256"] == measured["extension_sha256"]
     assert provenance["wheel_sha256"] == built["wheel_sha256"]
     assert measured["artifact"] == provenance
-    # What was installed for the trial is that extension.
-    (so,) = _installed(sandbox)
-    assert driver._sha256(so.read_bytes()) == provenance["extension_sha256"]
+    # What the trial imported is that extension, staged outside the checkout.
+    (staged,) = sandbox["staged"]
+    assert driver._sha256(staged) == provenance["extension_sha256"]
+    assert _installed(sandbox) == []
 
 
 def test_a_rerun_of_the_same_environment_continues_its_experiment(sandbox):
@@ -795,3 +819,149 @@ def test_summary_refuses_a_record_that_does_not_say_how_it_ran(sandbox, name, fi
     _rewrite_line(sandbox["results"] / name, 1, lambda r: r.pop(field))
     with pytest.raises(SystemExit, match=rf"{name}:1: the record does not say how it ran"):
         driver.main(["summary", "--results", str(sandbox["results"])])
+
+
+# --- the toolchain a build can run ------------------------------------------
+
+
+def _program(path: Path, text: str = "#!/bin/sh\n") -> Path:
+    _write(path, text)
+    path.chmod(0o755)
+    return path
+
+
+def test_every_program_on_path_is_resolved_as_execvp_resolves_it(tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    cc = _program(second / "cc")
+    _program(second / "python3.13")
+    _write(first / "notes", "not a program")
+    env = {"PATH": f"{first}:{second}"}
+    programs = driver._path_programs(tmp_path, env)
+    assert set(programs) == {"cc", "python3.13"}
+    assert programs["cc"][0] == str(cc)
+    # A program earlier on PATH shadows a later one of that name.
+    shadow = _program(first / "cc")
+    assert driver._path_programs(tmp_path, env)["cc"][0] == str(shadow)
+    # An empty entry is the build's own directory.
+    _program(tmp_path / "maturin")
+    assert "maturin" in driver._path_programs(tmp_path, {"PATH": f":{second}"})
+
+
+def test_a_tool_selected_through_path_is_another_toolchain(tmp_path):
+    """Whichever name it has: a compiler, a linker, the python3.13 maturin builds for, a tool no build calls yet."""
+    system, other, empty = tmp_path / "usr-bin", tmp_path / "other-bin", tmp_path / "empty"
+    empty.mkdir()
+    for name in ("cc", "ld", "python3.13", "some-future-tool"):
+        _program(system / name)
+    env = {"PATH": str(system)}
+    base = driver._toolchain(tmp_path, env, None)
+    # A PATH that resolves every name alike is the same toolchain.
+    assert driver._toolchain(tmp_path, {"PATH": f"{empty}:{system}:{empty}"}, None) == base
+    for name in ("cc", "ld", "python3.13", "some-future-tool"):
+        _program(other / name)
+        assert driver._toolchain(tmp_path, {"PATH": f"{other}:{system}"}, None) != base, name
+        (other / name).unlink()
+    # A program replaced in place, even with its old modification time.
+    cc = system / "cc"
+    stat = cc.stat()
+    cc.write_text("#!/bin/sh\nexec clang \"$@\"\n")
+    os.utime(cc, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert driver._toolchain(tmp_path, env, None) != base
+
+
+def test_the_rust_toolchain_rustup_selects_is_part_of_the_toolchain(tmp_path):
+    sysroot = tmp_path / "toolchains" / "stable"
+    _program(sysroot / "bin" / "rustc")
+    _write(sysroot / "lib" / "librustc_driver-0f.so", "driver")
+    std = _write(sysroot / "lib" / "rustlib" / "x86_64-unknown-linux-gnu" / "lib" / "libstd-0f.rlib", "std")
+    doc = _write(sysroot / "share" / "doc" / "rust" / "README.md", "docs")
+    env = {"PATH": str(tmp_path / "nothing")}
+    base = driver._toolchain(tmp_path, env, sysroot)
+    assert driver._toolchain(tmp_path, env, None) != base
+    assert set(base["rust_sysroot"]["files"]) == {
+        "bin/rustc",
+        "lib/librustc_driver-0f.so",
+        "lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-0f.rlib",
+    }
+    doc.write_text("other docs")
+    assert driver._toolchain(tmp_path, env, sysroot) == base
+    std.write_text("another std")
+    assert driver._toolchain(tmp_path, env, sysroot) != base
+
+
+def test_the_identity_holds_the_programs_on_path(tmp_path, monkeypatch):
+    """Two builds whose PATH selects another C compiler, with the same rustc and maturin, are two experiments."""
+    monkeypatch.setattr(driver, "_tool_version", lambda tool: f"{tool} 1.0.0")
+    monkeypatch.setattr(driver, "_source_sha256", lambda root: "1" * 64)
+    monkeypatch.setattr(driver, "_rust_sysroot", lambda env: None)
+    # git is not on the PATH under test.
+    monkeypatch.setattr(driver, "_commit", lambda: "a" * 40)
+    monkeypatch.setattr(driver, "_dirty", lambda: False)
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "cargo"))
+    system = tmp_path / "system"
+    _program(system / "cc")
+    monkeypatch.setenv("PATH", str(system))
+    plain = driver._environment()
+    _program(tmp_path / "clang-bin" / "cc", "#!/bin/sh\nexec clang \"$@\"\n")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'clang-bin'}:{system}")
+    other = driver._environment()
+    assert set(driver._mismatch(plain, other)) == {"toolchain_sha256"}
+
+
+def test_a_build_during_which_a_program_changed_is_not_recorded(sandbox):
+    sandbox["during_build"] = {"toolchain_sha256": "c" * 64}
+    with pytest.raises(SystemExit, match="toolchain_sha256"):
+        _build(sandbox, "fat-cgu1")
+    assert not (sandbox["results"] / "builds.jsonl").exists()
+    assert not (driver.TARGETS / "fat-cgu1" / "wheels-out").exists()
+
+
+# --- the checkout's own extension -------------------------------------------
+
+
+@pytest.fixture
+def development_extension(sandbox):
+    """What `maturin develop` leaves in the checkout's package."""
+    package = sandbox["root"] / "py-ltseq" / "ltseq"
+    so = package / "ltseq_core.cpython-313-x86_64-linux-gnu.so"
+    so.write_bytes(b"the developer's own build")
+    return {p.name: p.read_bytes() for p in package.iterdir()}
+
+
+def _package(sandbox) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in (sandbox["root"] / "py-ltseq" / "ltseq").iterdir()}
+
+
+def test_bench_leaves_the_checkouts_extension_alone(sandbox, development_extension):
+    _build(sandbox, "fat-cgu1", "thin-cgu1")
+    assert _bench(sandbox, 2, "fat-cgu1", "thin-cgu1") == 0
+    assert _package(sandbox) == development_extension
+    # Each trial measured its own variant's extension all the same.
+    records = driver._load(sandbox["results"] / "bench.jsonl")
+    assert [driver._sha256(s) for s in sandbox["staged"]] == [r["extension_sha256"] for r in records]
+    assert len({r["extension_sha256"] for r in records}) == 2
+
+
+@pytest.mark.parametrize("failure", ["bench-core-fails", "sources-change", "cpus-change"])
+def test_a_failed_trial_leaves_the_checkouts_extension_alone(sandbox, development_extension, failure):
+    _build(sandbox, "fat-cgu1", "thin-cgu1")
+    if failure == "bench-core-fails":
+        sandbox["fail"] = True
+    elif failure == "sources-change":
+        sandbox["during_bench"] = {"source_sha256": "6" * 64}
+    else:
+        sandbox["cpus_during_bench"] = {0}
+    with pytest.raises(SystemExit):
+        _bench(sandbox, 2, "fat-cgu1", "thin-cgu1")
+    assert sandbox["runs"] == 1
+    assert _package(sandbox) == development_extension
+
+
+def test_a_trial_that_imported_another_extension_is_not_recorded(sandbox, development_extension):
+    """The checkout's own extension, say, picked up through bench_core.py's sys.path entry."""
+    _build(sandbox, "fat-cgu1")
+    sandbox["imported"] = sandbox["root"] / "py-ltseq" / "ltseq" / "ltseq_core.cpython-313-x86_64-linux-gnu.so"
+    with pytest.raises(SystemExit, match="trial 0 of fat-cgu1 imported ltseq_core from .*nothing recorded"):
+        _bench(sandbox, 1, "fat-cgu1")
+    assert not (sandbox["results"] / "bench.jsonl").exists()
+    assert _package(sandbox) == development_extension

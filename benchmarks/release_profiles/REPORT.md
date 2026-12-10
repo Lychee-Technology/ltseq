@@ -58,11 +58,15 @@ such as one a build of another commit left in the shared target directory.
 The driver now also gives every build and benchmark run an environment of
 its own making, which drops whatever the shell exports (`RUSTFLAGS`,
 `CARGO_PROFILE_RELEASE_PANIC`, any other cargo, maturin or PyO3 variable),
-binds the cargo configuration files a build reads to that identity, and
-refuses a build whose `ltseq_core` rustc did not get the variant's `lto`
-and `codegen-units` with the unwinding panic. It records each benchmark
-run's CPUs and engine layout, and `summary` never pools runs of two
-layouts into one median. The published records predate those checks; for
+binds the cargo configuration files a build reads to that identity, as
+well as every program a build can run by name through its `PATH` (the C
+compiler and linker, the `python3.13` maturin builds for, any other) and
+the Rust toolchain rustup selects, and refuses a build whose `ltseq_core`
+rustc did not get the variant's `lto` and `codegen-units` with the
+unwinding panic. It records each benchmark run's CPUs and engine layout,
+and `summary` never pools runs of two layouts into one median. Each
+benchmark run imports its variant's wheel unpacked outside the checkout,
+so the extension in `py-ltseq/ltseq` is left as it was. The published records predate those checks; for
 them the build logs are the evidence, as described below.
 A variant sets only `CARGO_PROFILE_RELEASE_LTO` and
 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`, so `opt-level = 3`,

@@ -17,10 +17,26 @@ variables, so an exported `RUSTFLAGS`, `CARGO_PROFILE_RELEASE_PANIC`,
 What does configure it from outside the sources, the toolchain and cargo
 homes and every cargo configuration file cargo reads (the user's, and
 those of the checkout's parents), is the build configuration, part of the
-identity below as `build_config_sha256`. And the build is checked by its
-effect: every `-C` option rustc got for `ltseq_core` is recorded, and a
-build is refused when they are not the variant's `lto` and
-`codegen-units` or when its panic strategy is not unwind.
+identity below as `build_config_sha256`. Which programs the build runs is
+the toolchain, part of it as `toolchain_sha256` (`_toolchain`): not the
+version of a few tools, but every program the build can run by name, each
+name resolved through the build's `PATH` as `execvp` resolves it (so the C
+compiler and linker cargo and cc-rs call, the `python3.13` maturin is
+given, the cargo, rustc and maturin themselves, and anything a future
+build step calls), and the Rust toolchain rustup selects for the checkout
+(its sysroot: the compiler, its libraries and the standard library linked
+into the extension), each file by its resolved path, size, modification
+and change time. Another `PATH` that resolves a name to another file, or a
+file of the toolchain replaced in place, is another toolchain; a `PATH`
+that resolves every name alike is not. This is strict: a program updated
+on `PATH` while an experiment runs, used by the build or not, ends that
+experiment (measure on into a new directory). What a program runs by its
+own absolute paths (the assembler and linker GCC finds in its
+installation) belongs to that program's installation and is not bound.
+And the build is checked by its effect: every `-C` option rustc got for
+`ltseq_core` is recorded, and a build is refused when they are not the
+variant's `lto` and `codegen-units` or when its panic strategy is not
+unwind.
 
 A variant builds with the release workflow's own command (`maturin build
 --release --features pyo3/abi3-py313 -i python3.13`,
@@ -36,7 +52,8 @@ of the content of every build and measurement input (`SOURCES`: the Rust
 sources, the manifests, the Python package the wheel ships and
 `bench_core.py`, tracked or untracked, as the working tree holds them, so
 two different uncommitted trees never pass for one), the toolchain (rustc,
-maturin), the Python that runs the benchmarks with a digest of its
+maturin and the fingerprint of every program and toolchain file a build
+can use), the Python that runs the benchmarks with a digest of its
 installed packages, and the host (architecture, CPU model, CPU count and
 an app-specific hash of `/etc/machine-id`, so two machines of the same
 kind stay apart) and the build configuration. This driver is one of the
@@ -78,17 +95,24 @@ links it again, dependencies untouched: the cost of an edit-and-rebuild.
 
 `install` checks a variant's wheel against this checkout and host as
 `bench` does, then copies its extension to
-`py-ltseq/ltseq/ltseq_core.abi3.so`, where the benchmarks and the test
-suite import it from (it removes any other `ltseq_core*.so` there first),
-and installs the wheel itself into the running interpreter's environment,
-for the tests that read the distribution's metadata. Run the suite with
-`PYTHONPATH=py-ltseq`, as `maturin develop`'s path file would set it, so
-that the tests' subprocesses import the checkout's package too.
+`py-ltseq/ltseq/ltseq_core.abi3.so`, where the test suite imports it from
+(it removes any other `ltseq_core*.so` there first: replacing the
+checkout's extension is what `install` is for), and installs the wheel
+itself into the running interpreter's environment, for the tests that read
+the distribution's metadata. Run the suite with `PYTHONPATH=py-ltseq`, as
+`maturin develop`'s path file would set it, so that the tests' subprocesses
+import the checkout's package too.
 
 `bench` runs `benchmarks/bench_core.py` once per trial and variant, each in
 a fresh process with the same controlled environment as a build, rotating
 the variants' order every trial so that drift on the machine does not
-favour one of them. It records each run's results, peak RSS (the process's
+favour one of them. It never touches the checkout's package: each trial
+imports the variant's verified wheel, unpacked into a directory of its own
+under `target/release-profiles/bench/packages/` (`_stage`), before
+`bench_core.py` runs, and a trial whose `ltseq_core` was not the variant's
+staged extension is refused. So the extension a `maturin develop` left in
+`py-ltseq/ltseq` is the same after a run, finished or failed, as before
+it. It records each run's results, peak RSS (the process's
 own `VmHWM`), load average and layout in `bench.jsonl`: the CPUs it could
 run on (a trial during which they changed is not recorded) and the
 engine's partitions and batch size, as `bench_core.py` reports them.
@@ -133,8 +157,8 @@ PROVENANCE = "provenance.json"
 # published experiment's run.json has none: it was measured before records
 # were bound to the artifacts they measured. Schema 3 builds and benchmarks
 # in a controlled environment, binds the build configuration and records
-# each trial's layout.
-SCHEMA = 3
+# each trial's layout; schema 4 binds the toolchain the build can run.
+SCHEMA = 4
 # What one experiment's records and artifacts must share. How a build or a
 # trial ran (its CPUs, the engine's layout, its label) is not among them:
 # one experiment may restrict some runs to fewer CPUs, and the summary
@@ -152,6 +176,7 @@ IDENTITY = (
     "cpu_count",
     "host_id",
     "build_config_sha256",
+    "toolchain_sha256",
 )
 # What the published (schema-less) experiment recorded of the same.
 LEGACY_IDENTITY = ("commit", "dirty", "rustc", "machine", "cpu_count")
@@ -179,7 +204,8 @@ SOURCES = (
 # variable, CC, CFLAGS, PYTHON*, RAYON_NUM_THREADS or anything a future
 # tool reads, is dropped, so no build or trial is configured by what the
 # shell happened to export. The ones that choose the toolchain or cargo's
-# configuration are part of the build configuration (`_build_configuration`).
+# configuration are part of the build configuration (`_build_configuration`),
+# and what PATH and the rustup variables select is the toolchain (`_toolchain`).
 PASSED = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN")
 CONFIGURING = ("CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN")
 TARGETS = ROOT / "target" / "release-profiles"
@@ -323,6 +349,91 @@ def _build_configuration(root: Path, env: dict[str, str]) -> dict[str, Any]:
     }
 
 
+def _file_identity(path: Path) -> list[Any]:
+    """A file as a program or a library of the toolchain: its resolved path, size, mtime and ctime.
+
+    The change time moves whenever the file's bytes or metadata do (no one
+    can set it back), so a file replaced in place, even with its old mtime,
+    is another file. Content hashes would read every program on PATH: a
+    gigabyte and more.
+    """
+    real = os.path.realpath(path)
+    st = os.stat(real)
+    return [real, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def _path_programs(root: Path, env: dict[str, str]) -> dict[str, list[Any]]:
+    """Every program a build can run by name: each name on ``env``'s PATH, resolved as `execvp` does.
+
+    The first directory of PATH holding an executable file of that name
+    wins; an empty or relative entry is the build's directory, ``root``.
+    Every name, not a list of the tools a build is known to call.
+    """
+    found: dict[str, list[Any]] = {}
+    for entry in env.get("PATH", os.defpath).split(os.pathsep):
+        directory = root / entry
+        try:
+            names = sorted(os.listdir(directory))
+        except OSError:
+            continue
+        for name in names:
+            path = directory / name
+            if name in found or not path.is_file() or not os.access(path, os.X_OK):
+                continue
+            try:
+                found[name] = _file_identity(path)
+            except OSError:
+                continue
+    return found
+
+
+def _sysroot_files(sysroot: Path) -> dict[str, list[Any]]:
+    """The files of a Rust toolchain a build uses: its programs, its libraries and `lib/rustlib`, whole.
+
+    The top level of `bin` and `lib` (rustc, cargo, `librustc_driver`,
+    LLVM) and everything under `lib/rustlib` (each target's standard
+    library, rust-lld, the installed components); not its documentation.
+    """
+    files: dict[str, list[Any]] = {}
+    for top in ("bin", "lib"):
+        directory = sysroot / top
+        if directory.is_dir():
+            for path in sorted(directory.iterdir()):
+                if path.is_file():
+                    files[str(path.relative_to(sysroot))] = _file_identity(path)
+    rustlib = sysroot / "lib" / "rustlib"
+    for base, dirs, names in os.walk(rustlib):
+        dirs.sort()
+        for name in sorted(names):
+            path = Path(base) / name
+            if path.is_file():
+                files[str(path.relative_to(sysroot))] = _file_identity(path)
+    return files
+
+
+def _rust_sysroot(env: dict[str, str]) -> Path | None:
+    """The sysroot of the rustc a build in ROOT runs (a toolchain file or override included), or None."""
+    try:
+        out = subprocess.run(
+            ["rustc", "--print", "sysroot"], cwd=ROOT, env=env, capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return Path(out) if out else None
+
+
+def _toolchain(root: Path, env: dict[str, str], sysroot: Path | None) -> dict[str, Any]:
+    """Every program and toolchain file a build in ``root`` with ``env`` can use, each by `_file_identity`.
+
+    What PATH selects (`_path_programs`) and the Rust toolchain rustup
+    selects (`_sysroot_files`), which a rustup proxy on PATH hides.
+    """
+    return {
+        "path": _path_programs(root, env),
+        "rust_sysroot": None if sysroot is None else {"path": str(sysroot), "files": _sysroot_files(sysroot)},
+    }
+
+
 def _environment() -> dict[str, Any]:
     """What this checkout and host would build and measure, in the terms of IDENTITY."""
     return {
@@ -340,6 +451,12 @@ def _environment() -> dict[str, Any]:
         # A digest, because the files' paths name the user's home.
         "build_config_sha256": _sha256(
             json.dumps(_build_configuration(ROOT, _controlled_env()), sort_keys=True).encode()
+        ),
+        # A digest too: the paths name the user's home and their programs.
+        "toolchain_sha256": _sha256(
+            json.dumps(
+                _toolchain(ROOT, _controlled_env(), _rust_sysroot(_controlled_env())), sort_keys=True
+            ).encode()
         ),
     }
 
@@ -622,6 +739,35 @@ def _install(variant: str, identity: dict[str, Any]) -> dict[str, Any]:
     return provenance
 
 
+def _stage(variant: str, identity: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
+    """The variant's verified wheel, unpacked where a trial imports it from; that directory and its provenance.
+
+    A directory of its own under TARGETS, emptied first, so that the
+    checkout's package, and the extension a `maturin develop` left there,
+    is never written by a trial, and no other variant's file is left in it.
+    """
+    wheel, _, provenance = _artifact(variant, identity)
+    package = TARGETS / "bench" / "packages" / variant
+    shutil.rmtree(package, ignore_errors=True)
+    package.mkdir(parents=True)
+    with zipfile.ZipFile(wheel) as z:
+        z.extractall(package)
+    staged = package / provenance["extension"]
+    if _sha256(staged.read_bytes()) != provenance["extension_sha256"]:
+        raise SystemExit(f"{variant}: the extension unpacked from {wheel.name} is not the one its {PROVENANCE} recorded")
+    return package, provenance
+
+
+def _imported(report: dict[str, Any], package: Path, provenance: dict[str, Any], what: str) -> None:
+    """Refuse a trial whose ltseq_core is not the variant's staged extension."""
+    imported = report.get("extension")
+    inside = imported is not None and Path(os.path.realpath(imported)).is_relative_to(os.path.realpath(package))
+    if not inside or _sha256(Path(imported).read_bytes()) != provenance["extension_sha256"]:
+        raise SystemExit(
+            f"{what} imported ltseq_core from {imported}, not the variant's extension staged in {package}; nothing recorded"
+        )
+
+
 def install(args: argparse.Namespace) -> int:
     provenance = _install(args.variant, _environment())
     # The distribution's metadata, for the tests that read it, and the
@@ -647,25 +793,30 @@ def bench(args: argparse.Namespace) -> int:
     for trial in range(args.trials):
         shift = trial % len(variants)
         for variant in variants[shift:] + variants[:shift]:
-            provenance = _install(variant, environment)
+            package, provenance = _stage(variant, environment)
             log = work / f"{variant}-{args.label}-{trial}.log"
             # bench_core.py's own output file, so that a results.json of an
             # earlier run in benchmarks/ is neither read nor overwritten.
             produced = work / f"{variant}-{args.label}-{trial}.json"
             produced.unlink(missing_ok=True)
-            peak = work / "peak.txt"
-            peak.unlink(missing_ok=True)
+            report = work / "child.json"
+            report.unlink(missing_ok=True)
             bench_core = ROOT / "benchmarks" / "bench_core.py"
-            command = [sys.executable, __file__, "child", "--peak-file", str(peak), str(bench_core), "--output", str(produced)]
+            command = [
+                sys.executable, __file__, "child", "--package", str(package), "--report", str(report),
+                str(bench_core), "--output", str(produced),
+            ]
             cpus = sorted(os.sched_getaffinity(0))
             # The engine reads nothing from the environment it is not given.
             measured = _run_measured(command, _controlled_env(), log)
-            # wait4's figure for a child counts the pages it shared with this
-            # process before exec; the child's own high-water mark does not.
-            measured["peak_process_rss_mib"] = round(int(peak.read_text()) / 1024)
             if measured["returncode"] != 0:
                 print(log.read_text()[-4000:], file=sys.stderr)
                 raise SystemExit(f"{variant}: bench_core.py failed")
+            ran = json.loads(report.read_text())
+            # wait4's figure for a child counts the pages it shared with this
+            # process before exec; the child's own high-water mark does not.
+            measured["peak_process_rss_mib"] = round(ran["vmhwm_kib"] / 1024)
+            _imported(ran, package, provenance, f"trial {trial} of {variant}")
             _unchanged(environment, f"trial {trial} of {variant}")
             if sorted(os.sched_getaffinity(0)) != cpus:
                 raise SystemExit(f"the CPUs changed during trial {trial} of {variant}; nothing recorded")
@@ -690,15 +841,32 @@ def bench(args: argparse.Namespace) -> int:
 
 
 def child(args: argparse.Namespace) -> int:
-    """Run a script as __main__, then write its peak RSS (VmHWM, KiB)."""
+    """Run a script as __main__ with ltseq imported from ``--package``; report its peak RSS and ltseq_core.
+
+    ltseq is imported before the script runs, so the script's own
+    `sys.path` entry for the checkout's package finds it already loaded.
+    The report names the file ltseq_core was loaded from (`bench` checks
+    it) and the process's peak RSS (VmHWM, KiB).
+    """
+    import importlib
     import runpy
 
+    sys.path.insert(0, args.package)
     sys.argv = [args.script, *args.script_args]
     try:
+        importlib.import_module("ltseq")
         runpy.run_path(args.script, run_name="__main__")
     finally:
         status = Path("/proc/self/status").read_text()
-        Path(args.peak_file).write_text(re.search(r"^VmHWM:\s+(\d+) kB", status, re.M).group(1))
+        core = sys.modules.get("ltseq.ltseq_core")
+        Path(args.report).write_text(
+            json.dumps(
+                {
+                    "vmhwm_kib": int(re.search(r"^VmHWM:\s+(\d+) kB", status, re.M).group(1)),
+                    "extension": getattr(core, "__file__", None),
+                }
+            )
+        )
     return 0
 
 
@@ -903,7 +1071,8 @@ def main(argv: list[str]) -> int:
     s.add_argument("--label")
     s.add_argument("--results", type=Path, default=PUBLISHED, help="the experiment's records directory (default: the published one)")
     c = sub.add_parser("child", help=argparse.SUPPRESS)
-    c.add_argument("--peak-file", required=True)
+    c.add_argument("--package", required=True)
+    c.add_argument("--report", required=True)
     c.add_argument("script")
     c.add_argument("script_args", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
