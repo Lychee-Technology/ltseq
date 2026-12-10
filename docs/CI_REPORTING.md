@@ -21,8 +21,9 @@ attempt through the GitHub API, then:
 1. writes `run.json`, the run's summary (schema `ci-run-summary/1`), and
    uploads it as the `ci-run-summary` artifact (90 days, the latest
    attempt's replacing an earlier one);
-2. reads back up to 40 earlier `ci-run-summary` artifacts of this
-   repository's runs, compares the run with the earlier runs of its cohort,
+2. searches this repository's earlier `ci-run-summary` artifacts, newest
+   first, until it holds what the comparison needs (see "Finding the
+   history" below), compares the run with the earlier runs of its cohort,
    and writes the result to `trend.json`, `trend.md` and the job summary.
 
 A regression is flagged in the job summary, never failed on. The job exits
@@ -35,7 +36,7 @@ is reported as missing and the summary still stands.
 | Critical path | The chain of jobs the run's end waited for: from the job that finished last back through `needs` (read from the checked-out `ci.yml`), taking at each link the needed job that finished last; each link's wait and execution add up to the wall time |
 | Queue | Per job, `started_at − created_at`; the run's longest and total |
 | Runner minutes | Per OS, each job rounded up to the minute, no OS multiplier |
-| Cache | Each job's `ci-metrics:` line (#434): cargo cache state and `target/` size; the run's class is its worst job's |
+| Cache | Each job's `ci-metrics:` line (#434): cargo cache state and `target/` size; the run's class is its worst job's, and a job with a cache step whose log is unreadable or states no cache result makes it `unknown` |
 | Per-suite duration | Every step's time from the API, and each `pytest-*` JUnit report's summed test time and slowest tests |
 | Failures | Failed jobs and their failed steps; failed test node IDs (up to 50 per suite); the share of failed runs among the latest 20 of the same kind |
 | Test inventory | Per suite and test file: test count, summed time and a hash of the sorted node IDs; skip and xfail reasons with counts |
@@ -47,6 +48,18 @@ out of every figure and listed in `excluded_jobs`; the figures cover the
 jobs up to and including the gate, which is when a pull request's result is
 known.
 
+Run-level figures (wall time, first feedback, runner minutes, critical
+path) need an attempt that ran every job of the run (`attempt_scope`
+`full`). The attempt's own job list is not trusted to say so: a re-run of
+the failed jobs may list only the jobs it re-ran. So the list is checked
+against evidence covering the whole run: every job the checked-out
+`ci.yml` names must have a job in it, and for a re-run every job name of
+the run's earlier attempts (the run's jobs read with `filter=all`, one more
+request) must be in it too. An attempt that lacks one, or that lists a job
+carried over from an earlier attempt, is `partial`; a re-run whose earlier
+jobs could not be read is `unknown`. Either has no run-level figures, and
+`missing_jobs` and `attempt_note` in `run.json` say why.
+
 ## Cohorts and the regression rule
 
 A run is compared only with runs of its cohort: the same workflow, the same
@@ -56,8 +69,9 @@ sorted job names, as in `docs/CI_BASELINE.md`) and the same cache class
 against warm ones, and adding a job or a Python version starts a new cohort
 instead of reading as a regression.
 
-The baseline is a rolling window: the cohort's latest 10 earlier runs. A
-figure is compared once at least 5 of them hold it. Run-level figures come
+The baseline is a rolling window: the cohort's latest 10 earlier runs that
+ran every job; a `partial` or `unknown` attempt is never part of a
+baseline. A figure is compared once at least 5 of them hold it. Run-level figures come
 only from successful attempts that ran every job, a job's or step's only
 from a successful one, and a suite's test time only when none of its tests
 failed, because a failure ends them early.
@@ -75,9 +89,37 @@ absorb is unmeasured, and runs of the same commit have differed by 20
 minutes, so expect both false flags and missed regressions until they are
 tuned (see the refresh policy below).
 
-The inventory is compared with the latest earlier `main` run, which is what
-a pull request is about to change, or, without one, with the cohort's latest
-run. A suite that lost tests, or disappeared, is marked **fewer tests**.
+A suite can be missing from a run for reasons other than removed tests: a
+build that failed before the tests ran, a report that could not be read, a
+re-run of some jobs. So each summary records whether its inventory is
+complete (`inventory` in `run.json`): only a successful attempt that ran
+every job and whose reports were all read is. The inventory is compared
+with the latest earlier `main` run whose inventory is complete, which is
+what a pull request is about to change, or, without one, with the cohort's
+latest complete run; a failed or partial run is never the reference. A
+suite that lost tests is marked **fewer tests**, and so is a suite missing
+from a run whose inventory is complete. A suite missing from a run whose
+inventory is not complete is listed apart, as not compared, with the
+reason.
+
+## Finding the history
+
+The history is not a fixed number of the latest summaries, which a burst of
+other pull requests or another cache class could fill. The report lists the
+`ci-run-summary` artifacts newest first and downloads them one by one
+until it holds the cohort's 10 latest earlier full runs, a complete `main`
+inventory and the 19 earlier runs of the workflow and kind the failure rate
+needs. Which cohort a summary belongs to is known only once it is
+downloaded, so another cohort's summaries still cost a download each; but
+an artifact whose branch cannot hold what is still missing is skipped
+unread (a `main` run's cohort is on the default branch, and once only the
+`main` inventory is missing only the default branch's artifacts are read).
+
+The search is bounded: at most 60 downloads (`--history`) and 10 pages of
+100 listed artifacts. When it stops at a bound while still lacking
+something, the trend says so (`history_scan` in `trend.json`, and a
+"History:" line in the job summary), so too few earlier runs caused by the
+bound is not mistaken for too few runs.
 
 ## Trust and secrets
 
@@ -108,12 +150,16 @@ the first runs of this change will show them in their own Actions data.
 Computing a summary is cheap: a synthetic 25,000-test JUnit report (2 MB)
 summarised in 0.12 s locally and adds about 19 KB to `run.json`.
 
-Its API use is about 60 requests per run (the attempt, its jobs, 8 job logs,
-the artifact list, 7 JUnit artifacts, 1 to 3 pages of the summary list and up
-to 40 summaries). `GITHUB_TOKEN` allows 1,000 requests an hour per
-repository, shared with everything else the workflows do, so at about 15
-runs an hour the report would start failing; lower `--history` if CI gets
-that busy.
+Its API use is about 20 requests to read the run (the attempt, its jobs,
+the jobs of every attempt for a re-run, 8 job logs, the artifact list, 7
+JUnit artifacts) plus the history search: one request per page of the
+summary list and one per summary downloaded, at most 10 and 60. It stops as
+soon as it has what it needs, which should take some 20 to 30 summaries
+when most recent runs share a cohort (not yet measured); the bound is about
+90 requests. `GITHUB_TOKEN` allows
+1,000 requests an hour per repository, shared with everything else the
+workflows do, so at the bound about 11 runs an hour would exhaust it; lower
+`--history` if CI gets that busy.
 
 ## How to read the history offline
 
@@ -162,8 +208,9 @@ against a fake API. It has not run on GitHub: the change was made without a
 GitHub credential. The pull request's own run is the first test of what the
 tests assume about the API, namely that a job still running is listed as
 `in_progress`, that a completed job's log and an uploaded artifact can be
-read while their run is still going, and that the artifact list filters by
-`name`. If one does not hold, `ci-report` fails visibly, blocks nothing, and
+read while their run is still going, that the artifact list filters by
+`name` and lists the newest first, and that a run's jobs read with
+`filter=all` carry their `run_attempt`. If one does not hold, `ci-report` fails visibly, blocks nothing, and
 `problems` in `run.json` says what was missing.
 
 Other limitations:
@@ -174,6 +221,8 @@ Other limitations:
 - A cancelled run is not reported, so the failure rate counts failures, not
   cancellations by a newer push.
 - A partial re-run (only the failed jobs) has no run-level figures, as in
-  `docs/CI_BASELINE.md`; its jobs' own times are still compared.
+  `docs/CI_BASELINE.md`, and is never a baseline; its jobs' own times are
+  still compared with the cohort's full runs when its job list matches
+  their matrix.
 - The history lives in artifacts. When they expire, or the repository's
   retention is shorter than 90 days, the window shrinks to what is left.

@@ -307,6 +307,78 @@ def test_a_partial_rerun_has_no_run_level_figures():
     assert not [f for f in cr.figures(s) if f.startswith("run:")]
 
 
+def test_a_readable_log_without_a_cache_result_makes_the_cache_unknown():
+    # R1-F4: one job states an exact hit, another's log is readable but says
+    # nothing about its cache step; the run is not "exact".
+    run = run_record()
+    jobs = ci_jobs()
+    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2, 3, 4)}
+    logs[5] = "2026-12-01T10:00:01.0000000Z ##[group]Run cargo build\n2026-12-01T10:00:02.0000000Z    Compiling ltseq v0.1.0\n"
+    s = cr.summarise_run(run, jobs, logs, {}, NEEDS)
+    assert s["cache"] == "unknown"
+    memory = next(j for j in s["jobs"] if j["name"] == "memory-harness")
+    assert memory["log"] is True and memory["cache"] is None
+
+
+def rerun_only_jobs():
+    """Attempt 2 of a run that re-ran only build-and-test (3.13) and what needs it: its job list holds those alone."""
+    return [
+        job(11, "build-and-test (3.13)", 3610, 5000, created=3600),
+        job(12, "platform-skips (3.13)", 5010, 5040, created=3600, steps=[]),
+        job(18, "ci-gate", 5050, 5060, created=3600, steps=[]),
+        job(19, "ci-report", 5070, 5070, created=3600, status="in_progress", steps=[]),
+    ]
+
+
+def every_attempts_jobs():
+    first = [{**j, "run_attempt": 1} for j in ci_jobs(failure=1)]
+    return first + [{**j, "run_attempt": 2} for j in rerun_only_jobs()]
+
+
+def test_a_rerun_listing_only_the_jobs_it_reran_is_partial():
+    # R1-F1: nothing in the attempt's own list was carried over, yet it is
+    # not the whole run; the jobs of every attempt show what it lacks.
+    run = run_record(attempt=2)
+    run["run_started_at"] = at(3600)
+    jobs = rerun_only_jobs()
+    logs = {11: metrics_log(), 12: "", 18: ""}
+    s = cr.summarise_run(run, jobs, logs, {}, NEEDS, run_jobs=every_attempts_jobs())
+    assert s["attempt_scope"] == "partial"
+    assert s["missing_jobs"] == ["build-and-test (3.14)", "macos", "macos (3.13)", "macos (3.14)", "memory-harness", "platform-skips (3.14)"]
+    assert "lacks" in s["attempt_note"]
+    assert s["wall_s"] is None and s["first_feedback_s"] is None and s["runner_minutes"] is None
+    assert s["critical_path"]["jobs"] is None and "partial" in s["critical_path"]["reason"]
+    assert not [f for f in cr.figures(s) if f.startswith("run:")]
+    assert s["inventory"]["complete"] is False
+    # Without the jobs of every attempt a re-run cannot be told whole.
+    unknown = cr.summarise_run(run, jobs, logs, {}, None)
+    assert unknown["attempt_scope"] == "unknown" and unknown["wall_s"] is None
+
+
+def test_a_first_attempt_lacking_a_job_the_workflow_names_is_partial():
+    jobs = [j for j in ci_jobs() if j["name"] != "memory-harness"]
+    s = cr.summarise_run(run_record(), jobs, {}, {}, NEEDS)
+    assert s["attempt_scope"] == "partial" and s["missing_jobs"] == ["memory-harness"]
+    assert s["wall_s"] is None
+
+
+def test_a_rerun_of_every_job_is_full():
+    run = run_record(attempt=2)
+    run["run_started_at"] = at(0)
+    first = [{**j, "run_attempt": 1} for j in ci_jobs()]
+    again = [{**j, "run_attempt": 2} for j in ci_jobs()]
+    s = cr.summarise_run(run, again, {}, {}, NEEDS, run_jobs=first + again)
+    assert s["attempt_scope"] == "full" and s["missing_jobs"] == [] and s["wall_s"] == 1860
+
+
+def test_an_incomplete_attempt_is_never_a_baseline():
+    past = history(6)
+    for h in past:
+        h["attempt_scope"] = "partial"
+    assert cr.baseline(summary(), past) == []
+    assert all(r["verdict"] == "insufficient history" for r in cr.compare(summary(wall_end=3000), past))
+
+
 # --------------------------------------------------------------------------
 # Comparing with the cohort
 # --------------------------------------------------------------------------
@@ -393,7 +465,71 @@ def test_the_inventory_is_compared_with_the_latest_main_run():
     assert (linux["tests_before"], linux["tests_after"], linux["dropped"]) == (4, 3, True)
     assert linux["files_removed"] == ["py-ltseq/tests/test_c.py"] and not linux["files_changed"]
     assert changes["pytest-memory"]["dropped"] is True and changes["pytest-memory"]["tests_after"] is None
+    assert cr.inventory_unavailable(pr, new_main) == []
     assert cr.inventory_changes(pr, summary(run_id=3, created="2026-11-03T10:00:00Z")) == []
+
+
+TWO_SUITES = {
+    "pytest-linux-py3.13": SUITE,
+    "pytest-memory": junit(("t.test_m", "x", 1, None)),
+}
+
+
+def main_run(run_id, created, failure=None, suites=TWO_SUITES):
+    return summary(
+        run_id=run_id,
+        kind_event="push",
+        branch="main",
+        created=created,
+        failure=failure,
+        suites={k: cr.suite_summary(v) for k, v in suites.items()},
+    )
+
+
+def test_a_suite_missing_from_a_failed_run_is_unavailable_not_removed():
+    # R1-F2: a build that failed before the memory harness ran uploads no
+    # report; that is not a deleted suite.
+    reference = main_run(2, "2026-11-02T10:00:00Z")
+    pr = summary(failure=1)
+    assert pr["inventory"]["complete"] is False
+    assert cr.inventory_changes(pr, reference) == []
+    [gone] = cr.inventory_unavailable(pr, reference)
+    assert gone["suite"] == "pytest-memory" and gone["tests_before"] == 1 and "did not succeed" in gone["reason"]
+    result = cr.trend(pr, [reference])
+    text = cr.markdown(pr, [reference], result)
+    assert "fewer tests" not in text and "Not compared" in text and "pytest-memory" in text
+
+
+def test_an_unreadable_report_is_unavailable_even_in_a_green_run():
+    run = run_record()
+    jobs = ci_jobs()
+    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2, 3, 4, 5)}
+    suites = {"pytest-linux-py3.13": cr.suite_summary(SUITE)}
+    pr = cr.summarise_run(run, jobs, logs, suites, NEEDS, unavailable_suites=["pytest-memory"])
+    assert pr["conclusion"] == "success" and pr["inventory"]["complete"] is False
+    reference = main_run(2, "2026-11-02T10:00:00Z")
+    assert cr.inventory_changes(pr, reference) == []
+    assert [u["reason"] for u in cr.inventory_unavailable(pr, reference)] == ["its report could not be read"]
+
+
+def test_a_partial_reruns_missing_suites_are_unavailable():
+    run = run_record(attempt=2)
+    run["run_started_at"] = at(3600)
+    suites = {"pytest-linux-py3.13": cr.suite_summary(SUITE)}
+    pr = cr.summarise_run(run, rerun_only_jobs(), {11: metrics_log()}, suites, NEEDS, run_jobs=every_attempts_jobs())
+    reference = main_run(2, "2026-11-02T10:00:00Z")
+    assert [u["suite"] for u in cr.inventory_unavailable(pr, reference)] == ["pytest-memory"]
+    assert cr.inventory_changes(pr, reference) == []
+
+
+def test_only_a_complete_main_run_is_the_inventory_reference():
+    good = main_run(1, "2026-11-01T10:00:00Z")
+    failed = main_run(2, "2026-11-02T10:00:00Z", failure=1, suites={"pytest-linux-py3.13": SUITE})
+    partial = main_run(3, "2026-11-03T10:00:00Z")
+    partial["attempt_scope"], partial["inventory"] = "partial", {"complete": False, "unavailable_suites": [], "reasons": ["a partial attempt"]}
+    pr = summary()
+    assert cr.inventory_reference(pr, [good, failed, partial])["run_id"] == 1
+    assert cr.inventory_reference(pr, [failed, partial]) is None
 
 
 def test_the_failure_rate_counts_the_same_workflow_and_kind():
@@ -409,15 +545,27 @@ def test_the_failure_rate_counts_the_same_workflow_and_kind():
 # --------------------------------------------------------------------------
 
 
-def artifact(run_id, created, head_repo=REPO_ID, expired=False, aid=None):
+def artifact(run_id, created, head_repo=REPO_ID, expired=False, aid=None, branch="x"):
     return {
         "id": aid or run_id,
         "name": cr.ARTIFACT,
         "expired": expired,
         "created_at": created,
         "archive_download_url": f"https://api.github.com/artifacts/{aid or run_id}/zip",
-        "workflow_run": {"id": run_id, "repository_id": REPO_ID, "head_repository_id": head_repo, "head_branch": "x"},
+        "workflow_run": {"id": run_id, "repository_id": REPO_ID, "head_repository_id": head_repo, "head_branch": branch},
     }
+
+
+def pager(arts):
+    """`list_page` over a listing, newest first, `cr.PAGE` per page, counting the pages asked for."""
+    ordered = sorted(arts, key=lambda a: a["created_at"], reverse=True)
+    asked = []
+
+    def list_page(n):
+        asked.append(n)
+        return ordered[(n - 1) * cr.PAGE : n * cr.PAGE]
+
+    return list_page, asked
 
 
 def test_history_reads_only_this_repositorys_runs_once_each():
@@ -429,11 +577,112 @@ def test_history_reads_only_this_repositorys_runs_once_each():
         artifact(4, "2026-11-04T01:00:00Z", aid=41),
         artifact(5, "2026-11-05T00:00:00Z"),
     ]
-    picked, tally = cr.select_history(arts, REPO_ID, current_run_id=5, limit=10)
-    assert [a["id"] for a in picked] == [41, 1]
-    assert tally == {"expired": 1, "fork": 1, "current": 1, "duplicate": 1}
-    assert len(cr.select_history(arts, REPO_ID, 5, limit=1)[0]) == 1
-    assert cr.select_history(arts, None, 5, limit=10)[0] == []
+    read = []
+    list_page, _ = pager(arts)
+    _, tally, _ = cr.scan_history(list_page, lambda a: read.append(a["id"]), REPO_ID, summary(run_id=5), limit=10)
+    assert read == [41, 1]
+    assert tally == {"expired": 1, "fork": 1, "current": 1, "duplicate": 1, "not needed": 0, "unreadable": 2}
+    read.clear()
+    # Without a current run (`fetch`) every trusted artifact is read, up to the limit.
+    cr.scan_history(list_page, lambda a: read.append(a["id"]), REPO_ID, None, limit=10)
+    assert read == [5, 41, 1]
+    read.clear()
+    cr.scan_history(list_page, lambda a: read.append(a["id"]), REPO_ID, None, limit=1)
+    assert read == [5]
+    read.clear()
+    cr.scan_history(list_page, lambda a: read.append(a["id"]), None, None, limit=10)
+    assert read == []
+
+
+def stamp(hours):
+    return (datetime(2026, 11, 1, 10) + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def crowded_history(unrelated=50, cohort=12):
+    """The current PR run's cohort and a main run, behind `unrelated` newer summaries of another cache class."""
+    runs = [main_run(1, stamp(0))]
+    runs += [summary(run_id=100 + i, created=stamp(1 + i)) for i in range(cohort)]
+    runs += [summary(run_id=1000 + i, created=stamp(100 + i), state="cold", branch=f"other-{i}") for i in range(unrelated)]
+    arts = [artifact(r["run_id"], r["created_at"], branch="main" if r["kind"] == "main" else "x") for r in runs]
+    return runs, arts
+
+
+def scan(runs, arts, current, **kw):
+    by_id = {r["run_id"]: r for r in runs}
+    reads = []
+
+    def read(art):
+        reads.append(art["workflow_run"]["id"])
+        return by_id[art["workflow_run"]["id"]]
+
+    list_page, asked = pager(arts)
+    found, tally, result = cr.scan_history(list_page, read, REPO_ID, current, **kw)
+    return found, tally, result, reads, asked
+
+
+def test_more_than_forty_newer_summaries_of_other_cohorts_do_not_hide_the_cohort_or_main():
+    # R1-F3: 45 newer summaries of a cold cache, from other branches, used to
+    # fill the 40 the report read; the cohort and the main run were never seen.
+    runs, arts = crowded_history(unrelated=45)
+    current = summary(run_id=5000)
+    found, tally, result, reads, _ = scan(runs, arts, current)
+    assert result["stopped"] == "satisfied" and result["short"] == {}
+    # Every cold run (the cohort could have been among them), the cohort's 10, then main.
+    assert len(reads) == 45 + cr.BASELINE_RUNS + 1
+    assert len(cr.baseline(current, found)) == cr.BASELINE_RUNS
+    assert cr.inventory_reference(current, found)["run_id"] == 1
+    assert len(reads) <= cr.HISTORY_READS
+    t = cr.trend(current, found, tally, None, result)
+    assert t["inventory_reference"] == 1 and len(t["baseline_runs"]) == cr.BASELINE_RUNS and t["history_note"] is None
+
+
+def test_the_trend_says_when_the_scan_limit_left_it_short():
+    runs, arts = crowded_history(unrelated=50)
+    current = summary(run_id=5000)
+    found, tally, result, reads, _ = scan(runs, arts, current, limit=45)
+    assert result["stopped"] == "read limit" and len(reads) == 45
+    assert result["short"]["cohort runs"] == cr.BASELINE_RUNS and result["short"]["main inventory"] == 1
+    note = cr.scan_note(result)
+    assert "limit (45 summaries read" in note and "a complete main inventory" in note
+    t = cr.trend(current, found, tally, None, result)
+    assert t["history_note"] == note and "History: " in cr.markdown(current, found, t)
+
+
+def test_a_page_limit_is_reported_too():
+    runs, arts = crowded_history(unrelated=150)
+    current = summary(run_id=5000)
+    _, _, result, _, asked = scan(runs, arts, current, limit=500, max_pages=1)
+    assert asked == [1] and result["stopped"] == "page limit" and "1 pages listed" in cr.scan_note(result)
+
+
+def test_history_that_does_not_exist_is_not_blamed_on_the_limit():
+    runs, arts = crowded_history(unrelated=3, cohort=2)
+    current = summary(run_id=5000)
+    _, _, result, _, _ = scan(runs, arts, current)
+    assert result["stopped"] == "listing ended" and result["short"] and cr.scan_note(result) is None
+
+
+def test_once_only_the_main_inventory_is_missing_other_branches_are_not_downloaded():
+    runs = [main_run(1, stamp(0))]
+    runs += [summary(run_id=100 + i, created=stamp(1 + i)) for i in range(30)]
+    runs += [summary(run_id=1000 + i, created=stamp(100 + i), state="cold") for i in range(40)]
+    arts = [artifact(r["run_id"], r["created_at"], branch="main" if r["kind"] == "main" else "x") for r in runs]
+    current = summary(run_id=5000)
+    found, tally, result, reads, _ = scan(runs, arts, current)
+    # The 40 cold runs fill the kind's window and the next 10 the cohort; of
+    # the 20 older cohort runs none is downloaded, then main is read.
+    assert result["stopped"] == "satisfied" and reads[-1] == 1
+    assert len(reads) == 40 + cr.BASELINE_RUNS + 1 and tally["not needed"] == 30 - cr.BASELINE_RUNS
+
+
+def test_a_main_run_reads_only_the_default_branch():
+    runs, arts = crowded_history(unrelated=50)
+    runs += [main_run(2 + i, stamp(60 + i)) for i in range(3)]
+    arts += [artifact(2 + i, stamp(60 + i), branch="main") for i in range(3)]
+    current = main_run(5000, "2026-12-01T10:00:00Z")
+    _, tally, result, reads, _ = scan(runs, arts, current)
+    assert sorted(reads) == [1, 2, 3, 4]
+    assert tally["not needed"] == 62 and result["stopped"] == "listing ended"
 
 
 def test_a_summary_must_be_of_the_run_that_uploaded_it():
@@ -481,9 +730,10 @@ def zipped(name: str, data: bytes | str) -> bytes:
 
 
 class FakeGitHub:
-    def __init__(self, run, jobs, logs, artifacts, blobs, history_artifacts):
+    def __init__(self, run, jobs, logs, artifacts, blobs, history_artifacts, run_jobs=None):
         self.run, self.jobs, self.logs = run, jobs, logs
         self.artifacts, self.blobs, self.history = artifacts, blobs, history_artifacts
+        self.run_jobs = run_jobs
         self.urls: list[str] = []
 
     def request(self, url, raw=False):
@@ -494,6 +744,10 @@ class FakeGitHub:
         if re.search(r"/runs/\d+/attempts/\d+$", path):
             return self.run
         if path.endswith("/jobs"):
+            if "filter=all" in url:
+                assert self.run_jobs is not None, "a first attempt needs no other attempt's jobs"
+                return {"jobs": self.run_jobs}
+            assert "/attempts/" in path
             return {"jobs": self.jobs}
         if "/actions/jobs/" in path and path.endswith("/logs"):
             jid = int(path.split("/")[-2])
@@ -504,7 +758,9 @@ class FakeGitHub:
             return {"artifacts": self.artifacts}
         if path.endswith("/actions/artifacts"):
             assert "name=ci-run-summary" in url
-            return {"artifacts": self.history}
+            page = int(re.search(r"[?&]page=(\d+)", url).group(1))
+            newest = sorted(self.history, key=lambda a: a["created_at"], reverse=True)
+            return {"artifacts": newest[(page - 1) * cr.PAGE : page * cr.PAGE]}
         if url in self.blobs:
             return self.blobs[url]
         raise AssertionError(url)
@@ -552,6 +808,39 @@ def test_run_writes_the_summary_and_the_trend(tmp_path, monkeypatch, capsys):
     assert not any("999" in url for url in gh.urls if "blob" in url or "zip" in url)
     printed = capsys.readouterr().out
     assert printed.startswith("ci-report: run 100 success;") and printed.count("\n") == 1
+
+
+def test_run_reports_a_rerun_of_some_jobs_as_partial(tmp_path, monkeypatch):
+    # R1-F1 end to end: the attempt's job list holds only the re-run jobs.
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    gh = fake()
+    gh.run = {**run_record(attempt=2), "run_started_at": at(3600)}
+    gh.jobs, gh.run_jobs = rerun_only_jobs(), every_attempts_jobs()
+    gh.logs = {11: metrics_log(), 12: "", 18: ""}
+    assert cr.run_command(cr.argparse.Namespace(**{**vars(args(tmp_path)), "attempt": 2}), gh) == 0
+    s = json.loads((tmp_path / "out" / "run.json").read_text())
+    assert s["attempt_scope"] == "partial" and s["wall_s"] is None and s["runner_minutes"] is None
+    assert any("filter=all" in url for url in gh.urls)
+    t = json.loads((tmp_path / "out" / "trend.json").read_text())
+    assert not [r for r in t["comparisons"] if r["figure"].startswith("run:")]
+
+
+def test_run_reports_an_unreadable_report_as_unavailable(tmp_path, monkeypatch):
+    # R1-F2 end to end: the memory report cannot be read; the history's main
+    # run has it, and the trend does not call it removed.
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    gh = fake()
+    gh.artifacts.append({"name": "pytest-memory", "expired": False, "archive_download_url": "blob:memory"})
+    gh.blobs["blob:memory"] = b"not a zip"
+    reference = main_run(50, "2026-11-25T10:00:00Z")
+    gh.history.append(artifact(50, "2026-11-25T11:00:00Z", branch="main"))
+    gh.blobs[gh.history[-1]["archive_download_url"]] = zipped("run.json", json.dumps(reference))
+    assert cr.run_command(args(tmp_path), gh) == 0
+    s = json.loads((tmp_path / "out" / "run.json").read_text())
+    assert s["inventory"]["unavailable_suites"] == ["pytest-memory"] and s["inventory"]["complete"] is False
+    t = json.loads((tmp_path / "out" / "trend.json").read_text())
+    assert t["inventory_reference"] == 50 and t["inventory"] == []
+    assert [u["suite"] for u in t["inventory_unavailable"]] == ["pytest-memory"]
 
 
 def test_run_stands_without_a_history(tmp_path, monkeypatch):

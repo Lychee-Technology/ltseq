@@ -40,8 +40,12 @@ of the jobs, `ci_baseline.matrix_shape`) and the cargo cache class
 of a changed matrix starts a cohort of its own.
 
 The history only ever holds summaries uploaded by runs of this repository's
-own branches (`select_history`): a pull request from a fork can upload any
-`ci-run-summary` it likes, so its summaries are read by no other run.
+own branches (`_untrusted`): a pull request from a fork can upload any
+`ci-run-summary` it likes, so its summaries are read by no other run. It is
+searched newest first until it holds the cohort's baseline, a complete
+`main` inventory and the failure rate's window, within a bounded number of
+requests (`scan_history`); the trend says when that bound, not the history,
+left it short.
 
 Figures are defined as in tools/ci_baseline.py, whose functions compute
 them; the critical path and the inventory are this module's. Only the
@@ -95,6 +99,14 @@ RULES: dict[str, tuple[float, float]] = {
 }
 BASELINE_RUNS = 10
 MIN_BASELINE = 5
+# The failure rate's window: the run and the latest earlier runs of its workflow and kind.
+FAILURE_WINDOW = 20
+# How far `run` looks for history (`scan_history`): at most this many
+# summaries downloaded (`--history`) and this many pages of the artifact
+# list, each one request. It stops sooner once it holds what the trend needs.
+HISTORY_READS = 60
+HISTORY_PAGES = 10
+PAGE = 100
 
 
 # --------------------------------------------------------------------------
@@ -308,6 +320,30 @@ def runner_cpus(log: str | None) -> dict[str, Any] | None:
     return None
 
 
+def missing_jobs(
+    jobs: list[dict[str, Any]], needs: dict[str, list[str]] | None, run_jobs: list[dict[str, Any]] | None, attempt: Any
+) -> list[str] | None:
+    """The workflow's jobs an attempt's job list lacks, or None when that cannot be told.
+
+    The attempt's own job list may hold only the jobs it ran: a re-run of
+    the failed jobs need not list the ones it carried over. So the list is
+    checked against evidence that covers every job of the run. Every job id
+    the workflow file names (`needs`, read from the same commit) must have
+    a job of that family in the list, and, for a re-run, every job name of
+    the run's earlier attempts (`run_jobs`, the run's jobs with
+    `filter=all`) must be in it too. A re-run without `run_jobs` cannot be
+    checked, so it gives None.
+    """
+    names = {j["name"] for j in jobs}
+    families = {cb.job_family(n) for n in names}
+    missing = {f for f in needs or {} if f not in families}
+    if attempt not in (None, 1):
+        if run_jobs is None:
+            return None
+        missing |= {j["name"] for j in run_jobs if j.get("run_attempt") != attempt and j.get("name") not in names}
+    return sorted(missing)
+
+
 def summarise_run(
     run: dict[str, Any],
     jobs: list[dict[str, Any]],
@@ -316,6 +352,8 @@ def summarise_run(
     needs: dict[str, list[str]] | None,
     default_branch: str = "main",
     workflow: str | None = None,
+    run_jobs: list[dict[str, Any]] | None = None,
+    unavailable_suites: Iterable[str] = (),
 ) -> dict[str, Any]:
     """The machine-readable summary of one run's attempt (`SCHEMA`).
 
@@ -324,15 +362,37 @@ def summarise_run(
     listed in `excluded_jobs`, so every figure covers the jobs up to and
     including the gate. `logs` maps a job id to its log text (None when it
     could not be read), `suites` maps a JUnit artifact's name to its
-    `suite_summary`. Without a conclusion on the run record (the run is
+    `suite_summary`, and `unavailable_suites` names the JUnit artifacts
+    that could not be read. Without a conclusion on the run record (the run is
     still in progress while it reports itself) the conclusion is the jobs':
     "failure" when one failed, timed out or was cancelled, else "success".
+
+    `attempt_scope` is "full" only when the attempt ran every job of the
+    run: no job of its list was carried over (`ci_baseline.run_metrics`)
+    and the list lacks none of the run's jobs (`missing_jobs`, given
+    `run_jobs` for a re-run). Otherwise it is "partial", or "unknown" when
+    a re-run's earlier jobs could not be read, and the attempt has no
+    run-level figures. `inventory` says whether the run's test inventory is
+    complete: only a successful full attempt whose reports were all read
+    has every suite it should, so only its missing suite means removed tests.
     """
     done = [j for j in jobs if j.get("status") == "completed"]
     excluded = [{"name": j["name"], "status": j.get("status")} for j in jobs if j.get("status") != "completed"]
     parsed = {j.get("id"): cb.parse_job_log(logs[j.get("id")] or "") for j in done if logs.get(j.get("id"))}
     evidence = cb.event_ref_evidence(run, parsed.values())["type"] if run.get("event") == "push" else None
     metrics = cb.run_metrics(run, done, default_branch, evidence)
+    missing = missing_jobs(jobs, needs, run_jobs, run.get("run_attempt"))
+    scope, scope_note = metrics["attempt_scope"], None
+    if metrics["carried_jobs"]:
+        scope_note = f"{metrics['carried_jobs']} job(s) carried over from an earlier attempt"
+    elif scope == "full" and missing is None:
+        scope, scope_note = "unknown", "a re-run whose earlier attempts' jobs could not be read"
+    elif scope == "full" and missing:
+        scope, scope_note = "partial", f"the attempt's job list lacks {len(missing)} of the run's jobs"
+    if scope != "full":
+        # As run_metrics does for a carried-over job: the attempt did not run
+        # every job, so it has no run-level figures.
+        metrics.update(wall_s=None, first_feedback_s=None, runner_minutes=None)
     conclusion = run.get("conclusion")
     conclusion_source = "run"
     if not conclusion:
@@ -354,7 +414,9 @@ def summarise_run(
                 "registry_kib": _int(m.get("registry_kib")),
             }
             cache_states.append(cache["state"])
-        elif log is None and _has_cache_step(job):
+        elif _has_cache_step(job):
+            # No log, or a log that states no cache result: unknown, not absent,
+            # so that another job's exact hit cannot make the run's class exact.
             cache_states.append(None)
         job_rows.append(
             {
@@ -366,10 +428,10 @@ def summarise_run(
             }
         )
     queues = [r["queue_s"] for r in job_rows if r["queue_s"] is not None]
-    path = critical_path(done, needs, metrics["attempt_start"]) if metrics["attempt_scope"] == "full" else {
+    path = critical_path(done, needs, metrics["attempt_start"]) if scope == "full" else {
         "jobs": None,
         "total_s": None,
-        "reason": f"a {metrics['attempt_scope']} attempt has no run-level figures",
+        "reason": f"a {scope} attempt has no run-level figures" + (f" ({scope_note})" if scope_note else ""),
     }
     failed_jobs = [
         {
@@ -397,7 +459,9 @@ def summarise_run(
         "same_repository": bool(repo.get("id")) and repo.get("id") == head_repo.get("id"),
         "created_at": run.get("created_at"),
         "attempt_start": metrics["attempt_start"],
-        "attempt_scope": metrics["attempt_scope"],
+        "attempt_scope": scope,
+        "attempt_note": scope_note,
+        "missing_jobs": missing,
         "conclusion": conclusion,
         "conclusion_source": conclusion_source,
         "shape": metrics["shape"],
@@ -410,6 +474,7 @@ def summarise_run(
         "jobs": job_rows,
         "excluded_jobs": excluded,
         "suites": dict(sorted(suites.items())),
+        "inventory": _inventory_state(scope, conclusion, unavailable_suites),
         "failures": {
             "jobs": failed_jobs,
             "tests": {name: s["failed"] for name, s in sorted(suites.items()) if s["failed"]},
@@ -422,6 +487,31 @@ def summarise_run(
         "cache": summary["cache"],
     }
     return summary
+
+
+def _inventory_state(scope: str, conclusion: str, unavailable: Iterable[str]) -> dict[str, Any]:
+    """Whether a run's suites are all the suites it should have, and why not.
+
+    A suite is missing from a run for many reasons other than removed tests:
+    a build that failed before the tests ran, a report that could not be
+    read, a re-run of some jobs only. So a run's inventory counts as
+    complete only when its attempt ran every job (`attempt_scope` "full"),
+    it succeeded (every test step ran and uploaded its report), and every
+    report it uploaded was read.
+    """
+    unreadable = sorted(set(unavailable))
+    reasons = []
+    if scope != "full":
+        reasons.append(f"a {scope} attempt")
+    if conclusion != "success":
+        reasons.append("the run did not succeed, so a suite may not have run")
+    if unreadable:
+        reasons.append(f"{len(unreadable)} report(s) could not be read")
+    return {"complete": not reasons, "unavailable_suites": unreadable, "reasons": reasons}
+
+
+def _complete(summary: dict[str, Any]) -> bool:
+    return (summary.get("inventory") or {}).get("complete") is True
 
 
 def _int(value: str | None) -> int | None:
@@ -475,12 +565,20 @@ def _start(summary: dict[str, Any]) -> str:
 
 
 def baseline(current: dict[str, Any], history: Iterable[dict[str, Any]], runs: int = BASELINE_RUNS) -> list[dict[str, Any]]:
-    """The cohort's most recent earlier runs, newest first, at most `runs` of them."""
+    """The cohort's most recent earlier runs, newest first, at most `runs` of them.
+
+    Only attempts that ran every job (`attempt_scope` "full") are a
+    baseline: a re-run of some jobs is neither the run's cost nor, when its
+    job list holds only the jobs it re-ran, of the run's matrix and cache.
+    """
     key = cohort_key(current)
     earlier = [
         h
         for h in history
-        if h.get("run_id") != current.get("run_id") and cohort_key(h) == key and _start(h) < _start(current)
+        if h.get("run_id") != current.get("run_id")
+        and h.get("attempt_scope") == "full"
+        and cohort_key(h) == key
+        and _start(h) < _start(current)
     ]
     return sorted(earlier, key=_start, reverse=True)[:runs]
 
@@ -521,23 +619,61 @@ def compare(
     return rows
 
 
+def _earlier(current: dict[str, Any], history: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The other runs of the run's workflow that started before it, newest first."""
+    return sorted(
+        (
+            h
+            for h in history
+            if h.get("run_id") != current.get("run_id") and h.get("workflow") == current.get("workflow") and _start(h) < _start(current)
+        ),
+        key=_start,
+        reverse=True,
+    )
+
+
+def _main_reference(current: dict[str, Any], history: Iterable[dict[str, Any]], default_kind: str = "main") -> dict[str, Any] | None:
+    return next((h for h in _earlier(current, history) if h.get("kind") == default_kind and _complete(h)), None)
+
+
 def inventory_reference(current: dict[str, Any], history: Iterable[dict[str, Any]], default_kind: str = "main") -> dict[str, Any] | None:
     """The run whose test inventory the run's is compared with.
 
-    The latest earlier `main` run of the same workflow, which is what a pull
-    request is about to change; without one, the latest earlier run of the
-    run's own cohort.
+    The latest earlier `main` run of the same workflow whose inventory is
+    complete (`_inventory_state`), which is what a pull request is about to
+    change; without one, the latest earlier run of the run's own cohort
+    with a complete inventory. A failed or partial run is never the
+    reference: a suite it lacks says nothing about the tests.
     """
-    earlier = [
-        h
-        for h in history
-        if h.get("run_id") != current.get("run_id") and h.get("workflow") == current.get("workflow") and _start(h) < _start(current)
+    found = _main_reference(current, history, default_kind)
+    if found is None:
+        key = cohort_key(current)
+        found = next((h for h in _earlier(current, history) if cohort_key(h) == key and _complete(h)), None)
+    return found
+
+
+def inventory_unavailable(current: dict[str, Any], reference: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The reference's suites the run has no report of and cannot be said to have lost.
+
+    When the run's inventory is incomplete (a failed or partial run, or a
+    report that could not be read), a suite it lacks may simply not have
+    run; such a suite is reported here, not as removed tests.
+    """
+    if reference is None:
+        return []
+    after_all = current.get("suites") or {}
+    state = current.get("inventory") or {}
+    unreadable = set(state.get("unavailable_suites") or [])
+    reasons = "; ".join(state.get("reasons") or ["the run's inventory is not known to be complete"])
+    return [
+        {
+            "suite": name,
+            "tests_before": suite.get("tests"),
+            "reason": "its report could not be read" if name in unreadable else reasons,
+        }
+        for name, suite in sorted((reference.get("suites") or {}).items())
+        if name not in after_all and (name in unreadable or not _complete(current))
     ]
-    for wanted in (lambda h: h.get("kind") == default_kind, lambda h: cohort_key(h) == cohort_key(current)):
-        found = sorted((h for h in earlier if wanted(h) and h.get("suites")), key=_start, reverse=True)
-        if found:
-            return found[0]
-    return None
 
 
 def inventory_changes(current: dict[str, Any], reference: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -547,13 +683,18 @@ def inventory_changes(current: dict[str, Any], reference: dict[str, Any] | None)
     removed and changed (same file, different node IDs), skip and xfail
     reasons that appeared or disappeared, and `dropped`: whether the suite
     lost tests or is missing altogether. A suite whose tests failed is
-    compared too: its inventory is complete even when its time is not.
+    compared too: its inventory is complete even when its time is not. A
+    suite the run lacks counts as removed only when the run's inventory is
+    complete; otherwise it is left to `inventory_unavailable`.
     """
     if reference is None:
         return []
     out = []
     before_all, after_all = reference.get("suites") or {}, current.get("suites") or {}
+    unknown = {u["suite"] for u in inventory_unavailable(current, reference)}
     for name in sorted(set(before_all) | set(after_all)):
+        if name in unknown:
+            continue
         before, after = before_all.get(name), after_all.get(name)
         bf, af = (before or {}).get("files", {}), (after or {}).get("files", {})
         added = sorted(set(af) - set(bf))
@@ -577,49 +718,151 @@ def inventory_changes(current: dict[str, Any], reference: dict[str, Any] | None)
     return out
 
 
-def failure_rate(current: dict[str, Any], history: Iterable[dict[str, Any]], runs: int = 20) -> dict[str, Any]:
+def _same_kind(current: dict[str, Any], history: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [h for h in _earlier(current, history) if h.get("kind") == current.get("kind")]
+
+
+def failure_rate(current: dict[str, Any], history: Iterable[dict[str, Any]], runs: int = FAILURE_WINDOW) -> dict[str, Any]:
     """How many of the latest runs of the same workflow and kind failed, the run itself included."""
-    same = [
-        h
-        for h in history
-        if h.get("run_id") != current.get("run_id")
-        and h.get("workflow") == current.get("workflow")
-        and h.get("kind") == current.get("kind")
-        and _start(h) < _start(current)
-    ]
-    window = [current, *sorted(same, key=_start, reverse=True)[: runs - 1]]
+    window = [current, *_same_kind(current, history)[: runs - 1]]
     failed = [h for h in window if h.get("conclusion") != "success"]
     return {"runs": len(window), "failed": len(failed)}
 
 
-def select_history(artifacts: Iterable[dict[str, Any]], repository_id: Any, current_run_id: Any, limit: int) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """The `ci-run-summary` artifacts a run may read as history, newest first.
+def history_wants(current: dict[str, Any], history: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """What the trend still lacks from the history read so far, as counts (only those above 0).
 
-    Only artifacts that have not expired, of a run other than the current
-    one, whose run's head is in this repository (`head_repository_id`), and
-    at most one per run (the newest, the latest attempt's). A fork's pull
-    request runs its own copy of ci.yml and could upload anything under the
-    name, so its artifacts are skipped, and counted in the returned tally.
+    "cohort runs": earlier full attempts of the run's cohort, up to
+    `BASELINE_RUNS`; "main inventory": an earlier `main` run with a complete
+    inventory (`inventory_reference`); "runs of the kind": earlier runs of
+    the workflow and kind, for the failure rate's window.
     """
-    picked: list[dict[str, Any]] = []
+    history = list(history)
+    wants = {
+        "cohort runs": BASELINE_RUNS - len(baseline(current, history)),
+        "main inventory": 0 if _main_reference(current, history) else 1,
+        "runs of the kind": FAILURE_WINDOW - 1 - len(_same_kind(current, history)[: FAILURE_WINDOW - 1]),
+    }
+    return {k: v for k, v in wants.items() if v > 0}
+
+
+def _untrusted(art: dict[str, Any], repository_id: Any, current_run_id: Any, seen: set[Any]) -> str | None:
+    """Why an artifact may not be read as history, or None when it may.
+
+    Not when it expired, is the current run's, or its run's head is not in
+    this repository: a fork's pull request runs its own copy of ci.yml and
+    could upload anything under the name. Only one per run is read.
+    """
+    wr = art.get("workflow_run") or {}
+    if art.get("expired"):
+        return "expired"
+    if current_run_id is not None and wr.get("id") == current_run_id:
+        return "current"
+    if repository_id is None or wr.get("head_repository_id") != repository_id or wr.get("repository_id") != repository_id:
+        return "fork"
+    if wr.get("id") in seen:
+        return "duplicate"
+    return None
+
+
+def scan_history(
+    list_page: Any,
+    read: Any,
+    repository_id: Any,
+    current: dict[str, Any] | None,
+    limit: int = HISTORY_READS,
+    default_branch: str = "main",
+    max_pages: int = HISTORY_PAGES,
+) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, Any]]:
+    """Earlier runs' summaries, read newest first until the trend has what it needs.
+
+    `list_page(n)` returns page n (from 1) of the repository's
+    `ci-run-summary` artifacts, newest first, `PAGE` per page; `read(art)`
+    downloads one and returns its summary or None. Artifacts are taken in
+    order and checked by `_untrusted`; summaries are downloaded only while
+    `history_wants` names something still missing, so a burst of other
+    cohorts' runs costs reads but cannot end the search early. An artifact
+    whose branch cannot hold what is still wanted (a `main` run's cohort
+    and kind are on the default branch, as is the main inventory) is
+    skipped without a download. Without a `current` run every trusted
+    artifact is read, up to `limit`.
+
+    The search is bounded: at most `limit` downloads and `max_pages` list
+    pages. The returned `scan` says how far it went, why it stopped
+    ("satisfied", "listing ended", "read limit" or "page limit") and what
+    was still missing (`short`), so a trend can say when the limit, not the
+    history, is why it has too few runs.
+    """
+    history: list[dict[str, Any]] = []
     seen: set[Any] = set()
-    tally = {"expired": 0, "fork": 0, "current": 0, "duplicate": 0}
-    for art in sorted(artifacts, key=lambda a: a.get("created_at") or "", reverse=True):
-        wr = art.get("workflow_run") or {}
-        if art.get("expired"):
-            tally["expired"] += 1
-        elif wr.get("id") == current_run_id:
-            tally["current"] += 1
-        elif repository_id is None or wr.get("head_repository_id") != repository_id or wr.get("repository_id") != repository_id:
-            tally["fork"] += 1
-        elif wr.get("id") in seen:
-            tally["duplicate"] += 1
-        else:
-            seen.add(wr.get("id"))
-            picked.append(art)
-        if len(picked) >= limit:
+    tally = {"expired": 0, "fork": 0, "current": 0, "duplicate": 0, "not needed": 0, "unreadable": 0}
+    scan: dict[str, Any] = {"limit": limit, "max_pages": max_pages, "read": 0, "listed": 0, "pages": 0, "stopped": "listing ended"}
+    current_id = current.get("run_id") if current else None
+
+    def wants() -> dict[str, int]:
+        if current is None:
+            return {"summaries": limit - scan["read"]} if scan["read"] < limit else {}
+        return history_wants(current, history)
+
+    stopped = None
+    for number in range(1, max_pages + 1):
+        if not wants():
+            stopped = "satisfied"
             break
-    return picked, tally
+        page = list(list_page(number))
+        scan["pages"] = number
+        for art in sorted(page, key=lambda a: a.get("created_at") or "", reverse=True):
+            wanted = wants()
+            if not wanted:
+                stopped = "satisfied"
+                break
+            scan["listed"] += 1
+            why = _untrusted(art, repository_id, current_id, seen)
+            if why:
+                tally[why] += 1
+                continue
+            on_default = (art.get("workflow_run") or {}).get("head_branch") == default_branch
+            off_default_useful = current is None or (
+                current.get("kind") != "main" and ("cohort runs" in wanted or "runs of the kind" in wanted)
+            )
+            if not on_default and not off_default_useful:
+                tally["not needed"] += 1
+                continue
+            if scan["read"] >= limit:
+                stopped = "read limit"
+                break
+            seen.add((art.get("workflow_run") or {}).get("id"))
+            scan["read"] += 1
+            data = read(art)
+            if data is None:
+                tally["unreadable"] += 1
+            else:
+                history.append(data)
+        if stopped:
+            break
+        if not wants():
+            stopped = "satisfied"
+            break
+        if len(page) < PAGE:
+            stopped = "listing ended"
+            break
+    else:
+        stopped = "page limit"
+    scan["stopped"] = stopped
+    scan["short"] = wants() if current is not None else {}
+    return history, tally, scan
+
+
+def scan_note(scan: dict[str, Any] | None) -> str | None:
+    """A sentence for the trend when the scan's limit, not the history, left it short."""
+    if not scan or not scan.get("short") or scan.get("stopped") not in ("read limit", "page limit"):
+        return None
+    short = ", ".join(f"{n} {what}" if what != "main inventory" else "a complete main inventory" for what, n in scan["short"].items())
+    limit = f"{scan['limit']} summaries read" if scan["stopped"] == "read limit" else f"{scan['max_pages']} pages listed"
+    return (
+        f"the search stopped at its limit ({limit}, {scan['listed']} artifacts listed) still lacking {short}; "
+        "earlier runs may exist (raise --history to look further)"
+    )
 
 
 def accept_summary(data: Any, run_id: Any) -> dict[str, Any] | None:
@@ -685,7 +928,13 @@ def _run_link(summary: dict[str, Any]) -> str:
     return f"{label} `{sha}`"
 
 
-def trend(current: dict[str, Any], history: list[dict[str, Any]], tally: dict[str, int] | None = None, note: str | None = None) -> dict[str, Any]:
+def trend(
+    current: dict[str, Any],
+    history: list[dict[str, Any]],
+    tally: dict[str, int] | None = None,
+    note: str | None = None,
+    scan: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """The comparison of a run with its history, as `trend.json` holds it."""
     rows = compare(current, history)
     reference = inventory_reference(current, history)
@@ -695,7 +944,8 @@ def trend(current: dict[str, Any], history: list[dict[str, Any]], tally: dict[st
         "cohort": cohort_key(current),
         "history_read": len(history),
         "history_skipped": tally or {},
-        "history_note": note,
+        "history_note": note or scan_note(scan),
+        "history_scan": scan,
         "baseline_runs": [h.get("run_id") for h in baseline(current, history)],
         "rules": {k: {"relative": r, "absolute": a} for k, (r, a) in RULES.items()},
         "min_baseline": MIN_BASELINE,
@@ -703,6 +953,7 @@ def trend(current: dict[str, Any], history: list[dict[str, Any]], tally: dict[st
         "flagged": [r for r in rows if r["verdict"] == "slower"],
         "inventory_reference": reference.get("run_id") if reference else None,
         "inventory": inventory_changes(current, reference),
+        "inventory_unavailable": inventory_unavailable(current, reference),
         "failure_rate": failure_rate(current, history),
     }
 
@@ -787,11 +1038,14 @@ def markdown(current: dict[str, Any], history: list[dict[str, Any]], result: dic
             out.append(f"- {cell(suite)}: {total} test(s) failed, e.g. {cell(nodes[0], 200)}")
         out.append("")
     ref = result["inventory_reference"]
+    unavailable = result.get("inventory_unavailable") or []
     out.append("#### Test inventory\n")
     if ref is None:
-        out.append("No earlier run to compare with.\n")
-    elif not result["inventory"]:
+        out.append("No earlier run with a complete inventory to compare with.\n")
+    elif not result["inventory"] and not unavailable:
         out.append(f"Unchanged since run {cell(ref)}.\n")
+    elif not result["inventory"]:
+        out.append(f"No change found since run {cell(ref)} in the suites this run reported.\n")
     else:
         out.append(f"Compared with run {cell(ref)}.\n")
         out.append("| Suite | Tests | Files added / removed / changed | Skip reasons new / gone |\n| --- | --- | --- | --- |")
@@ -802,6 +1056,12 @@ def markdown(current: dict[str, Any], history: list[dict[str, Any]], result: dic
                 f"| {cell(e['suite'])} | {e['tests_before'] if e['tests_before'] is not None else 'none'} → "
                 f"{e['tests_after'] if e['tests_after'] is not None else 'none'}{mark} | {files} | {len(e['skips_new'])} / {len(e['skips_gone'])} |"
             )
+        out.append("")
+    if unavailable:
+        out.append("Not compared: this run has no complete report of these suites, so whether they lost tests is unknown.\n")
+        out.append("| Suite | Tests before | Why |\n| --- | --- | --- |")
+        for u in unavailable:
+            out.append(f"| {cell(u['suite'])} | {u['tests_before'] if u['tests_before'] is not None else 'n/a'} | {cell(u['reason'], 300)} |")
         out.append("")
     return "\n".join(out) + "\n"
 
@@ -836,11 +1096,21 @@ def _paged(gh: Any, url: str, key: str, max_pages: int = 10) -> list[dict[str, A
     return items
 
 
-def read_run(gh: Any, repo: str, run_id: int, attempt: int) -> tuple[dict[str, Any], list[dict[str, Any]], dict[Any, str | None], dict[str, dict[str, Any]], list[str]]:
-    """The attempt's run record, jobs, completed jobs' logs and JUnit suites, and what could not be read."""
+def read_run(gh: Any, repo: str, run_id: int, attempt: int) -> dict[str, Any]:
+    """The attempt's run record, jobs, completed jobs' logs and JUnit suites, and what could not be read.
+
+    For a re-run it also reads the jobs of every attempt (`filter=all`),
+    which `missing_jobs` checks the attempt's own list against.
+    """
     problems: list[str] = []
     run = gh.request(f"/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}")
     jobs = _paged(gh, f"/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
+    run_jobs = None
+    if attempt != 1:
+        try:
+            run_jobs = _paged(gh, f"/repos/{repo}/actions/runs/{run_id}/jobs?filter=all", "jobs")
+        except urllib.error.HTTPError as e:
+            problems.append(f"no job list of the run's earlier attempts: HTTP {e.code}")
     logs: dict[Any, str | None] = {}
     for job in jobs:
         if job.get("status") != "completed":
@@ -851,41 +1121,51 @@ def read_run(gh: Any, repo: str, run_id: int, attempt: int) -> tuple[dict[str, A
             logs[job["id"]] = None
             problems.append(f"no log for job {job['name']}: HTTP {e.code}")
     suites: dict[str, dict[str, Any]] = {}
-    for art in _paged(gh, f"/repos/{repo}/actions/runs/{run_id}/artifacts", "artifacts"):
-        if not art["name"].startswith(JUNIT_PREFIX) or art.get("expired"):
+    unreadable: set[str] = set()
+    # Oldest first, so that an artifact a later attempt uploaded again under the same name wins.
+    artifacts = _paged(gh, f"/repos/{repo}/actions/runs/{run_id}/artifacts", "artifacts")
+    for art in sorted(artifacts, key=lambda a: a.get("created_at") or ""):
+        if not art["name"].startswith(JUNIT_PREFIX):
+            continue
+        if art.get("expired"):
+            unreadable.add(art["name"])
+            problems.append(f"artifact {art['name']} expired")
             continue
         try:
             members = _read_zip(gh.request(art["archive_download_url"], raw=True), ".xml")
             if len(members) != 1:
-                problems.append(f"artifact {art['name']} holds {len(members)} XML reports, not one")
-                continue
+                raise ValueError(f"it holds {len(members)} XML reports, not one")
             suites[art["name"]] = suite_summary(next(iter(members.values())))
+            unreadable.discard(art["name"])
         except (urllib.error.HTTPError, ValueError, ET.ParseError, zipfile.BadZipFile) as e:
+            unreadable.add(art["name"])
+            suites.pop(art["name"], None)
             problems.append(f"artifact {art['name']} unreadable: {type(e).__name__}: {e}")
-    return run, jobs, logs, suites, problems
+    return {"run": run, "jobs": jobs, "run_jobs": run_jobs, "logs": logs, "suites": suites, "unavailable_suites": sorted(unreadable), "problems": problems}
 
 
-def read_history(gh: Any, repo: str, repository_id: Any, current_run_id: Any, limit: int) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Earlier runs' summaries from their `ci-run-summary` artifacts (`select_history`)."""
-    listed = _paged(gh, f"/repos/{repo}/actions/artifacts?name={urllib.parse.quote(ARTIFACT)}", "artifacts", max_pages=3)
-    picked, tally = select_history(listed, repository_id, current_run_id, limit)
-    tally["unreadable"] = 0
-    out = []
-    for art in picked:
+def read_history(
+    gh: Any, repo: str, repository_id: Any, current: dict[str, Any] | None, limit: int, default_branch: str = "main"
+) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, Any]]:
+    """Earlier runs' summaries from their `ci-run-summary` artifacts (`scan_history`)."""
+
+    def list_page(number: int) -> list[dict[str, Any]]:
+        return gh.request(f"/repos/{repo}/actions/artifacts?name={urllib.parse.quote(ARTIFACT)}&per_page={PAGE}&page={number}")["artifacts"]
+
+    def read(art: dict[str, Any]) -> dict[str, Any] | None:
         try:
             member = _read_zip(gh.request(art["archive_download_url"], raw=True), ".json").get("run.json")
-            data = accept_summary(json.loads(member) if member is not None else None, art["workflow_run"]["id"])
+            return accept_summary(json.loads(member) if member is not None else None, art["workflow_run"]["id"])
         except (urllib.error.HTTPError, ValueError, zipfile.BadZipFile):
-            data = None
-        if data is None:
-            tally["unreadable"] += 1
-        else:
-            out.append(data)
-    return out, tally
+            return None
+
+    return scan_history(list_page, read, repository_id, current, limit, default_branch)
 
 
-def _write(out: Path, current: dict[str, Any], history: list[dict[str, Any]], tally: dict[str, int] | None, note: str | None) -> dict[str, Any]:
-    result = trend(current, history, tally, note)
+def _write(
+    out: Path, current: dict[str, Any], history: list[dict[str, Any]], tally: dict[str, int] | None, note: str | None, scan: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    result = trend(current, history, tally, note, scan)
     text = markdown(current, history, result)
     (out / "trend.json").write_text(json.dumps(result, indent=1, default=str))
     (out / "trend.md").write_text(text)
@@ -901,23 +1181,34 @@ def run_command(args: argparse.Namespace, gh: Any = None) -> int:
     gh = gh or cb.GitHub(token)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    run, jobs, logs, suites, problems = read_run(gh, args.repo, args.run_id, args.attempt)
+    read = read_run(gh, args.repo, args.run_id, args.attempt)
+    run, problems = read["run"], read["problems"]
     needs = workflow_needs(Path(args.workflow_file).read_text()) if args.workflow_file else None
-    current = summarise_run(run, jobs, logs, suites, needs, args.default_branch)
+    current = summarise_run(
+        run,
+        read["jobs"],
+        read["logs"],
+        read["suites"],
+        needs,
+        args.default_branch,
+        run_jobs=read["run_jobs"],
+        unavailable_suites=read["unavailable_suites"],
+    )
     current["problems"] = problems
     (out / "run.json").write_text(json.dumps(current, indent=1, default=str))
     history: list[dict[str, Any]] = []
     tally: dict[str, int] | None = None
+    scan: dict[str, Any] | None = None
     note = None
     if args.history > 0:
         try:
-            history, tally = read_history(gh, args.repo, (run.get("repository") or {}).get("id"), run.get("id"), args.history)
+            history, tally, scan = read_history(gh, args.repo, (run.get("repository") or {}).get("id"), current, args.history, args.default_branch)
         except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
             # The run's own summary stands without a history; the trend says why it has none.
             note = f"could not be read ({type(e).__name__}: {e})"
     else:
         note = "not read (--history 0)"
-    result = _write(out, current, history, tally, note)
+    result = _write(out, current, history, tally, note, scan)
     # Only numbers and fixed words reach stdout: names from the run are
     # untrusted, and a line of them could read as a workflow command.
     print(
@@ -954,7 +1245,7 @@ def fetch_command(args: argparse.Namespace, gh: Any = None) -> int:
         print(f"error: {out} exists and is not an empty directory", file=sys.stderr)
         return 2
     repository_id = gh.request(f"/repos/{args.repo}")["id"]
-    history, tally = read_history(gh, args.repo, repository_id, None, args.limit)
+    history, tally, _ = read_history(gh, args.repo, repository_id, None, args.limit)
     for summary in history:
         dest = out / str(summary["run_id"])
         dest.mkdir(parents=True, exist_ok=True)
@@ -973,7 +1264,12 @@ def main(argv: list[str]) -> int:
     r.add_argument("--default-branch", default="main")
     r.add_argument("--workflow-file", help="the workflow file whose needs give the critical path")
     r.add_argument("--out", required=True)
-    r.add_argument("--history", type=int, default=40, help="earlier summaries to read (default 40; 0 reads none)")
+    r.add_argument(
+        "--history",
+        type=int,
+        default=HISTORY_READS,
+        help=f"at most this many earlier summaries are downloaded while looking for the cohort's history (default {HISTORY_READS}; 0 reads none)",
+    )
     r.set_defaults(func=run_command)
     t = sub.add_parser("trend", help="compare a summary with summaries on disk")
     t.add_argument("summaries", nargs="+", help="directories searched for run.json files")
