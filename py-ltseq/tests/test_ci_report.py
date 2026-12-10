@@ -975,6 +975,90 @@ def test_a_main_run_reads_only_the_default_branch():
     assert tally["not needed"] == 62 and result["stopped"] == "listing ended"
 
 
+UNKNOWN_BRANCHES = [None, "", "missing"]
+
+
+def unknown_branch(art, branch):
+    """Give `art`'s run a branch the API did not establish: null, empty, or no `head_branch` at all."""
+    if branch == "missing":
+        del art["workflow_run"]["head_branch"]
+    else:
+        art["workflow_run"]["head_branch"] = branch
+    return art
+
+
+@pytest.mark.parametrize("branch", UNKNOWN_BRANCHES)
+def test_a_main_run_reads_a_newer_main_summary_whose_branch_is_unknown(branch):
+    # R4-F1: an artifact with no head branch was taken for one off the
+    # default branch and skipped unread, so run 4, the newest main run, was
+    # passed over for run 3 and nothing said so.
+    runs, arts = crowded_history(unrelated=50)
+    runs += [main_run(2 + i, stamp(60 + i)) for i in range(3)]
+    arts += [artifact(2, stamp(60), branch="main"), artifact(3, stamp(61), branch="main")]
+    arts.append(unknown_branch(artifact(4, stamp(62)), branch))
+    current = main_run(5000, "2026-12-01T10:00:00Z")
+    found, tally, result, reads, _ = scan(runs, arts, current)
+    assert 4 in reads and sorted(reads) == [1, 2, 3, 4]
+    assert cr.inventory_reference(current, found)["run_id"] == 4
+    assert [h["run_id"] for h in cr.baseline(current, found)][0] == 4
+    assert tally["not needed"] == 62 and result["stopped"] == "listing ended"
+
+
+@pytest.mark.parametrize("branch", UNKNOWN_BRANCHES)
+def test_once_only_the_main_inventory_is_missing_an_unknown_branch_is_still_read(branch):
+    # R4-F1: run 2, a newer main run than 1, is listed when only the main
+    # inventory is still wanted; with its branch unknown it could be on the
+    # default branch, so it is read and becomes the reference.
+    runs = [main_run(1, stamp(0)), main_run(2, stamp(5.5))]
+    runs += [summary(run_id=100 + i, created=stamp(1 + i)) for i in range(30)]
+    runs += [summary(run_id=1000 + i, created=stamp(100 + i), state="cold") for i in range(40)]
+    arts = [artifact(r["run_id"], r["created_at"], branch="main" if r["kind"] == "main" else "x") for r in runs]
+    unknown_branch(arts[1], branch)
+    current = summary(run_id=5000)
+    found, tally, result, reads, _ = scan(runs, arts, current)
+    assert 2 in reads and 1 not in reads
+    assert cr.inventory_reference(current, found)["run_id"] == 2
+    assert result["stopped"] == "satisfied" and result["short"] == {} and result["unsettled"] == []
+
+
+@pytest.mark.parametrize("kind", ["main", "pr"])
+def test_the_scan_skips_only_artifacts_whose_branch_cannot_hold_anything_wanted(kind):
+    # R4-F1 as a class: every trusted artifact the scan leaves unread without
+    # recording it is one `_could_hold` rules out for everything still
+    # wanted, which takes an established branch other than the default one.
+    branches = ["main", "x", None, "", "missing", "feature"]
+    runs, arts = [], []
+    for i in range(90):
+        b = branches[i % len(branches)]
+        on_main = b == "main" or (b in UNKNOWN_BRANCHES and i % 4 == 0)
+        run = main_run(1 + i, stamp(i)) if on_main else summary(run_id=1 + i, created=stamp(i), state="cold" if i % 3 else "exact")
+        runs.append(run)
+        arts.append(unknown_branch(artifact(run["run_id"], stamp(i)), b) if b in UNKNOWN_BRANCHES else artifact(run["run_id"], stamp(i), branch=b))
+    current = main_run(5000, "2026-12-01T10:00:00Z") if kind == "main" else summary(run_id=5000)
+    found, tally, result, reads, _ = scan(runs, arts, current, unreadable={7, 8, 9})
+    unread = {u["run_id"] for u in result["unread"]}
+    skipped = [a for a in arts if a["workflow_run"]["id"] not in reads and a["workflow_run"]["id"] not in unread]
+    listed = sorted(arts, key=lambda a: a["created_at"], reverse=True)[: result["listed"]]
+    for art in skipped:
+        if art in listed:
+            b = art["workflow_run"].get("head_branch")
+            assert isinstance(b, str) and b and b != "main"
+    assert tally["not needed"] == sum(1 for a in skipped if a in listed)
+    # Every unknown branch listed was read or kept as unread evidence.
+    assert all(a["workflow_run"]["id"] in reads for a in listed if a["workflow_run"].get("head_branch") in (None, ""))
+
+
+@pytest.mark.parametrize("branch", [None, "", 7])
+def test_an_unestablished_branch_could_hold_every_selection(branch):
+    for current in (summary(run_id=5000), main_run(5000, "2026-12-01T10:00:00Z")):
+        for what in ("cohort runs", "main inventory", "runs of the kind"):
+            assert cr._could_hold(current, what, branch, "main")
+            assert cr._could_matter(current, [what], branch, "main")
+        assert not cr._could_matter(current, [], branch, "main")
+    assert not cr._could_matter(main_run(5000, "2026-12-01T10:00:00Z"), ["cohort runs"], "x", "main")
+    assert cr._could_matter(None, [], "x", "main")
+
+
 def inverted_history():
     """A cohort whose runs uploaded out of start order, behind 20 newer runs of another cohort and a main run.
 

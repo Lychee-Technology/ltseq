@@ -1097,12 +1097,25 @@ UNREAD = ("unreadable", "expired")
 
 
 def _could_hold(current: dict[str, Any], what: str, branch: Any, default_branch: str) -> bool:
-    """Whether a summary of a run on `branch` (None: not known) could be a member of `what`."""
-    if branch is None:
+    """Whether a summary of a run on `branch` could be a member of `what`.
+
+    The one branch rule of the history search: `scan_history` skips an
+    artifact unread only when this is False for everything still wanted
+    (`_could_matter`), and `history_uncertainty` counts an unread one
+    against each selection for which it is True. A branch that is not
+    established (missing, null, empty or not a string) could be any
+    branch, the default one included, so it could hold every selection.
+    """
+    if not isinstance(branch, str) or not branch:
         return True
     if what == "main inventory" or current.get("kind") == "main":
         return branch == default_branch
     return True
+
+
+def _could_matter(current: dict[str, Any] | None, wanted: Iterable[str], branch: Any, default_branch: str) -> bool:
+    """Whether an artifact of a run on `branch` could change any selection in `wanted` (no current run: any artifact)."""
+    return current is None or any(_could_hold(current, what, branch, default_branch) for what in wanted)
 
 
 def history_uncertainty(
@@ -1226,8 +1239,11 @@ def scan_history(
     a run that started later but uploaded sooner than the runs found cannot
     be passed over. An artifact whose branch cannot hold what is still
     wanted (a `main` run's cohort and kind are on the default branch, as is
-    the main inventory) is skipped without a download. Without a `current`
-    run every trusted artifact is read, up to `limit`.
+    the main inventory) is skipped without a download, by the rule
+    `history_uncertainty` applies to unread artifacts (`_could_hold`): one
+    whose branch is not established could be on the default branch, so it
+    is read. Without a `current` run every trusted artifact is read, up to
+    `limit`.
 
     Every artifact of this repository that was listed but could not be
     read, unreadable or expired, is kept (`unread`: its upload time and
@@ -1291,11 +1307,8 @@ def scan_history(
             if why:
                 tally[why] += 1
                 continue
-            on_default = (art.get("workflow_run") or {}).get("head_branch") == default_branch
-            off_default_useful = current is None or (
-                current.get("kind") != "main" and ("cohort runs" in wanted or "runs of the kind" in wanted)
-            )
-            if not on_default and not off_default_useful:
+            # The same rule as `history_uncertainty`'s: an unknown branch could be the default one.
+            if not _could_matter(current, wanted, (art.get("workflow_run") or {}).get("head_branch"), default_branch):
                 tally["not needed"] += 1
                 continue
             if scan["read"] >= limit:

@@ -146,6 +146,9 @@ downloaded, so another cohort's summaries still cost a download each; but
 an artifact whose branch cannot hold what is still missing is skipped
 unread (a `main` run's cohort is on the default branch, and once only the
 `main` inventory is missing only the default branch's artifacts are read).
+An artifact whose branch the API does not give could be on the default
+branch, so it is read like one; the skip and the uncertainty below use one
+rule for this (`_could_hold`).
 
 A summary that was listed but could not be read (its download or its zip
 failed, or the artifact expired) is evidence the search lacks, not an
@@ -229,9 +232,12 @@ What follows is proposed by this change for #433's owner to confirm or
 amend; nothing here was decided elsewhere.
 
 - **Owner.** The owner of EPIC #433 owns the report: the rule's numbers,
-  this page, and whether a flag needs action. A PR that changes `ci.yml`'s
-  jobs, step names or matrix should expect its first runs to start a new
-  cohort and say so.
+  this page, and whether a flag needs action. A PR that adds, removes or
+  renames a job of `ci.yml`, or changes its matrix, should expect its first
+  runs to start a new cohort and say so. Steps are not part of the cohort:
+  a PR that adds or renames a step keeps it, and the new step's time is
+  compared only once at least 5 of the cohort's latest 10 earlier runs
+  hold that step.
 - **Rolling baseline.** It refreshes itself: each run is compared with the
   cohort's latest 10. After a deliberate change in cost (more tests, a new
   step), the median follows after about 5 runs, and the flag stops. A
