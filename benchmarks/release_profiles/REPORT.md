@@ -46,12 +46,19 @@ the load average before and after its run.
 
 `benchmarks/release_profiles/run.py` drives every step. Its docstring has
 the commands; the raw records are in `results/`, with `run.json`, the
-commit, toolchain and machine they were measured on. The driver refuses to
-add a measurement from another environment to them, so a new measurement
-goes into a directory of its own (`--results`). A variant sets only
-`CARGO_PROFILE_RELEASE_LTO` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`, so
-`opt-level = 3`, `strip = "symbols"` and the default unwinding panic come
-from `Cargo.toml` as they do for a release. The verbose cargo log of each
+commit, toolchain and machine they were measured on. Every benchmark record
+names the SHA-256 of the extension it ran, and `summary` checks that each
+is one a build record of the same variant produced. These records predate
+the driver's provenance files, so no measurement can be added to them. A
+new measurement goes into a directory of its own (`--results`), where the
+driver also binds each wheel to what it was built from: the commit, the
+content of every source input, the toolchain, the Python environment and
+the host. `bench` and `install` refuse a wheel built from anything else,
+such as one a build of another commit left in the shared target directory.
+A variant sets only `CARGO_PROFILE_RELEASE_LTO` and
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS`, so `opt-level = 3`,
+`strip = "symbols"` and the default unwinding panic come from `Cargo.toml`
+as they do for a release. The verbose cargo log of each
 build shows the `-C lto` and `-C codegen-units` rustc received for
 `ltseq_core`, and each record keeps them:
 

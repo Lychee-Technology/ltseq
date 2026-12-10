@@ -15,17 +15,42 @@ python3.13`, `.github/workflows/release-platform.yml`) on the host, not in
 the manylinux container, into a target directory of its own under
 `target/release-profiles/`, so its warm builds reuse only its own artifacts.
 
-Each experiment keeps its records in a directory of its own, which `build`
-and `bench` must be given with `--results` (the published one is
-`benchmarks/release_profiles/results`). The first measurement written there
-also writes `run.json`, the environment the experiment measures: the
-commit, whether `src`, `Cargo.toml` or `Cargo.lock` had uncommitted
-changes, rustc's version, the machine's architecture and its CPU count.
-A later `build` or `bench` into that directory from another environment is
+Each experiment keeps its records in a directory of their own, which
+`build` and `bench` must be given with `--results` (the published one is
+`benchmarks/release_profiles/results`). Its `run.json` is the identity of
+what the experiment measures, `_environment()`: the commit and a SHA-256
+of the content of every build and measurement input (`SOURCES`: the Rust
+sources, the manifests, the Python package the wheel ships and
+`bench_core.py`, tracked or untracked, as the working tree holds them, so
+two different uncommitted trees never pass for one), the toolchain (rustc,
+maturin), the Python that runs the benchmarks with a digest of its
+installed packages, and the host (architecture, CPU model, CPU count and
+an app-specific hash of `/etc/machine-id`, so two machines of the same
+kind stay apart).
+
+That identity is bound to the artifacts as well as to the records. `build`
+writes `provenance.json` next to the wheel it produced: the identity it was
+built from (checked again after the build, so sources edited during it are
+caught), the variant and the wheel's and extension's SHA-256. Every use of
+a wheel goes through `_artifact()`, which refuses one whose provenance is
+missing, whose bytes are no longer the ones built, or whose identity is not
+the one being measured. So `bench` and `install` refuse a wheel left in the
+shared target directory by a build of another commit, source tree,
+toolchain or host before they measure or install anything: rebuild it
+first. Each bench record carries the provenance of the extension it
+measured, and the identity is checked again after every run.
+
+A later `build` or `bench` into a directory from another identity is
 refused before it measures anything, and `summary` refuses a directory
-whose records do not all match its `run.json`, so measurements of two
-commits, toolchains or machines are never pooled into one median: measure
-another one into a new directory.
+whose records, or the artifacts its bench records measured, do not all
+match its `run.json`, so measurements of two sources, toolchains, hosts or
+builds are never pooled into one median: measure another one into a new
+directory. The published experiment predates this binding: its `run.json`
+has no `schema` and holds only `LEGACY_IDENTITY`, which its build records
+repeat (its bench records name only the commit). `summary` checks those
+fields and binds each of its bench records to one of the experiment's own
+build records of that variant by the extension's SHA-256. No new
+measurement can be added to it.
 
 `build` runs one build and appends a record to `builds.jsonl`: wall
 time, the CPU time and the peak resident memory of the build's process
@@ -37,7 +62,8 @@ in it. A cold build deletes the variant's target directory first; a warm
 build touches `src/lib.rs` and rebuilds, which recompiles `ltseq_core` and
 links it again, dependencies untouched: the cost of an edit-and-rebuild.
 
-`install` copies a variant's extension from its wheel to
+`install` checks a variant's wheel against this checkout and host as
+`bench` does, then copies its extension to
 `py-ltseq/ltseq/ltseq_core.abi3.so`, where the benchmarks and the test
 suite import it from (it removes any other `ltseq_core*.so` there first),
 and installs the wheel itself into the running interpreter's environment,
@@ -61,6 +87,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import platform
@@ -79,10 +106,45 @@ ROOT = HERE.parent.parent
 # The published experiment's records; a new one goes into a directory of its own.
 PUBLISHED = HERE / "results"
 MANIFEST = "run.json"
-# What one experiment's records must share. Affinity is not among them: one
-# experiment may restrict some builds to fewer CPUs, and the summary keeps
-# those apart by CPU count.
-IDENTITY = ("commit", "dirty", "rustc", "machine", "cpu_count")
+# The artifact's provenance, written by `build` next to the wheel.
+PROVENANCE = "provenance.json"
+# The version of run.json and of the records this driver writes. The
+# published experiment's run.json has none: it was measured before records
+# were bound to the artifacts they measured.
+SCHEMA = 2
+# What one experiment's records and artifacts must share. Affinity is not
+# among them: one experiment may restrict some builds to fewer CPUs, and
+# the summary keeps those apart by CPU count.
+IDENTITY = (
+    "commit",
+    "source_sha256",
+    "dirty",
+    "rustc",
+    "maturin",
+    "python",
+    "python_packages_sha256",
+    "machine",
+    "cpu_model",
+    "cpu_count",
+    "host_id",
+)
+# What the published (schema-less) experiment recorded of the same.
+LEGACY_IDENTITY = ("commit", "dirty", "rustc", "machine", "cpu_count")
+# Every input of a build or a measurement, relative to ROOT: what cargo
+# compiles, what maturin puts into the wheel and the benchmark script.
+# Paths that do not exist match nothing.
+SOURCES = (
+    "src",
+    "build.rs",
+    "Cargo.toml",
+    "Cargo.lock",
+    ".cargo",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "pyproject.toml",
+    "py-ltseq/ltseq",
+    "benchmarks/bench_core.py",
+)
 TARGETS = ROOT / "target" / "release-profiles"
 PACKAGE = ROOT / "py-ltseq" / "ltseq"
 
@@ -98,53 +160,167 @@ VARIANTS: dict[str, dict[str, str]] = {
 
 BUILD = ["maturin", "build", "--release", "--features", "pyo3/abi3-py313", "-i", "python3.13", "-v"]
 
+# What a field nobody recorded reads as, so that a missing one never matches.
+_UNRECORDED = "<not recorded>"
+
 
 def _commit() -> str:
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
 
 
+def _source_files(root: Path) -> list[str]:
+    """The files of SOURCES git sees under ``root``: tracked, or untracked and not ignored."""
+    out = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *SOURCES], cwd=root
+    )
+    return sorted({p for p in out.decode().split("\0") if p})
+
+
+def _source_sha256(root: Path) -> str:
+    """A SHA-256 of the content of every input in SOURCES, as the working tree holds it.
+
+    Each file contributes its path, its kind (file, executable, symlink or
+    deleted) and its content's SHA-256, so two trees with the same commit and
+    different uncommitted changes differ here.
+    """
+    digest = hashlib.sha256()
+    for rel in _source_files(root):
+        path = root / rel
+        if path.is_symlink():
+            kind, content = b"l", os.readlink(path).encode()
+        elif path.is_file():
+            kind, content = (b"x" if os.access(path, os.X_OK) else b"f"), path.read_bytes()
+        else:
+            kind, content = b"-", b""
+        digest.update(rel.encode() + b"\0" + kind + hashlib.sha256(content).digest())
+    return digest.hexdigest()
+
+
 def _dirty() -> bool:
-    out = subprocess.check_output(["git", "status", "--porcelain", "--", "src", "Cargo.toml", "Cargo.lock"], cwd=ROOT, text=True)
+    out = subprocess.check_output(["git", "status", "--porcelain", "--", *SOURCES], cwd=ROOT, text=True)
     return bool(out.strip())
 
 
+def _python_packages_sha256() -> str:
+    """A SHA-256 of the distributions installed for this interpreter, other than ltseq itself."""
+    from importlib import metadata
+
+    installed = set()
+    for dist in metadata.distributions():
+        name = (dist.metadata["Name"] or "").lower()
+        if name and name != "ltseq":
+            installed.add(f"{name}=={dist.version}")
+    return _sha256("\n".join(sorted(installed)).encode())
+
+
+def _cpu_model() -> str:
+    try:
+        cpuinfo = Path("/proc/cpuinfo").read_text()
+    except OSError:
+        return platform.processor()
+    found = re.search(r"^model name\s*:\s*(.+)$", cpuinfo, re.M)
+    return found.group(1).strip() if found else platform.processor()
+
+
+def _host_id() -> str:
+    """This machine, as an app-specific hash of its machine ID (the ID itself is not published)."""
+    try:
+        key = Path("/etc/machine-id").read_bytes().strip()
+    except OSError:
+        key = platform.node().encode()
+    return hmac.new(key, b"ltseq release-profiles host", "sha256").hexdigest()[:32]
+
+
+def _tool_version(tool: str) -> str:
+    """``tool --version``, or "not found": a missing tool then differs from any recorded one."""
+    try:
+        return subprocess.check_output([tool, "--version"], text=True).strip()
+    except FileNotFoundError:
+        return "not found"
+
+
 def _environment() -> dict[str, Any]:
-    """What this host would measure, in the terms of IDENTITY."""
+    """What this checkout and host would build and measure, in the terms of IDENTITY."""
     return {
         "commit": _commit(),
+        "source_sha256": _source_sha256(ROOT),
         "dirty": _dirty(),
-        "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip(),
+        "rustc": _tool_version("rustc"),
+        "maturin": _tool_version("maturin"),
+        "python": f"{platform.python_implementation()} {platform.python_version()}",
+        "python_packages_sha256": _python_packages_sha256(),
         "machine": platform.machine(),
+        "cpu_model": _cpu_model(),
         "cpu_count": os.cpu_count(),
+        "host_id": _host_id(),
     }
 
 
-def _mismatch(expected: dict[str, Any], record: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
-    """The IDENTITY fields ``record`` holds with another value than ``expected``."""
-    return {k: (expected.get(k), record[k]) for k in IDENTITY if k in record and record[k] != expected.get(k)}
+def _mismatch(
+    expected: dict[str, Any], record: dict[str, Any], keys: tuple[str, ...] = IDENTITY, strict: bool = True
+) -> dict[str, tuple[Any, Any]]:
+    """The ``keys`` that ``record`` holds with another value than ``expected``.
+
+    Strict, a field either side lacks counts as a difference; otherwise a
+    field the record lacks is not compared (the published records hold only
+    some of the legacy fields).
+    """
+    return {
+        k: (expected.get(k, _UNRECORDED), record.get(k, _UNRECORDED))
+        for k in keys
+        if (strict or k in record) and record.get(k, _UNRECORDED) != expected.get(k, _UNRECORDED)
+    }
+
+
+def _describe(differ: dict[str, tuple[Any, Any]], there: str, here: str) -> str:
+    return ", ".join(f"{k} {a!r} {there}, {b!r} {here}" for k, (a, b) in sorted(differ.items()))
 
 
 def _open_run(results: Path) -> dict[str, Any]:
-    """The environment to record into ``results``; refuse another experiment's directory.
+    """The identity to record into ``results``; refuse another experiment's directory.
 
-    Called before anything is built or measured, so a refused run costs nothing.
+    Called before anything is built or measured, so a refused run costs
+    nothing; it writes nothing either (`_record` writes run.json with the
+    first record).
     """
     here = _environment()
     manifest = results / MANIFEST
     if manifest.exists():
-        differ = _mismatch(json.loads(manifest.read_text()), here)
+        expected = json.loads(manifest.read_text())
+        if expected.get("schema") != SCHEMA:
+            raise SystemExit(
+                f"{results} was recorded without schema {SCHEMA} provenance (its {manifest.name} has no "
+                f"\"schema\": {SCHEMA}); measure into a new --results directory"
+            )
+        differ = _mismatch(expected, here)
         if differ:
             raise SystemExit(
                 f"{results} holds another experiment's records ({manifest.name} differs: "
-                + ", ".join(f"{k} {a!r} there, {b!r} here" for k, (a, b) in sorted(differ.items()))
+                + _describe(differ, "there", "here")
                 + "); measure into a new --results directory"
             )
         return here
     if any(results.glob("*.jsonl")):
         raise SystemExit(f"{results} has records but no {MANIFEST}; measure into a new --results directory")
-    results.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(json.dumps(here, indent=2, sort_keys=True) + "\n")
     return here
+
+
+def _unchanged(identity: dict[str, Any], what: str) -> None:
+    """Refuse to record ``what`` if the identity changed while it ran."""
+    differ = _mismatch(identity, _environment())
+    if differ:
+        raise SystemExit(
+            f"the environment changed during {what} (" + _describe(differ, "before", "after") + "); nothing recorded"
+        )
+
+
+def _record(results: Path, name: str, record: dict[str, Any], identity: dict[str, Any]) -> None:
+    """Append ``record`` to ``results/name``, writing run.json first if this is the first record."""
+    manifest = results / MANIFEST
+    if not manifest.exists():
+        results.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"schema": SCHEMA, **identity}, indent=2, sort_keys=True) + "\n")
+    _append(results / name, record)
 
 
 def _sha256(data: bytes) -> str:
@@ -219,6 +395,8 @@ def build(args: argparse.Namespace) -> int:
     else:
         # A new mtime makes cargo recompile ltseq_core, as an edit would.
         os.utime(ROOT / "src" / "lib.rs")
+    # The wheel and its provenance go first, so that a failed build leaves
+    # no artifact for `bench` or `install` to mistake for this one.
     out = target / "wheels-out"
     shutil.rmtree(out, ignore_errors=True)
     target.mkdir(parents=True, exist_ok=True)
@@ -232,48 +410,101 @@ def build(args: argparse.Namespace) -> int:
     if measured["returncode"] != 0:
         print(log.read_text()[-4000:], file=sys.stderr)
         raise SystemExit(f"{variant}: the build failed ({measured['returncode']})")
+    try:
+        _unchanged(environment, f"{variant}'s build")
+    except SystemExit:
+        shutil.rmtree(out, ignore_errors=True)
+        raise
 
     text = log.read_text()
     finished = re.search(r"Finished `release` profile .* in (.+)$", text, re.M)
     wheel = _wheel(variant)
     name, so = _extension(wheel)
+    built = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    provenance = {
+        "schema": SCHEMA,
+        "variant": variant,
+        "profile": VARIANTS[variant],
+        "rustc_flags": _rustc_flags(text),
+        "wheel": wheel.name,
+        "wheel_sha256": _sha256(wheel.read_bytes()),
+        "extension": name,
+        "extension_sha256": _sha256(so),
+        "built": built,
+        "environment": environment,
+    }
+    (out / PROVENANCE).write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
     record = {
         "variant": variant,
         "kind": args.kind,
         "profile": VARIANTS[variant],
-        "rustc_flags": _rustc_flags(text),
+        "rustc_flags": provenance["rustc_flags"],
         **measured,
         "cargo_finished": finished.group(1).strip() if finished else None,
         "wheel": wheel.name,
         "wheel_bytes": wheel.stat().st_size,
+        "wheel_sha256": provenance["wheel_sha256"],
         "extension": name,
         "extension_bytes": len(so),
-        "extension_sha256": _sha256(so),
+        "extension_sha256": provenance["extension_sha256"],
         **environment,
         "affinity": sorted(os.sched_getaffinity(0)),
-        "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "finished": built,
     }
-    _append(args.results / "builds.jsonl", record)
+    _record(args.results, "builds.jsonl", record, environment)
     print(json.dumps(record, sort_keys=True))
     return 0
 
 
-def _install(variant: str) -> str:
-    _, so = _extension(_wheel(variant))
+def _artifact(variant: str, identity: dict[str, Any]) -> tuple[Path, bytes, dict[str, Any]]:
+    """The variant's wheel, its extension and its provenance, if it is a build of ``identity``.
+
+    The one way to a wheel for `install` and `bench`: it refuses a wheel
+    that `build` did not record, whose bytes changed since, or that was
+    built from another commit, source tree, toolchain or host than the
+    experiment measures, which a wheel left in the shared target directory
+    by an earlier build would be.
+    """
+    wheel = _wheel(variant)
+    rebuild = f"rebuild it with `build {variant} --kind cold --results DIR` first"
+    path = wheel.parent / PROVENANCE
+    if not path.exists():
+        raise SystemExit(f"{variant}: {wheel.name} has no {PROVENANCE}, so what it was built from is unknown; {rebuild}")
+    provenance = json.loads(path.read_text())
+    if provenance.get("schema") != SCHEMA or provenance.get("variant") != variant:
+        raise SystemExit(f"{variant}: {path} does not describe this variant's wheel; {rebuild}")
+    if provenance.get("wheel_sha256") != _sha256(wheel.read_bytes()):
+        raise SystemExit(f"{variant}: {wheel.name} is not the wheel its {PROVENANCE} recorded; {rebuild}")
+    differ = _mismatch(identity, provenance.get("environment", {}))
+    if differ:
+        raise SystemExit(
+            f"{variant}: {wheel.name} was built from another environment than the one measured ("
+            + _describe(differ, "measured", "built")
+            + f"); {rebuild}"
+        )
+    _, so = _extension(wheel)
+    if _sha256(so) != provenance.get("extension_sha256"):
+        raise SystemExit(f"{variant}: the extension in {wheel.name} is not the one its {PROVENANCE} recorded; {rebuild}")
+    return wheel, so, provenance
+
+
+def _install(variant: str, identity: dict[str, Any]) -> dict[str, Any]:
+    """Put the variant's verified extension where py-ltseq imports it from; its provenance."""
+    _, so, provenance = _artifact(variant, identity)
     for old in PACKAGE.glob("ltseq_core*.so"):
         old.unlink()
     (PACKAGE / "ltseq_core.abi3.so").write_bytes(so)
-    return _sha256(so)
+    return provenance
 
 
 def install(args: argparse.Namespace) -> int:
-    sha = _install(args.variant)
+    provenance = _install(args.variant, _environment())
     # The distribution's metadata, for the tests that read it, and the
     # package for subprocesses that do not get pytest's path: the same
     # extension as the copy in py-ltseq/ltseq.
     wheel = _wheel(args.variant)
     subprocess.run(["uv", "pip", "install", "--python", sys.executable, "--no-deps", "--reinstall", str(wheel)], check=True)
-    print(f"{args.variant}: installed extension {sha}")
+    print(f"{args.variant}: installed extension {provenance['extension_sha256']}")
     return 0
 
 
@@ -283,12 +514,15 @@ def bench(args: argparse.Namespace) -> int:
     if unknown:
         raise SystemExit(f"unknown variants: {sorted(unknown)}")
     environment = _open_run(args.results)
+    # Every wheel is checked before the first trial, so a stale one costs no measurement.
+    for variant in variants:
+        _artifact(variant, environment)
     work = TARGETS / "bench"
     work.mkdir(parents=True, exist_ok=True)
     for trial in range(args.trials):
         shift = trial % len(variants)
         for variant in variants[shift:] + variants[:shift]:
-            sha = _install(variant)
+            provenance = _install(variant, environment)
             log = work / f"{variant}-{args.label}-{trial}.log"
             # bench_core.py's own output file, so that a results.json of an
             # earlier run in benchmarks/ is neither read nor overwritten.
@@ -305,19 +539,21 @@ def bench(args: argparse.Namespace) -> int:
             if measured["returncode"] != 0:
                 print(log.read_text()[-4000:], file=sys.stderr)
                 raise SystemExit(f"{variant}: bench_core.py failed")
+            _unchanged(environment, f"trial {trial} of {variant}")
             data = json.loads(produced.read_text())
             record = {
                 "variant": variant,
                 "label": args.label,
                 "trial": trial,
-                "extension_sha256": sha,
+                "extension_sha256": provenance["extension_sha256"],
+                "artifact": provenance,
                 **measured,
                 "engine": data["engine"],
                 "results": {f"{r['name']}@{r['rows']}": r["time_ms"] for r in data["results"]},
                 **environment,
                 "started": data["timestamp"],
             }
-            _append(args.results / "bench.jsonl", record)
+            _record(args.results, "bench.jsonl", record, environment)
             print(f"trial {trial} {variant}: {measured['wall_s']} s, peak {measured['peak_process_rss_mib']} MiB", flush=True)
     return 0
 
@@ -348,26 +584,59 @@ def _span(values: list[float], fmt: str = "{:.1f}") -> str:
 
 
 def _load_run(results: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The build and bench records of one experiment, each checked against its run.json."""
+    """The build and bench records of one experiment, each checked against its run.json.
+
+    Every record must carry the experiment's identity, and every bench
+    record must trace the extension it measured to a build of that same
+    identity: through the provenance it carries, or, in the published
+    experiment that predates provenance, to one of the experiment's own
+    build records of that variant.
+    """
     manifest = results / MANIFEST
     if not manifest.exists():
         raise SystemExit(f"{results} has no {MANIFEST}: not the records of one experiment")
     expected = json.loads(manifest.read_text())
-    loaded = []
-    for name in ("builds.jsonl", "bench.jsonl"):
-        records = _load(results / name)
+    legacy = "schema" not in expected
+    if not legacy and expected["schema"] != SCHEMA:
+        raise SystemExit(f"{manifest}: schema {expected['schema']!r}, this driver reads {SCHEMA}")
+    keys = LEGACY_IDENTITY if legacy else IDENTITY
+
+    def refuse(where: str, why: str) -> None:
+        raise SystemExit(f"{where}: {why}; summarize each experiment's directory on its own")
+
+    builds = _load(results / "builds.jsonl")
+    bench_runs = _load(results / "bench.jsonl")
+    for name, records in (("builds.jsonl", builds), ("bench.jsonl", bench_runs)):
         for line, record in enumerate(records, 1):
+            where = f"{results / name}:{line}"
             if "commit" not in record:
-                raise SystemExit(f"{results / name}:{line}: the record names no commit")
-            differ = _mismatch(expected, record)
+                refuse(where, "the record names no commit")
+            differ = _mismatch(expected, record, keys, strict=not legacy)
             if differ:
-                raise SystemExit(
-                    f"{results / name}:{line}: a record of another experiment ("
-                    + ", ".join(f"{k} {b!r}, {MANIFEST} {a!r}" for k, (a, b) in sorted(differ.items()))
-                    + "); summarize each experiment's directory on its own"
+                refuse(where, "a record of another experiment (" + _describe(differ, "in the record", MANIFEST) + ")")
+            if name == "bench.jsonl" and not legacy:
+                artifact = record.get("artifact") or {}
+                if artifact.get("extension_sha256") != record.get("extension_sha256"):
+                    refuse(where, "the record does not carry the provenance of the extension it measured")
+                differ = _mismatch(expected, artifact.get("environment", {}))
+                if differ:
+                    refuse(
+                        where,
+                        "it measured an extension built from another environment ("
+                        + _describe(differ, "built", MANIFEST)
+                        + ")",
+                    )
+    if legacy:
+        built: dict[str, set[str]] = {}
+        for record in builds:
+            built.setdefault(record["variant"], set()).add(record["extension_sha256"])
+        for line, record in enumerate(bench_runs, 1):
+            if record.get("extension_sha256") not in built.get(record["variant"], set()):
+                refuse(
+                    f"{results / 'bench.jsonl'}:{line}",
+                    f"it measured a {record['variant']} extension no build record of this experiment produced",
                 )
-        loaded.append(records)
-    return loaded[0], loaded[1]
+    return builds, bench_runs
 
 
 def summary(args: argparse.Namespace) -> int:
