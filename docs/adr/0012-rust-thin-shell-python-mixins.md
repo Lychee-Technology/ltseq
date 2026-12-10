@@ -3,8 +3,6 @@
 - Status: Accepted
 - Decision date: predates this record · Recorded: 2026-07-26
 
-[中文版](0012-rust-thin-shell-python-mixins.cn.md)
-
 ## Context
 
 Both sides of the boundary risk monolith files: PyO3 allows only **one `#[pymethods]` block per struct**, which naturally attracts all implementation into `lib.rs`; and a broad Python API surface risks a god-class.

@@ -3,8 +3,6 @@
 - Status: Accepted
 - Decision date: predates this record · Recorded: 2026-07-26
 
-[中文版](0001-sequence-oriented-data-model.cn.md)
-
 ## Context
 
 Traditional dataframe and SQL systems (pandas, relational databases) treat a table as an unordered set of rows; row order is display metadata at best. The workloads LTSeq targets (time series, event streams, streak/run detection, funnel analysis, state-machine style computations) are about *ordered* data: "the previous row", "a run of consecutive equal values", and "the first row matching a condition after this one" are first-class questions.

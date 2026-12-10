@@ -3,8 +3,6 @@
 - Status: Accepted
 - Decision date: predates this record · Recorded: 2026-07-26
 
-[中文版](0003-datafusion-arrow-substrate.cn.md)
-
 ## Context
 
 The Rust core needs a query planner/optimizer and a columnar execution format. Writing a bespoke engine would dwarf the actual product work (sequence semantics).

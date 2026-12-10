@@ -3,8 +3,6 @@
 - Status: Accepted
 - Decision date: predates this record · Recorded: 2026-07-26
 
-[中文版](0004-lazy-execution-immutable-tables.cn.md)
-
 ## Context
 
 Chained transformations (`filter → derive → sort → join → …`) should be cheap to compose and should let DataFusion optimize the *whole* plan, not each step in isolation. Users also need a predictable answer to "when does work actually happen?"

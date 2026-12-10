@@ -3,8 +3,6 @@
 - Status: Accepted
 - Decision date: 2026-10-06 (D-a–D-h) and 2026-10-07 (D-i–D-m), PR #225 · Recorded: 2026-10-07 · Amended: 2026-10-12 (D-c extended to written values, #194); 2026-10-14 (kernel parity pins removed after the #189 and #244 fixes); 2026-10-15 (a float zero is compared as a range, #245); 2026-10-25 (decimal32/64 widened to decimal128 before coercion, #241)
 
-[中文版](0018-literal-exactness-facts-and-policy.cn.md)
-
 ## Context
 
 Until #145 a Python value in a lambda reached the kernel as a string and was parsed back, so `Decimal("1.236")` lost its digits, `2**53 + 1` became a float and dates were read by whatever DataFusion inferred from the text. PR #225 made literals typed at capture. Its first design predicted the type a literal would meet, which kept producing composition bugs: a CASE of two column types, a `coalesce`, or a window argument reached the literal with a type the prediction had not seen. The design review and the decision record of 2026-10-06 (D-a to D-h) rebuilt the pipeline around one rule: DataFusion's own per-node coercion is the only source of types (`transpiler::Resolver`), and LTSeq keeps only a table that says how a literal reads next to a type and a check that DataFusion's result is exact.

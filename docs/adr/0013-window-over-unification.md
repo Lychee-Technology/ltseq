@@ -4,8 +4,6 @@
 - Decision date: 2026-07-07 (design spec) · Recorded: 2026-07-26
 - Issue: [#117](https://github.com/Lychee-Technology/ltseq/issues/117)
 
-[中文版](0013-window-over-unification.cn.md)
-
 ## Context
 
 LTSeq had two window paradigms users had to memorize separately:

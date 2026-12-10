@@ -3,8 +3,6 @@
 - Status: Accepted
 - Decision date: 2026-09-19 (issue #143) · Recorded: 2026-09-19
 
-[中文版](0017-arrow-c-data-interface-boundary.cn.md)
-
 ## Context
 
 Until #143 every dataset crossing between the Rust kernel and Python went through an Arrow IPC byte tunnel. `to_arrow_ipc` encoded each collected `RecordBatch` into a `Vec<u8>` with `StreamWriter`, copied it into a `PyBytes`, and Python parsed it back with `pa.ipc.open_stream(...).read_all()` and `pa.concat_tables`. `from_arrow` mirrored this: `pa.ipc.new_stream` → `bytes` → `Vec<Vec<u8>>` → `StreamReader`. The cursor repeated the export leg for every batch, each IPC stream carrying its own schema. None of this was required by the data model: both sides already hold Arrow buffers, and pyarrow has implemented the [Arrow C Data Interface](https://arrow.apache.org/docs/format/CDataInterface.html) and its [PyCapsule protocol](https://arrow.apache.org/docs/format/CDataInterface/PyCapsuleInterface.html) (`__arrow_c_stream__`) for years. Arrow 59.2, the version DataFusion 55 resolves to, ships the `arrow-pyarrow` crate against pyo3 0.29, which the project already uses.

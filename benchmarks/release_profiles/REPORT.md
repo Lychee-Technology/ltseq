@@ -1,5 +1,7 @@
 # Release build profiles (#444)
 
+> The driver `run.py`, its test `test_release_profiles_bench.py` and the raw results under `results/` were removed in #487. They are readable at commit `5fb8160`.
+
 Issue #444 (CI-11 of EPIC #433) asked what the release profile's fat LTO
 and single codegen unit cost and buy, against thin LTO, more codegen units
 and a build with no LTO at all: cold and warm build time, the build's

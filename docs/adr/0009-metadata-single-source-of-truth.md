@@ -4,8 +4,6 @@
 - Supersedes: the earlier dual-schema model (see Evolution)
 - Decision date: issue #93 implementation · Recorded: 2026-07-26
 
-[中文版](0009-metadata-single-source-of-truth.cn.md)
-
 ## Context
 
 Expression capture and good error messages need schema knowledge in Python before anything crosses the boundary; execution needs the Arrow schema in Rust. The original answer was to maintain both independently, which proved fragile (see Evolution).

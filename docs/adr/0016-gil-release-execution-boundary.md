@@ -3,8 +3,6 @@
 - Status: Accepted
 - Decision date: 2026-09-19 (issue #142) · Recorded: 2026-09-19
 
-[中文版](0016-gil-release-execution-boundary.cn.md)
-
 ## Context
 
 Every `#[pymethods]` entry point runs while the calling thread holds Python's GIL. Before #142 only `count()` and `to_arrow_ipc()` released it; roughly 34 other `RUNTIME.block_on(...)` sites, including full-table collects, file scans and writes, the rayon Parquet paths, and the cursor's per-batch stream pull, ran with the GIL held. During any large query every other Python thread in the process (web workers, Jupyter background threads, progress bars) stopped.
