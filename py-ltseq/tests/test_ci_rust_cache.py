@@ -3,10 +3,11 @@
 #439 evaluated the cache and left it as it is until a candidate is measured
 on GitHub's runners (docs/CI_RUST_CACHE.md). These tests hold what that
 evaluation relies on in the cache that stays: every cargo cache is keyed by
-the runner image and the lockfile (and the Python version where pyo3 is
-built for more than one, #401), a restore never crosses an image or a
-Python version, and nothing a fork can run writes a cache that `main`
-reads. They read the workflow files; they cannot replace a run on GitHub.
+the runner image, the pinned toolchain (#473) and the manifest and lockfile
+(and the Python version where pyo3 is built for more than one, #401), a
+restore never crosses an image, a Python version or a compiler, and nothing
+a fork can run writes a cache that `main` reads. They read the workflow
+files; they cannot replace a run on GitHub.
 """
 
 from __future__ import annotations
@@ -130,10 +131,15 @@ def key_parts(key: str) -> list[str]:
 
 
 @pytest.mark.parametrize("job, index, step", CACHES, ids=CACHE_JOBS)
-def test_the_key_names_the_image_the_manifest_and_the_lockfile(job, index, step):
+def test_the_key_names_the_image_the_toolchain_the_manifest_and_the_lockfile(job, index, step):
     key = step["with"]["key"]
     parts = key_parts(key)
     assert parts[:2] == ["runner.os", "steps.image.outputs.os"], key
+    # Cargo puts the compiler's version into every artifact's hash, so an
+    # entry built by another compiler holds nothing a build can reuse. The
+    # compiler is the one rust-toolchain.toml pins (#473), so hashing the
+    # file puts the compiler into the key.
+    assert parts[-2] == "hashFiles('rust-toolchain.toml')", key
     # Cargo.toml holds the profiles, so a profile change saves a new entry
     # instead of restoring artifacts built under the old one as an exact hit.
     assert parts[-1] == "hashFiles('Cargo.toml', 'Cargo.lock')", key
@@ -143,14 +149,18 @@ def test_the_key_names_the_image_the_manifest_and_the_lockfile(job, index, step)
 
 
 @pytest.mark.parametrize("job, index, step", CACHES, ids=CACHE_JOBS)
-def test_a_restore_key_never_crosses_an_image_or_a_python_version(job, index, step):
+def test_a_restore_key_never_crosses_an_image_a_python_version_or_a_compiler(job, index, step):
     key = step["with"]["key"]
     restore = step["with"]["restore-keys"]
     assert "\n" not in restore
     # The one restore key is the primary key without the hash of the
     # manifest and lockfile: a changed manifest or lockfile restores the
-    # entry of the same image (and Python version), never another's.
+    # entry of the same image (and Python version) and the same compiler,
+    # never another's. A new pin starts cold rather than restoring the old
+    # compiler's artifacts, which nothing would reuse and every later entry
+    # would carry on as dead weight.
     assert key == restore + "${{ hashFiles('Cargo.toml', 'Cargo.lock') }}"
+    assert restore.endswith("-${{ hashFiles('rust-toolchain.toml') }}-"), restore
 
 
 @pytest.mark.parametrize("job, index, step", CACHES, ids=CACHE_JOBS)

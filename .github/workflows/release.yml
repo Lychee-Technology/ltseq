@@ -39,6 +39,7 @@ on:
       - pyproject.toml
       - Cargo.toml
       - Cargo.lock
+      - rust-toolchain.toml
       - README.md
       - tools/quickstart_smoke.py
       - tools/pending_uploads.py
@@ -79,21 +80,22 @@ jobs:
           args: --out dist
 
       # The sdist carries what a build needs and nothing else: the crate's
-      # sources and lockfile, the Python package, the license, README and
-      # CHANGELOG (Cargo.toml's `include`; maturin adds the rest).
+      # sources and lockfile, the pinned toolchain (#473), the Python
+      # package, the license, README and CHANGELOG (Cargo.toml's `include`;
+      # maturin adds the rest).
       - name: Check the sdist's contents
         run: |
           python - dist/*.tar.gz <<'EOF'
           import re, sys, tarfile
           allowed = re.compile(
-              r"(Cargo\.toml|Cargo\.lock|pyproject\.toml|PKG-INFO|LICENSE|README\.md|CHANGELOG\.md"
+              r"(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|pyproject\.toml|PKG-INFO|LICENSE|README\.md|CHANGELOG\.md"
               r"|src/.+\.rs|py-ltseq/ltseq/.+\.(py|pyi|typed))"
           )
           with tarfile.open(sys.argv[1]) as sdist:
               names = [m.name.split("/", 1)[1] for m in sdist.getmembers() if m.isfile()]
           stray = [n for n in names if not allowed.fullmatch(n)]
           assert not stray, f"files a build does not need: {stray}"
-          for needed in ("Cargo.toml", "Cargo.lock", "pyproject.toml", "LICENSE", "src/lib.rs", "py-ltseq/ltseq/__init__.py"):
+          for needed in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "pyproject.toml", "LICENSE", "src/lib.rs", "py-ltseq/ltseq/__init__.py"):
               assert needed in names, f"{needed} is missing"
           print(f"{len(names)} files")
           EOF
