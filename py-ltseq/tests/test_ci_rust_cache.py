@@ -112,12 +112,12 @@ def test_the_parser_reads_the_workflow():
 
 
 def test_the_parser_reads_block_scalars_and_mappings():
-    [step] = [s for s in JOBS["build-and-test"] if s.get("name") == "Run clippy and Rust tests on the m0 prototypes"]
-    assert step["run"].splitlines() == [
-        "cargo clippy --all-targets --features m0 --timings -- -D warnings",
-        "cargo test --features m0 --lib m0:: --timings",
+    steps = {s.get("name"): s for s in JOBS["build-and-test"]}
+    assert steps["Check nothing resynced the environment or rebuilt the extension"]["run"].splitlines() == [
+        "uv sync --locked --group dev --no-install-project --inexact --check",
+        "uv run --no-sync python tools/check_extension_build.py",
     ]
-    assert step["env"] == {"PYO3_PYTHON": "${{ steps.python.outputs.python-path }}"}
+    assert steps["Run clippy"]["env"] == {"PYO3_PYTHON": "${{ steps.python.outputs.python-path }}"}
 
 
 @pytest.mark.parametrize("job, index, step", CACHES, ids=CACHE_JOBS)

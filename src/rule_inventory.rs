@@ -14,9 +14,6 @@
 //! exist. The expression rewrites inside the simplifiers have no names a
 //! session lists, so their table is pinned to the DataFusion version in
 //! `Cargo.lock`, and an upgrade fails until they are rated again.
-//!
-//! A measurement build (`m0`) adds its own prototypes to the session, so
-//! these tests run in the default build only.
 
 use std::collections::BTreeSet;
 

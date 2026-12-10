@@ -293,9 +293,6 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
             Arc::new(OneRowPerKeyPlanner),
             // The barrier of `KeepDemandedKeys` (X4, #273).
             Arc::new(rewrite_guard::DemandBarrierPlanner),
-            // A measurement build's filter barrier (`crate::m0`).
-            #[cfg(feature = "m0")]
-            Arc::new(crate::m0::pushdown::BarrierPlanner),
         ];
         DefaultPhysicalPlanner::with_extension_planners(planners)
             .create_physical_plan(logical_plan, session)
@@ -354,15 +351,8 @@ impl PhysicalOptimizerRule for KeepSortsAboveOffsets {
     }
 }
 
-#[cfg(not(feature = "m0"))]
 fn new_session(config: SessionConfig) -> SessionContext {
     SessionContext::new_with_config(config)
-}
-
-/// A measurement build adds the #251 prototypes in effect (`crate::m0`).
-#[cfg(feature = "m0")]
-fn new_session(config: SessionConfig) -> SessionContext {
-    crate::m0::session(config)
 }
 
 /// Set the layout overrides (`None` clears one) and return the previous
