@@ -287,6 +287,49 @@ def test_a_report_declaring_entities_is_refused(decl):
         cr.suite_summary(f'<?xml version="1.0"?>{decl}<testsuites/>')
 
 
+LAUGHS = (
+    '<?xml version="1.0" encoding="{enc}"?>'
+    '<!DOCTYPE testsuites [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">'
+    '<!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">]>'
+    '<testsuites><testsuite><testcase classname="t.test_a" name="&c;" time="1"/></testsuite></testsuites>'
+)
+# (codec the bytes are written in, encoding the declaration names)
+ENCODINGS = [("utf-16", "UTF-16"), ("utf-8-sig", "UTF-8"), ("utf-8", "UTF-8"), ("latin-1", "ISO-8859-1"), ("utf-16", "UTF-8")]
+
+
+@pytest.mark.parametrize("codec, declared", ENCODINGS)
+def test_a_report_declaring_entities_is_refused_in_any_encoding(codec, declared):
+    # R3-F3: a pattern over the bytes missed `<!DOCTYPE` in UTF-16, which
+    # ElementTree decodes and whose entities it expands; the parser refuses it.
+    import xml.etree.ElementTree as ET
+
+    data = LAUGHS.format(enc=declared).encode(codec)
+    if codec == "utf-16" and declared == "UTF-16":
+        # The regression: the standard parser accepts this document and expands its entities.
+        assert len(ET.fromstring(data).find(".//testcase").get("name")) == 1000
+    with pytest.raises(ValueError):
+        cr.suite_summary(data)
+    with pytest.raises(ValueError):
+        cr.parse_report(data)
+
+
+@pytest.mark.parametrize("codec, declared", ENCODINGS[:4])
+def test_a_report_in_another_encoding_is_read(codec, declared):
+    text = junit(("py-ltseq.tests.test_a", "test_é", 1.5, None), ("py-ltseq.tests.test_a", "b&amp;c", 0.5, "skipped:x &lt; y"))
+    data = text.replace('encoding="utf-8"', f'encoding="{declared}"').encode(codec)
+    s = cr.suite_summary(data)
+    assert s["tests"] == 2 and s["counts"] == {"passed": 1, "skipped": 1}
+    assert s["slowest"][0]["node"] == "py-ltseq/tests/test_a.py::test_é"
+    assert s["skips"] == [{"status": "skipped", "reason": "x < y", "count": 1}]
+    assert s == cr.suite_summary(text)
+
+
+@pytest.mark.parametrize("data", [b"<testsuites>", b"<a>&undeclared;</a>", b"\xff\xfe<\x00", b""])
+def test_a_report_that_is_not_well_formed_is_a_value_error(data):
+    with pytest.raises(ValueError):
+        cr.suite_summary(data)
+
+
 def test_the_summary_of_a_run_reporting_itself():
     s = summary()
     assert s["schema"] == cr.SCHEMA
@@ -631,7 +674,7 @@ def break_suite(defect, name, jobs, suites, reports):
         del reports[name]
         del suites[name]
     elif defect == "an earlier attempt's artifact":
-        reports[name]["created_at"] = "2026-11-30T10:00:00Z"
+        reports[name]["created_at"] = at(-86400)
     elif defect == "unreadable":
         reports[name]["state"] = "unreadable"
         del suites[name]
@@ -671,6 +714,63 @@ def test_every_suite_needs_evidence_of_each_part_of_its_production(name, defect)
     reference = main_run(2, "2026-11-02T10:00:00Z")
     assert name not in {c["suite"] for c in cr.inventory_changes(s, reference)}
     assert [u["suite"] for u in cr.inventory_unavailable(s, reference)] == [name]
+
+
+def broken_summary(defect, name, run_id=100, created=START):
+    """A green run of ci.yml in which suite `name` lacks one piece of evidence (`break_suite`)."""
+    BASE[0] = created
+    try:
+        jobs, suites, reports = green_parts()
+        break_suite(defect, name, jobs, suites, reports)
+    finally:
+        BASE[0] = START
+    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2, 3, 4, 5)}
+    return cr.summarise_run(run_record(run_id, created=created), jobs, logs, suites, NEEDS, reports=reports, specs=SPECS)
+
+
+@pytest.mark.parametrize("defect", DEFECTS)
+@pytest.mark.parametrize("name", EXPECTED)
+def test_a_suites_time_without_evidence_is_unknown_not_compared(name, defect):
+    # R3-F2 as a class: whatever piece of evidence a suite's report lacks (an
+    # earlier attempt's artifact, a test step that failed or never ran, ...),
+    # its test time is unknown, never a figure, in the run and in its baseline.
+    figure = cr.suite_figure(name)
+    current = broken_summary(defect, name, run_id=500)
+    assert current["conclusion"] == "success"
+    assert figure not in cr.figures(current) and figure in cr.unknown_suite_times(current)
+    assert all(cr.suite_figure(other) in cr.figures(current) for other in EXPECTED if other != name)
+    # As history: the latest ten earlier runs are six green ones and four
+    # with the same defect; the suite's baseline holds only the green six.
+    green = history(6)
+    broken = [broken_summary(defect, name, run_id=200 + i, created=f"2026-11-0{1 + i}T10:00:00Z") for i in range(6)]
+    rows = {r["figure"]: r for r in cr.compare(summary(), green + broken)}
+    assert rows[figure]["n"] == 6 and rows[figure]["verdict"] == "within"
+    assert rows[cr.suite_figure(next(o for o in EXPECTED if o != name))]["n"] == cr.BASELINE_RUNS
+    # The run's own row says why it is not compared.
+    row = {r["figure"]: r for r in cr.compare(current, green + broken)}[figure]
+    assert row["verdict"] == "unknown" and row["value"] is None and row["reason"]
+
+
+def test_a_stale_report_on_a_partial_rerun_is_not_its_suite_time():
+    # R3-F2: attempt 2 re-ran build-and-test (3.13) but left attempt 1's
+    # report, readable and with no failed test, as the run's only one.
+    run = run_record(attempt=2)
+    run["run_started_at"] = at(3600)
+    stale = cr.suite_summary(junit(("t.test_a", "x", 4000.0, None)))
+    reports = {"pytest-linux-py3.13": {"created_at": at(1500), "state": "read"}}
+    s = cr.summarise_run(run, rerun_only_jobs(), {11: metrics_log()}, {"pytest-linux-py3.13": stale}, NEEDS, run_jobs=every_attempts_jobs(), reports=reports, specs=SPECS)
+    figure = cr.suite_figure("pytest-linux-py3.13")
+    assert stale["failed_total"] == 0 and figure not in cr.figures(s)
+    result = cr.trend(s, history(6))
+    [row] = [r for r in result["comparisons"] if r["figure"] == figure]
+    assert row["verdict"] == "unknown" and "earlier attempt" in row["reason"]
+    assert not result["flagged"]
+    text = cr.markdown(s, history(6), result)
+    assert "| pytest-linux-py3.13 | 1 | 0 | 0 | unknown |" in text and "Test time unknown" in text
+    # A summary without per-suite evidence (an older one) supplies no suite time either.
+    legacy = summary()
+    legacy["inventory"] = {"complete": True}
+    assert not [f for f in cr.figures(legacy) if f.startswith("suite:")]
 
 
 def test_a_report_without_its_workflow_is_not_evidence():
@@ -768,7 +868,8 @@ def test_history_reads_only_this_repositorys_runs_once_each():
     list_page, _ = pager(arts)
     _, tally, _ = cr.scan_history(list_page, lambda a: read.append(a["id"]), REPO_ID, summary(run_id=5), limit=10)
     assert read == [41, 1]
-    assert tally == {"expired": 1, "fork": 1, "current": 1, "duplicate": 1, "not needed": 0, "unreadable": 2}
+    # The reader returned None for both: what they hold is not a summary, so neither is unread evidence.
+    assert tally == {"expired": 1, "fork": 1, "current": 1, "duplicate": 1, "not needed": 0, "not a summary": 2, "unreadable": 0}
     read.clear()
     # Without a current run (`fetch`) every trusted artifact is read, up to the limit.
     cr.scan_history(list_page, lambda a: read.append(a["id"]), REPO_ID, None, limit=10)
@@ -794,12 +895,14 @@ def crowded_history(unrelated=50, cohort=12):
     return runs, arts
 
 
-def scan(runs, arts, current, **kw):
+def scan(runs, arts, current, unreadable=(), **kw):
     by_id = {r["run_id"]: r for r in runs}
     reads = []
 
     def read(art):
         reads.append(art["workflow_run"]["id"])
+        if art["workflow_run"]["id"] in unreadable:
+            raise cr.UnreadableSummary("HTTPError: HTTP Error 500")
         return by_id[art["workflow_run"]["id"]]
 
     list_page, asked = pager(arts)
@@ -939,6 +1042,128 @@ def test_a_selection_is_settled_only_when_nothing_unread_can_have_started_later(
     assert cr.history_unsettled(current, cohort, stamp(11)) == ["cohort runs"]
     # Fewer than the cohort's 10 is missing, not unsettled: the search goes on for it anyway.
     assert cr.history_unsettled(current, cohort[1:], stamp(11)) == []
+
+
+def full_history():
+    """For a PR run: a main reference started at hour 5, ten cohort runs at hours 10-19, nine cold PR runs at 20-28.
+
+    Every selection is full: the baseline's and the failure window's oldest
+    run started at hour 10, the main reference at hour 5.
+    """
+    runs = [main_run(1, stamp(5))]
+    runs += [summary(run_id=100 + i, created=stamp(10 + i)) for i in range(cr.BASELINE_RUNS)]
+    runs += [summary(run_id=200 + i, created=stamp(20 + i), state="cold") for i in range(cr.FAILURE_WINDOW - 1 - cr.BASELINE_RUNS)]
+    return runs
+
+
+@pytest.mark.parametrize("why", cr.UNREAD)
+@pytest.mark.parametrize(
+    "branch, hours, expected",
+    [
+        # Uploaded before every selection's oldest run started: it can change none.
+        ("x", 4, []),
+        # A PR branch's run could be in the cohort or the kind's window, never the main reference.
+        ("x", 12, ["cohort runs", "runs of the kind"]),
+        # A main run uploaded after the reference started could be a later reference.
+        ("main", 7, ["main inventory"]),
+        ("main", 12, ["cohort runs", "main inventory", "runs of the kind"]),
+        (None, 12, ["cohort runs", "main inventory", "runs of the kind"]),
+    ],
+)
+def test_an_unread_summary_counts_against_every_selection_it_could_change(why, branch, hours, expected):
+    # R3-F1 as a class: each summary of this repository the scan listed but
+    # could not read is a bound on a run's start, checked against every
+    # selection like the artifacts not listed yet, whatever kept it unread.
+    current = summary(run_id=5000)
+    runs = full_history()
+    entry = {"run_id": 9, "uploaded": stamp(hours), "branch": branch, "why": why}
+    got = cr.history_uncertainty(current, runs, stamp(0), [entry], listing_ended=True)
+    assert got == {what: [why] for what in expected}
+    assert cr.history_uncertainty(current, runs, stamp(0), [], listing_ended=True) == {}
+    # A selection still short could take it in, whenever it was uploaded.
+    short = [r for r in runs if r["run_id"] != 100]
+    early = {**entry, "uploaded": stamp(1)}
+    assert "cohort runs" in cr.history_uncertainty(current, short, stamp(0), [early], listing_ended=True)
+    # And the artifacts never listed count too, until the listing ended.
+    unlisted = cr.history_uncertainty(current, runs, stamp(11), [entry])
+    assert unlisted["cohort runs"] == sorted({"unlisted", *([why] if "cohort runs" in expected else [])})
+
+
+def test_an_unread_summary_off_the_default_branch_cannot_change_a_main_runs_selections():
+    current = main_run(5000, "2026-12-01T10:00:00Z")
+    runs = [main_run(1 + i, stamp(i)) for i in range(cr.FAILURE_WINDOW)]
+    off = {"run_id": 9, "uploaded": stamp(50), "branch": "feature", "why": "unreadable"}
+    assert cr.history_uncertainty(current, runs, stamp(0), [off], listing_ended=True) == {}
+    on = {**off, "branch": "main"}
+    assert set(cr.history_uncertainty(current, runs, stamp(0), [on], listing_ended=True)) == {"cohort runs", "main inventory", "runs of the kind"}
+
+
+def unread_by(why, runs, arts, run_id):
+    """Make run `run_id`'s artifact unreadable (its download fails) or expired; the ids for `scan`'s `unreadable`."""
+    if why == "expired":
+        next(a for a in arts if a["workflow_run"]["id"] == run_id)["expired"] = True
+        return ()
+    return (run_id,)
+
+
+@pytest.mark.parametrize("why", cr.UNREAD)
+def test_an_unread_newer_main_summary_leaves_the_reference_uncertain_when_the_listing_ends(why):
+    # R3-F1: the listing ended, which used to settle everything; but the
+    # newest main run's summary could not be read, and it may hold a later
+    # complete inventory than run 1's.
+    runs, arts = crowded_history(unrelated=3, cohort=2)
+    runs.append(main_run(2, stamp(30)))
+    arts.append(artifact(2, stamp(31), branch="main"))
+    current = summary(run_id=5000)
+    found, tally, result, reads, _ = scan(runs, arts, current, unreadable=unread_by(why, runs, arts, 2))
+    assert result["stopped"] == "listing ended" and tally[why] == 1
+    assert cr.inventory_reference(current, found)["run_id"] == 1
+    assert result["unsettled_by"]["main inventory"] == [why] and "main inventory" in result["unsettled"]
+    assert [u["run_id"] for u in result["unread"]] == [2]
+    note = cr.scan_note(result)
+    assert "the main inventory reference" in note and f"1 {why}" in note and "limit" not in note
+    t = cr.trend(current, found, tally, None, result)
+    assert "main inventory" in t["history_uncertain"] and t["history_note"] == note
+    assert "History: " in cr.markdown(current, found, t)
+    # Uploaded before run 1 started, the same artifact cannot be a later reference.
+    for a in arts:
+        if a["workflow_run"]["id"] == 2:
+            a["created_at"] = stamp(-1)
+    runs[-1] = main_run(2, stamp(-2))
+    _, _, result, _, _ = scan(runs, arts, current, unreadable=unread_by(why, runs, arts, 2))
+    assert result["stopped"] == "listing ended" and "main inventory" not in result["unsettled"]
+
+
+@pytest.mark.parametrize("why", cr.UNREAD)
+@pytest.mark.parametrize("stopped", ["satisfied", "read limit"])
+def test_an_unread_summary_that_started_later_leaves_the_baseline_uncertain(why, stopped):
+    # R3-F1 in a bounded scan: run 77 started after the baseline's oldest run
+    # (100) but its summary cannot be read, so the baseline holds 100 and may
+    # not be the latest; the scan says so whether it stops satisfied or at its limit.
+    runs, arts = inverted_history()
+    current = summary(run_id=5000)
+    # The read limit falls right after 77 is listed: 31 reads before it, and 77's own when it is downloaded.
+    limit = cr.HISTORY_READS if stopped == "satisfied" else 31 + (why == "unreadable")
+    found, tally, result, reads, _ = scan(runs, arts, current, unreadable=unread_by(why, runs, arts, 77), limit=limit)
+    assert result["stopped"] == stopped and tally[why] == 1
+    assert (77 in reads) == (why == "unreadable")
+    chosen = [h["run_id"] for h in cr.baseline(current, found)]
+    assert 100 in chosen and 77 not in chosen
+    assert result["unsettled_by"] == {"cohort runs": [why]} and result["short"] == {}
+    note = cr.scan_note(result)
+    assert "the cohort's baseline may be incomplete or not the latest" in note and f"1 {why}" in note
+    assert ("stopped at its limit" in note) == (stopped == "read limit")
+    t = cr.trend(current, found, tally, None, result)
+    assert t["history_uncertain"] == ["cohort runs"]
+
+
+def test_a_summary_uploaded_before_the_baseline_started_does_not_unsettle_it():
+    runs, arts = inverted_history()
+    current = summary(run_id=5000)
+    # Run 60 started at hour 1 and uploaded at hour 1, before every baseline run started.
+    _, tally, result, _, _ = scan(runs, arts, current, unreadable=(60,))
+    assert tally["unreadable"] == 1 and result["unread"][0]["run_id"] == 60
+    assert result["unsettled"] == [] and cr.scan_note(result) is None
 
 
 def test_a_summary_must_be_of_the_run_that_uploaded_it():
@@ -1113,6 +1338,25 @@ def test_run_of_a_green_run_with_every_report_is_complete(tmp_path, monkeypatch)
     assert cr.run_command(args(tmp_path), gh) == 0
     s = json.loads((tmp_path / "out" / "run.json").read_text())
     assert s["inventory"]["complete"] is True and sorted(s["suites"]) == EXPECTED
+
+
+def test_run_keeps_an_unreadable_history_summary_as_unread_evidence(tmp_path, monkeypatch):
+    # R3-F1 end to end: the newest history summary cannot be downloaded and
+    # another holds no summary of this schema; only the first is unread
+    # evidence, and the trend says the baseline may lack a later run.
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    gh = fake(history_runs=7)
+    newest = max(gh.history[:-1], key=lambda a: a["created_at"])
+    gh.blobs[newest["archive_download_url"]] = b"not a zip"
+    oldest = min(gh.history[:-1], key=lambda a: a["created_at"])
+    gh.blobs[oldest["archive_download_url"]] = zipped("run.json", json.dumps({"schema": "ci-run-summary/0", "run_id": oldest["workflow_run"]["id"]}))
+    assert cr.run_command(args(tmp_path), gh) == 0
+    t = json.loads((tmp_path / "out" / "trend.json").read_text())
+    assert t["history_read"] == 5
+    assert t["history_skipped"]["unreadable"] == 1 and t["history_skipped"]["not a summary"] == 1
+    assert [u["run_id"] for u in t["history_scan"]["unread"]] == [newest["workflow_run"]["id"]]
+    assert t["history_scan"]["stopped"] == "listing ended" and "cohort runs" in t["history_uncertain"]
+    assert "1 unreadable" in t["history_note"]
 
 
 def test_run_stands_without_a_history(tmp_path, monkeypatch):

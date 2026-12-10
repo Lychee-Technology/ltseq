@@ -45,15 +45,20 @@ own branches (`_untrusted`): a pull request from a fork can upload any
 searched newest upload first until it holds the cohort's baseline, a
 complete `main` inventory and the failure rate's window, and until no
 summary not yet listed can belong to a run that started later than those
-it holds, within a bounded number of requests (`scan_history`); the trend
-says when that bound, not the history, left it short or unsure it holds the
-latest runs.
+it holds, within a bounded number of requests (`scan_history`). A summary
+it listed but could not read (unreadable or expired) is kept as unread
+evidence, not dropped: the trend says when that bound or such a summary,
+not the history, left it short or unsure it holds the latest runs
+(`history_uncertainty`).
 
 A suite's inventory is compared only on evidence that its report is
 complete (`suite_evidence`): the suites a run should have come from the
 workflow file's upload steps (`workflow_suites`), and each must have been
 written by a test step that succeeded and uploaded by its job in this
-attempt, then read without a collection error.
+attempt, then read without a collection error. A suite's test time is
+compared on the same evidence (`unknown_suite_times`); without it the time
+is unknown. JUnit reports are parsed by `parse_report`, which refuses any
+DTD or entity declaration whatever the document's encoding.
 
 Figures are defined as in tools/ci_baseline.py, whose functions compute
 them; the critical path and the inventory are this module's. Only the
@@ -74,6 +79,7 @@ import sys
 import urllib.error
 import urllib.parse
 import xml.etree.ElementTree as ET
+import xml.parsers.expat as expat
 import zipfile
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -472,7 +478,43 @@ def cohort_key(summary: dict[str, Any]) -> str:
     return f"{c['workflow']} · {c['kind']} · cache {c['cache']} · {c['shape']}"
 
 
-_DOCTYPE = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
+class _Declaration(ValueError):
+    """A JUnit report that declares a document type or an entity."""
+
+
+def parse_report(data: bytes | str) -> ET.Element:
+    """An untrusted XML report as an element tree, refusing any document type or entity declaration.
+
+    The refusal is the parser's, not a pattern over the bytes: expat
+    decodes the document first (UTF-8, UTF-16 with or without a byte order
+    mark, or the encoding its declaration names), and a handler raises on
+    the first `<!DOCTYPE` (before its internal subset declares anything) and
+    on any entity declaration, so no entity is ever defined, let alone
+    expanded, whatever the encoding. Without a DTD only XML's five
+    predefined entities and character references exist. Anything that is
+    not well-formed XML is a `ValueError` too.
+    """
+
+    def refuse(*_: Any) -> None:
+        raise _Declaration("a JUnit report with a DOCTYPE or ENTITY declaration")
+
+    builder = ET.TreeBuilder()
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = refuse
+    parser.EntityDeclHandler = refuse
+    parser.UnparsedEntityDeclHandler = refuse
+    parser.NotationDeclHandler = refuse
+    parser.ExternalEntityRefHandler = refuse
+    parser.buffer_text = True
+    parser.StartElementHandler = builder.start
+    parser.EndElementHandler = builder.end
+    parser.CharacterDataHandler = builder.data
+    try:
+        # A str is parsed as already decoded (pyexpat hands expat its UTF-8), bytes as encoded.
+        parser.Parse(data, True)
+    except expat.ExpatError as e:
+        raise ValueError(f"not well-formed XML: {e}") from None
+    return builder.close()
 
 
 def suite_summary(xml: bytes | str) -> dict[str, Any]:
@@ -482,14 +524,12 @@ def suite_summary(xml: bytes | str) -> dict[str, Any]:
     and `digest`, a hash of its sorted node IDs, so that two runs' inventories
     compare file by file without keeping 25,000 node IDs. `collection_errors`
     counts the files pytest could not collect, whose tests the report
-    therefore lacks (`suite_evidence`). A report holding a
-    DOCTYPE or an entity declaration is refused: pytest writes neither, and
-    the report of a pull request's run is untrusted input here.
+    therefore lacks (`suite_evidence`). The report of a pull request's run
+    is untrusted input here, so it is parsed by `parse_report`, which
+    refuses a DOCTYPE or an entity declaration in any encoding (pytest
+    writes neither).
     """
-    data = xml.encode() if isinstance(xml, str) else xml
-    if _DOCTYPE.search(data):
-        raise ValueError("a JUnit report with a DOCTYPE or ENTITY declaration")
-    root = ET.fromstring(data)
+    root = parse_report(xml)
     counts: dict[str, int] = defaultdict(int)
     files: dict[str, dict[str, Any]] = {}
     nodes: dict[str, list[str]] = defaultdict(list)
@@ -790,13 +830,42 @@ def _has_cache_step(job: dict[str, Any]) -> bool:
     return any(str(s.get("name", "")).lower().startswith("cache") for s in job.get("steps") or [])
 
 
+def suite_figure(name: str) -> str:
+    return f"suite: {name}, test time"
+
+
+def unknown_suite_times(summary: dict[str, Any]) -> dict[str, str]:
+    """The suites whose test time is not this attempt's complete measurement: figure name -> why.
+
+    A suite's report gives a test time only with the evidence its inventory
+    needs (`suite_evidence`): its job ran in this attempt, its test step
+    succeeded, and the report was uploaded after the job started, read, and
+    records no collection error. Otherwise the report may be an earlier
+    attempt's, or a step's that stopped early, so its time is unknown, not
+    measured. That holds for every suite the run holds, expects or names
+    in its evidence, and for a summary without per-suite evidence, whose
+    suites are all unknown.
+    """
+    inventory = summary.get("inventory") or {}
+    evidence = (inventory.get("suites") or {}) if inventory.get("basis") == INVENTORY_BASIS else {}
+    out = {}
+    for name in sorted(set(summary.get("suites") or {}) | set(evidence)):
+        if _suite_complete(summary, name):
+            continue
+        why = (evidence.get(name) or {}).get("reason") or "the summary records no evidence that its report is complete"
+        out[suite_figure(name)] = why
+    return out
+
+
 def figures(summary: dict[str, Any]) -> dict[str, tuple[float, str]]:
     """Every comparable figure of a summary: name -> (value, rule kind).
 
     Run-level figures only for a successful attempt that ran every job, a
-    job's only when it succeeded, a step's only when it succeeded, and a
-    suite's test time only when none of its tests failed: a failure ends a
-    run, a job or a step early, so its time is not comparable.
+    job's only when it succeeded, a step's only when it succeeded: a failure
+    ends a run, a job or a step early, so its time is not comparable. A
+    suite's test time only when the summary holds evidence that its report
+    is this attempt's complete one (`unknown_suite_times`), so a stale or
+    cut-short report is never compared, in the run or in its baseline.
     """
     out: dict[str, tuple[float, str]] = {}
     green = summary.get("conclusion") == "success" and summary.get("attempt_scope") == "full"
@@ -819,9 +888,11 @@ def figures(summary: dict[str, Any]) -> dict[str, tuple[float, str]]:
         for step in job.get("steps", []):
             if step.get("conclusion") == "success" and step.get("seconds") is not None:
                 out[f"step: {job['name']} / {step['name']}"] = (step["seconds"], "seconds")
+    unknown = unknown_suite_times(summary)
     for name, suite in (summary.get("suites") or {}).items():
-        if not suite.get("failed_total"):
-            out[f"suite: {name}, test time"] = (suite["test_time_s"], "seconds")
+        figure = suite_figure(name)
+        if figure not in unknown and not suite.get("failed_total") and suite.get("test_time_s") is not None:
+            out[figure] = (suite["test_time_s"], "seconds")
     return out
 
 
@@ -859,7 +930,9 @@ def compare(
     than `min_runs` the verdict is "insufficient history". Otherwise it is
     "slower" when the figure exceeds the baseline's median by more than both
     the relative and the absolute margin of its rule (`RULES`), "faster"
-    when it is below the median by both, else "within".
+    when it is below the median by both, else "within". A suite whose test
+    time this run did not measure (`unknown_suite_times`) is a row with no
+    value, the verdict "unknown" and the reason, never compared.
     """
     earlier = baseline(current, history, runs)
     past = [figures(h) for h in earlier]
@@ -881,6 +954,8 @@ def compare(
             else:
                 row["verdict"] = "within"
         rows.append(row)
+    for name, why in unknown_suite_times(current).items():
+        rows.append({"figure": name, "rule": "seconds", "value": None, "n": 0, "median": None, "p95": None, "verdict": "unknown", "reason": why})
     return rows
 
 
@@ -1018,55 +1093,113 @@ def history_wants(current: dict[str, Any], history: Iterable[dict[str, Any]]) ->
     return {k: v for k, v in wants.items() if v > 0}
 
 
-def history_unsettled(current: dict[str, Any], history: Iterable[dict[str, Any]], frontier: str | None) -> list[str]:
-    """What the trend holds but cannot yet be sure is the latest, given how far the listing was read.
+UNREAD = ("unreadable", "expired")
 
-    The artifact list is ordered by upload, the comparisons by attempt
-    start, and the two disagree when runs overlap or are re-run: a run that
-    started later can upload sooner. But a run's summary is uploaded after
-    its attempt started, so every artifact not yet listed, uploaded no
-    later than `frontier` (the oldest upload listed so far), belongs to a
-    run that started no later than `frontier`. So a selection is settled
-    once its oldest member started at or after `frontier`: nothing unseen
-    can displace it. `history_wants`' needs that are met but not settled
-    are returned; with no artifact listed (`frontier` None) none is settled.
+
+def _could_hold(current: dict[str, Any], what: str, branch: Any, default_branch: str) -> bool:
+    """Whether a summary of a run on `branch` (None: not known) could be a member of `what`."""
+    if branch is None:
+        return True
+    if what == "main inventory" or current.get("kind") == "main":
+        return branch == default_branch
+    return True
+
+
+def history_uncertainty(
+    current: dict[str, Any],
+    history: Iterable[dict[str, Any]],
+    frontier: str | None,
+    unread: Iterable[dict[str, Any]] = (),
+    listing_ended: bool = False,
+    default_branch: str = "main",
+) -> dict[str, list[str]]:
+    """Each selection of the trend that summaries not read could change, and why: selection -> causes.
+
+    The selections are the cohort's baseline ("cohort runs"), the `main`
+    inventory reference ("main inventory") and the failure rate's window
+    ("runs of the kind"), each the latest earlier runs by attempt start.
+    The artifact list is ordered by upload instead, and the two disagree
+    when runs overlap or are re-run. But a run's summary is uploaded after
+    its attempt started, so a summary uploaded at U is of a run that started
+    no later than U. Every summary the scan did not read is such a bound,
+    and each is checked against every selection the same way, whatever kept
+    it from being read:
+
+    - "unlisted": the artifacts not listed yet, all uploaded no later than
+      `frontier` (the oldest upload listed so far; None, nothing listed, is
+      no bound). None remain once the listing ended. These count only
+      against a full selection: a selection still short is what the search
+      goes on looking for (`history_wants`).
+    - "unreadable" or "expired": each entry of `unread`, an artifact of
+      this repository listed but not read (`{"uploaded", "branch", "why"}`).
+      It could be a member of any selection its branch can hold
+      (`_could_hold`): of one not full, which it could join, and of a full
+      one whose oldest member started before its upload, which it could
+      displace.
+
+    A selection is settled only when no unread summary can change it.
     """
     history = list(history)
-
-    def settled(oldest: dict[str, Any]) -> bool:
-        gap = cb.seconds(frontier, _start(oldest)) if frontier else None
-        return gap is not None and gap >= 0
-
-    out = []
-    cohort = baseline(current, history)
-    if len(cohort) == BASELINE_RUNS and not settled(cohort[-1]):
-        out.append("cohort runs")
-    reference = _main_reference(current, history)
-    if reference is not None and not settled(reference):
-        out.append("main inventory")
-    window = _same_kind(current, history)[: FAILURE_WINDOW - 1]
-    if len(window) == FAILURE_WINDOW - 1 and not settled(window[-1]):
-        out.append("runs of the kind")
+    unread = list(unread)
+    selections = {
+        "cohort runs": (baseline(current, history), BASELINE_RUNS),
+        "main inventory": ([r] if (r := _main_reference(current, history, "main")) else [], 1),
+        "runs of the kind": (_same_kind(current, history)[: FAILURE_WINDOW - 1], FAILURE_WINDOW - 1),
+    }
+    out: dict[str, list[str]] = {}
+    for what, (members, size) in selections.items():
+        full = len(members) >= size
+        oldest = _start(members[-1]) if members else None
+        causes = set()
+        if full and not listing_ended and _may_start_after(frontier, oldest):
+            causes.add("unlisted")
+        for entry in unread:
+            if _could_hold(current, what, entry.get("branch"), default_branch) and (
+                not full or _may_start_after(entry.get("uploaded"), oldest)
+            ):
+                causes.add(entry.get("why") or "unreadable")
+        if causes:
+            out[what] = sorted(causes)
     return out
+
+
+def _may_start_after(uploaded: str | None, oldest: str | None) -> bool:
+    """Whether a run whose summary was uploaded at `uploaded` can have started after `oldest` (unknown times: yes)."""
+    if uploaded is None or oldest is None:
+        return True
+    gap = cb.seconds(uploaded, oldest)
+    return gap is None or gap < 0
+
+
+def history_unsettled(current: dict[str, Any], history: Iterable[dict[str, Any]], frontier: str | None) -> list[str]:
+    """The full selections that an artifact not yet listed could still displace (`history_uncertainty`)."""
+    return list(history_uncertainty(current, history, frontier))
 
 
 def _untrusted(art: dict[str, Any], repository_id: Any, current_run_id: Any, seen: set[Any]) -> str | None:
     """Why an artifact may not be read as history, or None when it may.
 
-    Not when it expired, is the current run's, or its run's head is not in
-    this repository: a fork's pull request runs its own copy of ci.yml and
-    could upload anything under the name. Only one per run is read.
+    Not when it is the current run's, its run's head is not in this
+    repository (a fork's pull request runs its own copy of ci.yml and could
+    upload anything under the name), another of a run already read (only
+    one per run is read), or it expired. An expired artifact of this
+    repository was a summary the trend could have used, so the scan keeps
+    it as unread evidence (`history_uncertainty`).
     """
     wr = art.get("workflow_run") or {}
-    if art.get("expired"):
-        return "expired"
     if current_run_id is not None and wr.get("id") == current_run_id:
         return "current"
     if repository_id is None or wr.get("head_repository_id") != repository_id or wr.get("repository_id") != repository_id:
         return "fork"
     if wr.get("id") in seen:
         return "duplicate"
+    if art.get("expired"):
+        return "expired"
     return None
+
+
+class UnreadableSummary(Exception):
+    """A `ci-run-summary` artifact whose content could not be obtained (`scan_history`'s `read`)."""
 
 
 def scan_history(
@@ -1082,37 +1215,56 @@ def scan_history(
 
     `list_page(n)` returns page n (from 1) of the repository's
     `ci-run-summary` artifacts, newest upload first, `PAGE` per page;
-    `read(art)` downloads one and returns its summary or None. Artifacts
-    are taken in order and checked by `_untrusted`; summaries are
-    downloaded while `history_wants` names something still missing, so a
-    burst of other cohorts' runs costs reads but cannot end the search
-    early, and while `history_unsettled` names something found but not yet
-    known to be the latest by attempt start, so a run that started later
-    but uploaded sooner than the runs found cannot be passed over. An artifact
-    whose branch cannot hold what is still wanted (a `main` run's cohort
-    and kind are on the default branch, as is the main inventory) is
-    skipped without a download. Without a `current` run every trusted
-    artifact is read, up to `limit`.
+    `read(art)` downloads one and returns its summary, None when what it
+    holds is not a summary of this schema for its run (that run has none
+    the trend could use), or raises `UnreadableSummary` when it could not be
+    downloaded or opened. Artifacts are taken in order and checked by
+    `_untrusted`; summaries are downloaded while `history_wants` names
+    something still missing, so a burst of other cohorts' runs costs reads
+    but cannot end the search early, and while `history_unsettled` names
+    something found but not yet known to be the latest by attempt start, so
+    a run that started later but uploaded sooner than the runs found cannot
+    be passed over. An artifact whose branch cannot hold what is still
+    wanted (a `main` run's cohort and kind are on the default branch, as is
+    the main inventory) is skipped without a download. Without a `current`
+    run every trusted artifact is read, up to `limit`.
+
+    Every artifact of this repository that was listed but could not be
+    read, unreadable or expired, is kept (`unread`: its upload time and
+    branch), not just counted: when the scan ends, however it ends, each is
+    checked against every selection with the artifacts never listed
+    (`history_uncertainty`), so a summary the scan could not read can no
+    more pass for absent than one it never listed.
 
     The search is bounded: at most `limit` downloads and `max_pages` list
     pages. The returned `scan` says how far it went, why it stopped
     ("satisfied", "listing ended", "read limit" or "page limit"), what
-    was still missing (`short`) and what was found but not known to be the
-    latest (`unsettled`), so a trend can say when the limit, not the
-    history, is why it has too few runs, or may not have the latest ones.
+    was still missing (`short`), which selections unread summaries could
+    still change (`unsettled`, with the causes in `unsettled_by`) and the
+    unread artifacts themselves, so a trend can say when the limit or an
+    unreadable history, not the history itself, is why it has too few runs,
+    or may not have the latest ones.
     """
     history: list[dict[str, Any]] = []
     seen: set[Any] = set()
-    tally = {"expired": 0, "fork": 0, "current": 0, "duplicate": 0, "not needed": 0, "unreadable": 0}
+    tally = {"expired": 0, "fork": 0, "current": 0, "duplicate": 0, "not needed": 0, "not a summary": 0, "unreadable": 0}
     scan: dict[str, Any] = {"limit": limit, "max_pages": max_pages, "read": 0, "listed": 0, "pages": 0, "stopped": "listing ended"}
     current_id = current.get("run_id") if current else None
     frontier: str | None = None
+    unread: list[dict[str, Any]] = []
 
     def wants() -> dict[str, int]:
         if current is None:
             return {"summaries": limit - scan["read"]} if scan["read"] < limit else {}
         missing = history_wants(current, history)
+        # Only what reading on could still change: an artifact already found
+        # unreadable stays so, and is accounted for when the scan ends.
         return {**missing, **{what: 0 for what in history_unsettled(current, history, frontier) if what not in missing}}
+
+    def keep_unread(art: dict[str, Any], why: str) -> None:
+        wr = art.get("workflow_run") or {}
+        seen.add(wr.get("id"))
+        unread.append({"run_id": wr.get("id"), "uploaded": art.get("created_at"), "branch": wr.get("head_branch"), "why": why})
 
     stopped = None
     for number in range(1, max_pages + 1):
@@ -1132,6 +1284,10 @@ def scan_history(
             if created and (frontier is None or (cb.seconds(created, frontier) or 0) > 0):
                 frontier = created
             why = _untrusted(art, repository_id, current_id, seen)
+            if why == "expired":
+                tally[why] += 1
+                keep_unread(art, why)
+                continue
             if why:
                 tally[why] += 1
                 continue
@@ -1147,9 +1303,14 @@ def scan_history(
                 break
             seen.add((art.get("workflow_run") or {}).get("id"))
             scan["read"] += 1
-            data = read(art)
-            if data is None:
+            try:
+                data = read(art)
+            except UnreadableSummary:
                 tally["unreadable"] += 1
+                keep_unread(art, "unreadable")
+                continue
+            if data is None:
+                tally["not a summary"] += 1
             else:
                 history.append(data)
         if stopped:
@@ -1164,33 +1325,51 @@ def scan_history(
         stopped = "page limit"
     scan["stopped"] = stopped
     scan["frontier"] = frontier
+    scan["unread"] = unread
     if current is None:
-        scan["short"], scan["unsettled"] = {}, []
-    elif stopped == "listing ended":
-        # Every artifact was seen, so what was found is the latest there is.
-        scan["short"], scan["unsettled"] = history_wants(current, history), []
+        scan["short"], scan["unsettled"], scan["unsettled_by"] = {}, [], {}
     else:
+        # After "listing ended" no artifact is left unlisted; the unread ones still count.
+        uncertainty = history_uncertainty(current, history, frontier, unread, stopped == "listing ended", default_branch)
         scan["short"] = history_wants(current, history)
-        scan["unsettled"] = [w for w in history_unsettled(current, history, frontier) if w not in scan["short"]]
+        scan["unsettled"], scan["unsettled_by"] = list(uncertainty), uncertainty
     return history, tally, scan
 
 
 def scan_note(scan: dict[str, Any] | None) -> str | None:
-    """A sentence for the trend when the scan's limit, not the history, left it short or uncertain."""
-    if not scan or scan.get("stopped") not in ("read limit", "page limit"):
+    """A sentence for the trend when the scan's limit or unread summaries, not the history, left it short or uncertain."""
+    if not scan:
         return None
-    short, unsettled = scan.get("short") or {}, scan.get("unsettled") or []
-    if not short and not unsettled:
-        return None
-    limit = f"{scan['limit']} summaries read" if scan["stopped"] == "read limit" else f"{scan['max_pages']} pages listed"
+    at_limit = scan.get("stopped") in ("read limit", "page limit")
+    short = (scan.get("short") or {}) if at_limit else {}
+    by = scan.get("unsettled_by")
+    if by is None:
+        by = {w: ["unlisted"] for w in scan.get("unsettled") or []}
+    named = {"cohort runs": "the cohort's baseline", "main inventory": "the main inventory reference", "runs of the kind": "the failure rate's window"}
     parts = []
     if short:
         lacking = ", ".join(f"{n} {what}" if what != "main inventory" else "a complete main inventory" for what, n in short.items())
         parts.append(f"still lacking {lacking}")
-    if unsettled:
-        named = {"cohort runs": "the cohort's baseline", "main inventory": "the main inventory reference", "runs of the kind": "the failure rate's window"}
-        which = ", ".join(named.get(w, w) for w in unsettled)
+    unlisted = [w for w, causes in by.items() if "unlisted" in causes]
+    if unlisted:
+        which = ", ".join(named.get(w, w) for w in unlisted)
         parts.append(f"{which} may not be the latest: an unread summary, uploaded earlier, may be of a run that started later")
+    blocked = [w for w, causes in by.items() if set(causes) & set(UNREAD)]
+    if blocked:
+        counts: dict[str, int] = defaultdict(int)
+        for entry in scan.get("unread") or []:
+            counts[entry.get("why") or "unreadable"] += 1
+        which = ", ".join(named.get(w, w) for w in blocked)
+        kinds = ", ".join(f"{n} {why}" for why, n in sorted(counts.items()))
+        parts.append(
+            f"{which} may be incomplete or not the latest: of the summaries of this repository that could not be read ({kinds}), "
+            "at least one could be of a run that belongs there"
+        )
+    if not parts:
+        return None
+    if not at_limit:
+        return "; ".join(parts)
+    limit = f"{scan['limit']} summaries read" if scan["stopped"] == "read limit" else f"{scan['max_pages']} pages listed"
     return f"the search stopped at its limit ({limit}, {scan['listed']} artifacts listed); " + "; ".join(parts) + "; raise --history to look further"
 
 
@@ -1323,7 +1502,8 @@ def markdown(current: dict[str, Any], history: list[dict[str, Any]], result: dic
             f"{_t(s.get('first_feedback_s'))} | {_t((s.get('queue') or {}).get('max_s'))} | {cell(_minutes(s))} | {tests or 'n/a'} |"
         )
     out.append("")
-    rows = result["comparisons"]
+    unknown = {r["figure"]: r.get("reason") for r in result["comparisons"] if r["verdict"] == "unknown"}
+    rows = [r for r in result["comparisons"] if r["verdict"] != "unknown"]
     shown = [r for r in rows if r["figure"].startswith(("run:", "job:")) or r["verdict"] in ("slower", "faster")]
     out.append(f"#### Against the cohort's previous {len(earlier)} run(s)\n")
     if rows and all(r["verdict"] == "insufficient history" for r in rows):
@@ -1356,7 +1536,14 @@ def markdown(current: dict[str, Any], history: list[dict[str, Any]], result: dic
             slow = s["slowest"][0] if s["slowest"] else None
             slowest = f"{cell(slow['node'], 120)} ({_t(slow['seconds'])})" if slow else "n/a"
             skipped = s["counts"].get("skipped", 0) + s["counts"].get("xfail", 0)
-            out.append(f"| {cell(name)} | {s['tests']} | {s['failed_total']} | {skipped} | {_t(s['test_time_s'])} | {slowest} |")
+            took = "unknown" if suite_figure(name) in unknown else _t(s["test_time_s"])
+            out.append(f"| {cell(name)} | {s['tests']} | {s['failed_total']} | {skipped} | {took} | {slowest} |")
+        out.append("")
+    if unknown:
+        out.append("Test time unknown, so not compared: these reports are not known to be this attempt's complete ones.\n")
+        out.append("| Figure | Why |\n| --- | --- |")
+        for figure, why in unknown.items():
+            out.append(f"| {cell(figure, 200)} | {cell(why or 'unknown', 300)} |")
         out.append("")
     failures = current["failures"]
     if failures["jobs"] or failures["tests"]:
@@ -1473,7 +1660,7 @@ def read_run(gh: Any, repo: str, run_id: int, attempt: int) -> dict[str, Any]:
             if len(members) != 1:
                 raise ValueError(f"it holds {len(members)} XML reports, not one")
             suites[name] = suite_summary(next(iter(members.values())))
-        except (urllib.error.HTTPError, ValueError, ET.ParseError, zipfile.BadZipFile) as e:
+        except (urllib.error.HTTPError, ValueError, zipfile.BadZipFile) as e:
             report["state"] = "unreadable"
             problems.append(f"artifact {name} unreadable: {type(e).__name__}: {e}")
     return {"run": run, "jobs": jobs, "run_jobs": run_jobs, "logs": logs, "suites": suites, "reports": reports, "problems": problems}
@@ -1488,11 +1675,14 @@ def read_history(
         return gh.request(f"/repos/{repo}/actions/artifacts?name={urllib.parse.quote(ARTIFACT)}&per_page={PAGE}&page={number}")["artifacts"]
 
     def read(art: dict[str, Any]) -> dict[str, Any] | None:
+        # What keeps the content from being had is unreadable (`UnreadableSummary`);
+        # content had and found not to be this run's summary is None.
         try:
             member = _read_zip(gh.request(art["archive_download_url"], raw=True), ".json").get("run.json")
-            return accept_summary(json.loads(member) if member is not None else None, art["workflow_run"]["id"])
-        except (urllib.error.HTTPError, ValueError, zipfile.BadZipFile):
-            return None
+            data = json.loads(member) if member is not None else None
+        except (urllib.error.URLError, OSError, ValueError, zipfile.BadZipFile) as e:
+            raise UnreadableSummary(f"{type(e).__name__}: {e}") from None
+        return accept_summary(data, art["workflow_run"]["id"])
 
     return scan_history(list_page, read, repository_id, current, limit, default_branch)
 

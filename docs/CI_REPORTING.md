@@ -72,9 +72,14 @@ instead of reading as a regression.
 The baseline is a rolling window: the cohort's latest 10 earlier runs that
 ran every job; a `partial` or `unknown` attempt is never part of a
 baseline. A figure is compared once at least 5 of them hold it. Run-level figures come
-only from successful attempts that ran every job, a job's or step's only
-from a successful one, and a suite's test time only when none of its tests
-failed, because a failure ends them early.
+only from successful attempts that ran every job, and a job's or step's only
+from a successful one, because a failure ends them early. A suite's test
+time needs the same evidence as its inventory (below): a report left by an
+earlier attempt, or written by a test step that failed or never ran, holds
+a time that is not this attempt's complete measurement, even when none of
+its tests failed. Such a suite's time is unknown: it is listed with the
+reason, as "unknown" in the job summary's suite table and in `trend.json`,
+and is neither compared nor part of a later run's baseline.
 
 | Kind of figure | Flagged "slower" when above the median by more than |
 | --- | --- |
@@ -142,10 +147,22 @@ an artifact whose branch cannot hold what is still missing is skipped
 unread (a `main` run's cohort is on the default branch, and once only the
 `main` inventory is missing only the default branch's artifacts are read).
 
+A summary that was listed but could not be read (its download or its zip
+failed, or the artifact expired) is evidence the search lacks, not an
+absent run: it is kept with its upload time and branch, and when the
+search ends, however it ends, each is checked against every selection the
+same way as the artifacts never listed (`history_uncertainty`). It could
+belong to a selection its branch can hold that is not full yet, or to a
+full one whose oldest run started before it was uploaded; such a selection
+is reported as uncertain, even when the listing ended. One uploaded before
+a full selection's oldest run started cannot change it. An artifact read
+whole that holds no summary of this schema for its run is different: that
+run has no summary the trend could ever use, so it is only counted.
+
 The search is bounded: at most 60 downloads (`--history`) and 10 pages of
 100 listed artifacts. When it stops at a bound while still lacking
-something, or holding a selection it cannot yet know is the latest, the
-trend says so (`history_scan` and `history_uncertain` in `trend.json`, and
+something, or holds a selection that a summary it could not reach or could
+not read may change, the trend says so (`history_scan` and `history_uncertain` in `trend.json`, and
 a "History:" line in the job summary), so too few earlier runs caused by
 the bound is not mistaken for too few runs, and a baseline that may not be
 the latest is not presented as the latest. A run that started earlier but
@@ -165,7 +182,9 @@ checkout's tool on the runner's Python. It uses no secret.
 Everything it reads from a run is treated as untrusted: names of jobs,
 steps, tests and branches are escaped before they reach Markdown, only
 numbers reach the log, and a JUnit report declaring a DOCTYPE or entity is
-refused. A fork's pull request runs its own copy of `ci.yml` and could
+refused by the parser itself (expat, with handlers that raise on the
+declaration), after it has decoded the document, so a report in UTF-16 or
+any other encoding cannot slip one past it. A fork's pull request runs its own copy of `ci.yml` and could
 upload any `ci-run-summary`, so history is read only from artifacts whose
 run's head is in this repository, at most one per run, and only when the
 summary names the run that uploaded it. A same-repository branch can still
