@@ -66,7 +66,11 @@ rustc did not get the variant's `lto` and `codegen-units` with the
 unwinding panic. It records each benchmark run's CPUs and engine layout,
 and `summary` never pools runs of two layouts into one median. Each
 benchmark run imports its variant's wheel unpacked outside the checkout,
-so the extension in `py-ltseq/ltseq` is left as it was. The published records predate those checks; for
+so the extension in `py-ltseq/ltseq` is left as it was. A warm build reuses a
+variant's target directory only if the cold build that filled it was made
+from the same identity, in every field, and nothing has written the
+directory since: dependencies compiled under another C compiler, source
+tree or configuration are never rebuilt into a warm figure. The published records predate those checks; for
 them the build logs are the evidence, as described below.
 A variant sets only `CARGO_PROFILE_RELEASE_LTO` and
 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`, so `opt-level = 3`,

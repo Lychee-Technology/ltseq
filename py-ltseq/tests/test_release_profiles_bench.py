@@ -35,6 +35,11 @@ Pinned down here:
   extension is the same after a run, finished or failed.
 - `summary` never pools trials of different layouts (CPUs, engine
   settings, label) or builds on different CPU sets into one median.
+- A warm build reuses a variant's target directory only when its
+  `cache.json` binds it to the identity being measured, in every field,
+  and the directory is as that build left it: never the dependencies of a
+  cold build from another environment, of a failed build or of a cargo run
+  the driver did not make.
 """
 
 from __future__ import annotations
@@ -188,6 +193,11 @@ def sandbox(tmp_path, monkeypatch):
         out = Path(_arg(command, "--out"))
         out.mkdir(parents=True, exist_ok=True)
         (Path(env["CARGO_TARGET_DIR"]) / "release").mkdir(exist_ok=True)
+        # A dependency, compiled once and reused by later builds, as cargo does.
+        dependency = Path(env["CARGO_TARGET_DIR"]) / "release" / "deps" / "libdependency.rlib"
+        if not dependency.exists():
+            dependency.parent.mkdir(parents=True, exist_ok=True)
+            dependency.write_text(json.dumps(state["environment"], sort_keys=True))
         lto, cgu = env["CARGO_PROFILE_RELEASE_LTO"], env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]
         extension = json.dumps([lto, cgu, state["environment"]], sort_keys=True).encode()
         with zipfile.ZipFile(out / "ltseq-0.1.0-cp313-abi3-linux_x86_64.whl", "w") as z:
@@ -914,6 +924,104 @@ def test_a_build_during_which_a_program_changed_is_not_recorded(sandbox):
         _build(sandbox, "fat-cgu1")
     assert not (sandbox["results"] / "builds.jsonl").exists()
     assert not (driver.TARGETS / "fat-cgu1" / "wheels-out").exists()
+
+
+# --- the warm build's cache --------------------------------------------------
+
+
+def _cache_marker(variant: str = "fat-cgu1") -> Path:
+    """The dependency the fake cargo compiled on the cold build: what a warm build reuses."""
+    return driver.TARGETS / variant / "release" / "deps" / "libdependency.rlib"
+
+
+@pytest.mark.parametrize("field", driver.IDENTITY)
+def test_a_warm_build_after_an_incompatible_cold_build_is_refused(sandbox, field):
+    """Cold under environment A, warm under B into B's own experiment: B never reuses A's cache."""
+    _build(sandbox, "fat-cgu1")
+    builds = sandbox["builds"]
+    sandbox["environment"][field] = _other(ENVIRONMENT[field])
+    fresh = sandbox["tmp"] / "fresh"
+    lib_rs = sandbox["root"] / "src" / "lib.rs"
+    touched = lib_rs.stat().st_mtime_ns
+    with pytest.raises(SystemExit, match=f"fat-cgu1: its cached dependencies were built from another environment .*{field}"):
+        _build(sandbox, "fat-cgu1", results=fresh, kind="warm")
+    assert sandbox["builds"] == builds
+    assert not fresh.exists()
+    assert lib_rs.stat().st_mtime_ns == touched
+    # A's wheel is left as it was: still A's, and refused for B.
+    assert (driver.TARGETS / "fat-cgu1" / "wheels-out" / driver.PROVENANCE).exists()
+    # B's own cold build binds the cache to B; B's warm build may then reuse it.
+    _build(sandbox, "fat-cgu1", results=fresh)
+    _build(sandbox, "fat-cgu1", results=fresh, kind="warm")
+    cold, warm = driver._load(fresh / "builds.jsonl")
+    assert warm["kind"] == "warm" and warm["cache_cold_built"] == cold["finished"]
+    assert warm[field] == sandbox["environment"][field]
+
+
+def test_a_warm_build_rebuilds_the_cache_of_its_own_experiments_cold_build(sandbox):
+    _build(sandbox, "thin-cgu1")
+    _build(sandbox, "thin-cgu1", kind="warm")
+    _build(sandbox, "thin-cgu1", kind="warm")
+    cold, *warm = driver._load(sandbox["results"] / "builds.jsonl")
+    assert cold["cache_cold_built"] == cold["finished"]
+    assert [w["cache_cold_built"] for w in warm] == [cold["finished"]] * 2
+    provenance = json.loads((driver.TARGETS / "thin-cgu1" / "wheels-out" / driver.PROVENANCE).read_text())
+    assert provenance["cache_cold_built"] == cold["finished"]
+
+
+def test_a_warm_build_of_a_cache_nothing_bound_is_refused(sandbox):
+    """A target directory a build of this driver did not bind: an older driver's, or cargo's own."""
+    _build(sandbox, "fat-cgu1")
+    (driver.TARGETS / "fat-cgu1" / driver.CACHE).unlink()
+    builds = sandbox["builds"]
+    with pytest.raises(SystemExit, match="has no cache.json, so what its cached dependencies were built from is unknown"):
+        _build(sandbox, "fat-cgu1", kind="warm")
+    assert sandbox["builds"] == builds
+
+
+@pytest.mark.parametrize("during", [{"source_sha256": "5" * 64}, {"toolchain_sha256": "c" * 64}])
+def test_a_warm_build_after_a_failed_build_is_refused(sandbox, during):
+    """A build refused after cargo ran leaves a cache no identity binds, whatever it was."""
+    _build(sandbox, "fat-cgu1")
+    sandbox["during_build"] = during
+    with pytest.raises(SystemExit, match="changed during"):
+        _build(sandbox, "fat-cgu1", kind="warm")
+    sandbox["during_build"] = {}
+    sandbox["environment"] = dict(ENVIRONMENT)
+    with pytest.raises(SystemExit, match="has no cache.json"):
+        _build(sandbox, "fat-cgu1", kind="warm")
+
+
+@pytest.mark.parametrize("change", ["added", "replaced", "removed"])
+def test_a_warm_build_of_a_cache_changed_since_its_build_is_refused(sandbox, change):
+    """Cargo run by hand into the variant's directory, under whatever environment, rewrote it."""
+    _build(sandbox, "fat-cgu1")
+    marker = _cache_marker()
+    if change == "added":
+        (marker.parent / "libother.rlib").write_bytes(b"built under B")
+    elif change == "replaced":
+        marker.write_bytes(b"built under B")
+    else:
+        marker.unlink()
+    builds = sandbox["builds"]
+    with pytest.raises(SystemExit, match="changed since the build cache.json records left it"):
+        _build(sandbox, "fat-cgu1", kind="warm")
+    assert sandbox["builds"] == builds
+
+
+def test_a_cache_bound_to_another_variant_is_refused(sandbox):
+    _build(sandbox, "fat-cgu1", "thin-cgu1")
+    shutil.copy(driver.TARGETS / "thin-cgu1" / driver.CACHE, driver.TARGETS / "fat-cgu1" / driver.CACHE)
+    with pytest.raises(SystemExit, match=f"does not bind a schema {driver.SCHEMA} cache of this variant's profile"):
+        _build(sandbox, "fat-cgu1", kind="warm")
+
+
+def test_the_outputs_of_a_build_are_not_its_cache(sandbox):
+    """Reading the wheel or its log does not unbind the cache; only what cargo reads does."""
+    _build(sandbox, "fat-cgu1")
+    _bench(sandbox, 1, "fat-cgu1")
+    (driver.TARGETS / "fat-cgu1" / "build-cold.log").write_text("rewritten")
+    _build(sandbox, "fat-cgu1", kind="warm")
 
 
 # --- the checkout's own extension -------------------------------------------

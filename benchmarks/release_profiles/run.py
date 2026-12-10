@@ -44,6 +44,23 @@ A variant builds with the release workflow's own command (`maturin build
 manylinux container, into a target directory of its own under
 `target/release-profiles/`, so its warm builds reuse only its own artifacts.
 
+That target directory is a cache, and what is in it is bound as a wheel is
+(`_cache`). Every build removes its `cache.json` before cargo runs, and a
+build that succeeded and was checked writes it again: the variant, its
+profile, the identity below that the build was made from, the cold build
+that filled the cache, and a fingerprint of every file in the directory
+(path, size, mtime, ctime) as the build left it. A warm build is refused
+before it touches anything unless `cache.json` exists, names this variant
+and profile, holds the identity being measured in every field of
+`IDENTITY`, whichever field that is, and the directory is still exactly
+as that build left it. So dependencies compiled from another commit,
+source tree, toolchain, C compiler, build configuration or host, a cache
+a failed or refused build left half rewritten, one written by a cargo run
+the driver did not make, or one this driver did not bind (built before
+it did) are never reused by a warm build into another experiment's
+records: run a cold build first. A warm build's record and provenance name
+the cold build whose cache it rebuilt (`cache_cold_built`).
+
 Each experiment keeps its records in a directory of their own, which
 `build` and `bench` must be given with `--results` (the published one is
 `benchmarks/release_profiles/results`). Its `run.json` is the identity of
@@ -91,7 +108,8 @@ to rustc for `ltseq_core` (read from the verbose log, so the record shows
 the override took effect), and the size of the wheel and of the extension
 in it. A cold build deletes the variant's target directory first; a warm
 build touches `src/lib.rs` and rebuilds, which recompiles `ltseq_core` and
-links it again, dependencies untouched: the cost of an edit-and-rebuild.
+links it again, dependencies untouched: the cost of an edit-and-rebuild of
+the cold build `cache.json` binds, which it names.
 
 `install` checks a variant's wheel against this checkout and host as
 `bench` does, then copies its extension to
@@ -157,8 +175,9 @@ PROVENANCE = "provenance.json"
 # published experiment's run.json has none: it was measured before records
 # were bound to the artifacts they measured. Schema 3 builds and benchmarks
 # in a controlled environment, binds the build configuration and records
-# each trial's layout; schema 4 binds the toolchain the build can run.
-SCHEMA = 4
+# each trial's layout; schema 4 binds the toolchain the build can run;
+# schema 5 binds a warm build to the cache it reused (`_cache`).
+SCHEMA = 5
 # What one experiment's records and artifacts must share. How a build or a
 # trial ran (its CPUs, the engine's layout, its label) is not among them:
 # one experiment may restrict some runs to fewer CPUs, and the summary
@@ -209,6 +228,11 @@ SOURCES = (
 PASSED = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN")
 CONFIGURING = ("CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN")
 TARGETS = ROOT / "target" / "release-profiles"
+# What a variant's target directory was last built from (`_cache`).
+CACHE = "cache.json"
+# What `build` writes into the target directory besides cargo's and
+# maturin's cache: its outputs, never read by a later build.
+_NOT_CACHE = (CACHE, "wheels-out", "build-cold.log", "build-warm.log")
 PACKAGE = ROOT / "py-ltseq" / "ltseq"
 
 # lto and codegen-units of each variant. "fat-cgu1" is what Cargo.toml's
@@ -620,17 +644,83 @@ def _extension(wheel: Path) -> tuple[str, bytes]:
         return names[0], z.read(names[0])
 
 
+def _cache_files(target: Path) -> list[list[Any]]:
+    """Every file of a variant's target directory a later build can read, each by `_file_identity`.
+
+    All of it but what `build` writes beside the cache (`_NOT_CACHE`):
+    cargo's and maturin's own files, whatever they are, not a list of them.
+    A symlink counts as its target. A file a cargo run or anyone else wrote,
+    replaced or removed changes this.
+    """
+    files: list[list[Any]] = []
+    for base, dirs, names in os.walk(target):
+        here = Path(base)
+        if here == target:
+            dirs[:] = [d for d in dirs if d not in _NOT_CACHE]
+            names = [n for n in names if n not in _NOT_CACHE]
+        dirs.sort()
+        for name in sorted(names):
+            path = here / name
+            try:
+                files.append([str(path.relative_to(target)), *_file_identity(path)[1:]])
+            except OSError:
+                files.append([str(path.relative_to(target)), None])
+    return files
+
+
+def _cache_binding(variant: str, environment: dict[str, Any]) -> dict[str, Any]:
+    return {"schema": SCHEMA, "variant": variant, "profile": VARIANTS[variant], "environment": environment}
+
+
+def _cache(target: Path, variant: str, environment: dict[str, Any]) -> dict[str, Any]:
+    """What a warm build of ``variant`` may reuse: its cache.json, if the cache is a build of ``environment``.
+
+    The one way to a warm build. It refuses a target directory that no
+    checked build of this driver bound, one bound to another variant or
+    profile, one built from an identity that differs in any field of
+    IDENTITY (the whole class: a field added to IDENTITY binds the cache
+    too), and one whose files changed since that build left them.
+    """
+    cold = f"run `build {variant} --kind cold --results DIR` first"
+    stamp = target / CACHE
+    if not (target / "release").is_dir():
+        raise SystemExit(f"{variant}: no earlier build to rebuild warm; {cold}")
+    if not stamp.exists():
+        raise SystemExit(
+            f"{variant}: {target} has no {CACHE}, so what its cached dependencies were built from is unknown "
+            f"(a build failed, was refused or predates the binding); {cold}"
+        )
+    bound = json.loads(stamp.read_text())
+    expected = _cache_binding(variant, environment)
+    if any(bound.get(k) != expected[k] for k in ("schema", "variant", "profile")):
+        raise SystemExit(f"{variant}: {stamp} does not bind a schema {SCHEMA} cache of this variant's profile; {cold}")
+    differ = _mismatch(environment, bound.get("environment", {}))
+    if differ:
+        raise SystemExit(
+            f"{variant}: its cached dependencies were built from another environment than the one measured ("
+            + _describe(differ, "measured", "cached")
+            + f"); {cold}"
+        )
+    if bound.get("files") != _cache_files(target):
+        raise SystemExit(f"{variant}: {target} changed since the build {CACHE} records left it; {cold}")
+    return bound
+
+
 def build(args: argparse.Namespace) -> int:
     variant = args.variant
     environment = _open_run(args.results)
     target = TARGETS / variant
     if args.kind == "cold":
         shutil.rmtree(target, ignore_errors=True)
-    elif not (target / "release").is_dir():
-        raise SystemExit(f"{variant}: no earlier build to rebuild warm; run a cold build first")
+        cold_built = None
     else:
+        cold_built = _cache(target, variant, environment).get("cold_built")
         # A new mtime makes cargo recompile ltseq_core, as an edit would.
         os.utime(ROOT / "src" / "lib.rs")
+    # Until this build has succeeded and been checked, the cache is bound
+    # to nothing: a build that fails or is refused leaves no cache.json, so
+    # no warm build reuses what it half rewrote.
+    (target / CACHE).unlink(missing_ok=True)
     # The wheel and its provenance go first, so that a failed build leaves
     # no artifact for `bench` or `install` to mistake for this one.
     out = target / "wheels-out"
@@ -661,6 +751,7 @@ def build(args: argparse.Namespace) -> int:
     wheel = _wheel(variant)
     name, so = _extension(wheel)
     built = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    cold_built = cold_built or built
     provenance = {
         "schema": SCHEMA,
         "variant": variant,
@@ -672,9 +763,19 @@ def build(args: argparse.Namespace) -> int:
         "extension": name,
         "extension_sha256": _sha256(so),
         "built": built,
+        # The cold build that filled the cache this build reused (its own time, if cold).
+        "cache_cold_built": cold_built,
         "environment": environment,
     }
     (out / PROVENANCE).write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
+    # The cache is this build's now: bound to its identity and to the files it left.
+    (target / CACHE).write_text(
+        json.dumps(
+            {**_cache_binding(variant, environment), "cold_built": cold_built, "files": _cache_files(target)},
+            sort_keys=True,
+        )
+        + "\n"
+    )
     record = {
         "variant": variant,
         "kind": args.kind,
@@ -689,6 +790,7 @@ def build(args: argparse.Namespace) -> int:
         "extension": name,
         "extension_bytes": len(so),
         "extension_sha256": provenance["extension_sha256"],
+        "cache_cold_built": cold_built,
         **environment,
         "affinity": sorted(os.sched_getaffinity(0)),
         "finished": built,
