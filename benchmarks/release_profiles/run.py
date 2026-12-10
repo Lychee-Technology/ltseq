@@ -401,10 +401,14 @@ def _path_programs(root: Path, env: dict[str, str]) -> dict[str, list[Any]]:
         except OSError:
             continue
         for name in names:
-            path = directory / name
-            if name in found or not path.is_file() or not os.access(path, os.X_OK):
+            if name in found:
                 continue
+            path = directory / name
+            # Python 3.13's `Path.is_file` raises on an entry it may not
+            # stat (macOS's /usr/sbin/weakpass_edit); 3.14 returns False.
             try:
+                if not path.is_file() or not os.access(path, os.X_OK):
+                    continue
                 found[name] = _file_identity(path)
             except OSError:
                 continue

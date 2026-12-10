@@ -857,6 +857,23 @@ def test_every_program_on_path_is_resolved_as_execvp_resolves_it(tmp_path):
     assert "maturin" in driver._path_programs(tmp_path, {"PATH": f":{second}"})
 
 
+
+def test_an_entry_on_path_that_cannot_be_stated_is_skipped(tmp_path, monkeypatch):
+    # On Python 3.13 `Path.is_file` raises instead of returning False when
+    # stat is refused, as for /usr/sbin/weakpass_edit on macOS runners.
+    directory = tmp_path / "bin"
+    _program(directory / "cc")
+    _program(directory / "guarded")
+    is_file = Path.is_file
+
+    def refusing(self, *args, **kwargs):
+        if self.name == "guarded":
+            raise PermissionError(13, "Permission denied", str(self))
+        return is_file(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", refusing)
+    assert set(driver._path_programs(tmp_path, {"PATH": str(directory)})) == {"cc"}
+
 def test_a_tool_selected_through_path_is_another_toolchain(tmp_path):
     """Whichever name it has: a compiler, a linker, the python3.13 maturin builds for, a tool no build calls yet."""
     system, other, empty = tmp_path / "usr-bin", tmp_path / "other-bin", tmp_path / "empty"
