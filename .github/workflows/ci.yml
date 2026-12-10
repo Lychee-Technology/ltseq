@@ -76,7 +76,7 @@ jobs:
           key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
           restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-
 
-      # rustfmt reads every module, including the m0 and macOS-only ones,
+      # rustfmt reads every module, including the macOS-only ones,
       # whatever their cfg, and needs no build, so this one step covers the
       # crate for both jobs (#167).
       - name: Check Rust formatting
@@ -94,17 +94,6 @@ jobs:
         env:
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
         run: cargo test --timings
-
-      # The #251 measurement prototypes (benchmarks/m0) compile only with the
-      # m0 feature, which no other step enables. The feature adds no
-      # dependency features, so this rebuilds only this crate.
-      - name: Run clippy and Rust tests on the m0 prototypes
-        if: matrix.python-version == '3.13'
-        env:
-          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: |
-          cargo clippy --all-targets --features m0 --timings -- -D warnings
-          cargo test --features m0 --lib m0:: --timings
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.0.1

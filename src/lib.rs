@@ -24,14 +24,12 @@ mod error;
 pub(crate) mod float_statistics; // Parquet scans that read no float statistics (issue #291)
 pub(crate) mod format; // Formatting and display functions
 pub(crate) mod gil; // GIL release boundary for heavy execution (issue #142)
-#[cfg(feature = "m0")]
-pub(crate) mod m0; // Prototypes priced by the #251 measurements (feature `m0`)
 pub(crate) mod metadata; // SortSpec and sort-metadata helpers
 pub(crate) mod ops; // Table operations grouped by category
 pub(crate) mod order_key; // The value a float sorts by in §9.4's order (#268)
 pub(crate) mod python_glob; // Python's glob.glob, for a reader's glob (issue #261)
 pub(crate) mod rewrite_guard; // Guards of the rewrites rated Restricted (issue #273)
-#[cfg(all(test, not(feature = "m0")))]
+#[cfg(test)]
 mod rule_inventory; // Every optimizer rule a session runs is rated (issue #273)
 pub(crate) mod source; // File sources listed at the call (issue #262)
 pub(crate) mod stack; // Stack for planning deep expressions (issue #335)
@@ -1451,12 +1449,6 @@ fn ltseq_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(transpiler::probe::_holds, m)?)?;
     m.add_function(wrap_pyfunction!(engine::_set_layout_overrides, m)?)?;
     m.add_function(wrap_pyfunction!(engine::_engine_config, m)?)?;
-    #[cfg(feature = "m0")]
-    {
-        m.add_function(wrap_pyfunction!(m0::_set_m0_prototypes, m)?)?;
-        m.add_function(wrap_pyfunction!(m0::_m0_prototypes, m)?)?;
-        m.add_function(wrap_pyfunction!(m0::_m0_build, m)?)?;
-    }
     Ok(())
 }
 

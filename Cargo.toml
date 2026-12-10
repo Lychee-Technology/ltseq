@@ -96,11 +96,6 @@ rustix = { version = "1.1.4", features = ["fs"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.189"
 
-[features]
-# Prototypes that price the v0.5 contract's costly commitments (#251).
-# Only measurement builds enable it; see benchmarks/m0/README.md.
-m0 = ["tokio/sync", "tokio/time"]
-
 # `maturin develop`, `cargo test` and CI build in the dev profile. Most of
 # the Python suite's time is spent in DataFusion and Arrow, so they are
 # optimized there, while ltseq_core keeps opt-level 0; debug assertions and

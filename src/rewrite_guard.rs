@@ -1738,7 +1738,7 @@ pub(crate) fn physical_guard(name: &str) -> Option<PhysicalGuard> {
 /// asserted. Each `plan_guard_*` test is named in the inventory's guard
 /// column, and `rule_inventory` checks that it exists. A DataFusion
 /// upgrade that changes, adds or re-enables a rewrite fails here.
-#[cfg(all(test, not(feature = "m0")))]
+#[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
 
