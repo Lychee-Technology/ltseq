@@ -77,6 +77,7 @@ def test_documentation_no_check_reads_is_docs_only(paths):
         "py-ltseq/tests/test_x.py",
         "Cargo.toml",
         "Cargo.lock",
+        "rust-toolchain.toml",
         "pyproject.toml",
         "uv.lock",
         "pyrightconfig.json",

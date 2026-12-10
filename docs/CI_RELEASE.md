@@ -4,7 +4,13 @@ Since #476 the release builds one abi3 wheel per platform, so the `kind`
 dimension, the `cp` wheels and the non-gating abi3 jobs described below as
 #443 left them are gone; the abi3 section's end records that switch. Since
 #481 it builds no Intel macOS (x86-64) wheel; the runs and figures below
-that name `macos-15-intel` predate that.
+that name `macos-15-intel` predate that. Since #473 the wheels are built
+by the compiler `rust-toolchain.toml` pins: the sdist ships the file, and
+`release-platform.yml` reads the channel from the sdist's copy and names it
+to `maturin-action`, where it used to name `stable`. It is named rather
+than left to the file so that the compiler of a published wheel does not
+depend on how the action treats a `rust-toolchain.toml`, which was not
+verified; the runs described below were built with stable.
 
 Issue #443 (CI-10 of EPIC #433) asked for three things in `release.yml`:
 per-platform build and test pipelines instead of one matrix barrier, an

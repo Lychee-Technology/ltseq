@@ -35,10 +35,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      # rust-toolchain.toml pins the compiler (#473), with clippy and rustfmt;
+      # rustup installs exactly that, and every cargo call in the checkout
+      # then uses it. The step fails if the active toolchain is not the
+      # pinned one, which an override such as RUSTUP_TOOLCHAIN would cause.
+      - name: Install the pinned Rust toolchain
+        run: bash tools/install_rust_toolchain.sh
 
       # Python is set up before any cargo step, so pyo3 builds against this
       # interpreter and never against the runner image's system Python
@@ -73,8 +75,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-
+          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('rust-toolchain.toml') }}-
 
       # rustfmt reads every module, including the m0 and macOS-only ones,
       # whatever their cfg, and needs no build, so this one step covers the
@@ -229,10 +231,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - name: Install the pinned Rust toolchain
+        run: bash tools/install_rust_toolchain.sh
 
       # As in build-and-test: Python first, named in PYO3_PYTHON for the
       # cargo steps, and the runner image and Python version in the cache
@@ -258,8 +258,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-
+          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('rust-toolchain.toml') }}-
 
       - name: Run clippy
         if: matrix.python-version == '3.13'
@@ -374,8 +374,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned Rust toolchain
+        run: bash tools/install_rust_toolchain.sh
 
       # The runner image is in the cache key, as in build-and-test (#401).
       - name: Name the runner image
@@ -393,8 +393,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-
+          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-cargo-${{ hashFiles('rust-toolchain.toml') }}-
 
       - name: Set up Python 3.13
         uses: actions/setup-python@v7
