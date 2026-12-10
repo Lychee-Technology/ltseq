@@ -23,6 +23,14 @@ Pinned down here:
   `bench` or `install` uses it, a build or trial during which the sources
   changed is not recorded, and `summary` refuses a bench record whose
   measured extension does not trace back to a build of its experiment.
+- A build and a trial get only the environment the driver gives them, so
+  no exported variable configures them, and what does configure a build
+  from outside the sources (the cargo configuration files it reads, the
+  toolchain's homes) is part of the identity. A build whose `ltseq_core`
+  rustc did not get the variant's profile with the unwinding panic is
+  refused.
+- `summary` never pools trials of different layouts (CPUs, engine
+  settings, label) or builds on different CPU sets into one median.
 """
 
 from __future__ import annotations
@@ -112,6 +120,7 @@ ENVIRONMENT = {
     "cpu_model": "Test CPU",
     "cpu_count": 8,
     "host_id": "3" * 32,
+    "build_config_sha256": "9" * 64,
 }
 
 
@@ -151,10 +160,21 @@ def sandbox(tmp_path, monkeypatch):
         "fail": False,
         "during_build": {},
         "during_bench": {},
+        # What the fake cargo adds to ltseq_core's rustc invocation.
+        "rustc_extra": "",
+        "build_envs": [],
+        "bench_envs": [],
+        # How a trial runs: the CPUs it may use, the engine it reports and
+        # the time each benchmark takes.
+        "cpus": {0, 1, 2, 3},
+        "cpus_during_bench": None,
+        "engine": {"target_partitions": 4, "batch_size": 8192},
+        "time_ms": 1.5,
     }
 
     def fake_build(command, env, log):
         state["builds"] += 1
+        state["build_envs"].append(dict(env))
         out = Path(_arg(command, "--out"))
         out.mkdir(parents=True, exist_ok=True)
         (Path(env["CARGO_TARGET_DIR"]) / "release").mkdir(exist_ok=True)
@@ -165,7 +185,7 @@ def sandbox(tmp_path, monkeypatch):
             z.writestr("ltseq/ltseq_core.abi3.so", extension)
         flag = "-C lto" if lto == "fat" else f"-C lto={lto}"
         log.write_text(
-            f"     Running `/x/rustc --crate-name ltseq_core src/lib.rs {flag} -C codegen-units={cgu}`\n"
+            f"     Running `/x/rustc --crate-name ltseq_core src/lib.rs {flag} -C codegen-units={cgu} -C metadata=0f{state['rustc_extra']}`\n"
             "    Finished `release` profile [optimized] target(s) in 1.00s\n"
         )
         state["environment"].update(state["during_build"])
@@ -175,14 +195,15 @@ def sandbox(tmp_path, monkeypatch):
         if command[0] == "maturin":
             return fake_build(command, env, log)
         state["runs"] += 1
+        state["bench_envs"].append(dict(env))
         assert command[2] == "child"
         script_args = command[command.index(str(root / "benchmarks" / "bench_core.py")) + 1 :]
         output = Path(_arg(script_args, "--output")) if "--output" in script_args else earlier
         output.write_text(
             json.dumps(
                 {
-                    "engine": {"target_partitions": 8},
-                    "results": [{"name": "filter", "rows": 10, "time_ms": 1.5}],
+                    "engine": state["engine"],
+                    "results": [{"name": "filter", "rows": 10, "time_ms": state["time_ms"]}],
                     "timestamp": "2026-12-10 00:00:00",
                 }
             )
@@ -190,6 +211,8 @@ def sandbox(tmp_path, monkeypatch):
         Path(_arg(command, "--peak-file")).write_text("2048")
         log.write_text("ran\n")
         state["environment"].update(state["during_bench"])
+        if state["cpus_during_bench"] is not None:
+            state["cpus"] = state["cpus_during_bench"]
         return {"returncode": 1 if state["fail"] else 0, "wall_s": 1.0, "user_s": 1.0, "system_s": 0.0}
 
     monkeypatch.setattr(driver, "ROOT", root)
@@ -198,7 +221,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(driver, "_environment", lambda: dict(state["environment"]))
     monkeypatch.setattr(driver, "_run_measured", run_measured)
     # The driver measures on Linux; the records' affinity is faked elsewhere.
-    monkeypatch.setattr(driver.os, "sched_getaffinity", lambda pid: {0, 1, 2, 3}, raising=False)
+    monkeypatch.setattr(driver.os, "sched_getaffinity", lambda pid: set(state["cpus"]), raising=False)
     state["root"] = root
     state["earlier"] = earlier
     state["results"] = tmp_path / "experiment"
@@ -449,7 +472,8 @@ def test_summary_refuses_a_directory_without_a_manifest(tmp_path):
 def test_the_published_records_are_one_experiment(capsys):
     assert driver.main(["summary"]) == 0
     out = capsys.readouterr().out
-    assert "| fat-cgu1 | cold | 8 |" in out
+    assert "| fat-cgu1 | cold | 8 (1,3-5,8-11) |" in out
+    assert "| fat-cgu1 | cold | 4 (3-4,9-10) |" in out
     assert "| thin-cgu1 | 20 |" in out
 
 
@@ -468,7 +492,7 @@ def test_the_published_experiment_takes_no_new_measurement(sandbox, published_co
     target = driver.TARGETS / "fat-cgu1"
     target.mkdir(parents=True)
     (target / "kept").write_text("")
-    with pytest.raises(SystemExit, match="without schema 2 provenance"):
+    with pytest.raises(SystemExit, match=f"without schema {driver.SCHEMA} provenance"):
         if command == "bench":
             _bench(sandbox, 1, "fat-cgu1", results=published_copy)
         else:
@@ -537,3 +561,237 @@ def test_the_source_digest_tells_working_trees_apart(tmp_path):
     _git(repo, "checkout", "--", "Cargo.toml")
     (repo / "src" / "lib.rs").chmod(0o755)
     assert driver._source_sha256(repo) != clean
+
+
+# --- the build configuration -----------------------------------------------
+
+# Variables that configure cargo, rustc, maturin, PyO3, a C compiler or the
+# engine's threads; the driver lists none of them, it passes only PASSED.
+INHERITED = {
+    "RUSTFLAGS": "-C target-cpu=native",
+    "CARGO_ENCODED_RUSTFLAGS": "-Cpanic=abort",
+    "CARGO_BUILD_RUSTFLAGS": "-C opt-level=1",
+    "CARGO_PROFILE_RELEASE_PANIC": "abort",
+    "CARGO_PROFILE_RELEASE_OPT_LEVEL": "1",
+    "RUSTC_WRAPPER": "sccache",
+    "MATURIN_PEP517_ARGS": "--profile dev",
+    "PYO3_PYTHON": "/elsewhere/python",
+    "CC": "clang",
+    "CFLAGS": "-O0",
+    "RAYON_NUM_THREADS": "1",
+    "LTSEQ_A_SETTING_NOBODY_HAS_YET": "1",
+}
+DRIVER_SET = {"CARGO_TARGET_DIR", "CARGO_PROFILE_RELEASE_LTO", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS"}
+
+
+def test_builds_and_trials_inherit_no_configuration_from_the_shell(sandbox, monkeypatch):
+    for name, value in INHERITED.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("HOME", str(sandbox["tmp"]))
+    _build(sandbox, "fat-cgu1")
+    _bench(sandbox, 1, "fat-cgu1")
+    (build_env,) = sandbox["build_envs"]
+    (bench_env,) = sandbox["bench_envs"]
+    assert set(build_env) <= set(driver.PASSED) | DRIVER_SET
+    assert set(bench_env) <= set(driver.PASSED)
+    assert build_env["HOME"] == bench_env["HOME"] == str(sandbox["tmp"])
+    assert build_env["CARGO_PROFILE_RELEASE_LTO"] == "fat"
+    assert build_env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] == "1"
+
+
+def test_the_passed_variables_only_find_tools_and_their_homes():
+    # A variable that sets a build option has no place here: it would
+    # configure every build without being part of the identity.
+    assert set(driver.CONFIGURING) <= set(driver.PASSED)
+    assert not set(driver.PASSED) & set(INHERITED)
+    assert all(not (n.startswith("CARGO_") or n.startswith("RUST")) or n in driver.CONFIGURING for n in driver.PASSED)
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def test_every_cargo_configuration_file_a_build_reads_is_part_of_its_configuration(tmp_path):
+    root = tmp_path / "work" / "checkout"
+    root.mkdir(parents=True)
+    env = {"HOME": str(tmp_path / "home"), "PATH": "/bin"}
+    assert driver._cargo_config_files(root, env) == []
+    none = driver._build_configuration(root, env)
+
+    own = _write(root / ".cargo" / "config.toml", "")
+    parent = _write(tmp_path / "work" / ".cargo" / "config", '[build]\nrustflags = ["-C", "target-cpu=native"]\n')
+    user = _write(tmp_path / "home" / ".cargo" / "config.toml", '[profile.release]\npanic = "abort"\n')
+    assert driver._cargo_config_files(root, env) == [own, parent, user]
+    configured = driver._build_configuration(root, env)
+    assert configured != none
+
+    # Any change to any of them is another configuration, whatever it sets.
+    user.write_text('[target.x86_64-unknown-linux-gnu]\nlinker = "clang"\n')
+    assert driver._build_configuration(root, env) != configured
+    # As is another cargo home, or another toolchain.
+    elsewhere = {**env, "CARGO_HOME": str(tmp_path / "cargo")}
+    assert driver._cargo_config_files(root, elsewhere) == [own, parent]
+    assert driver._build_configuration(root, {**env, "RUSTUP_TOOLCHAIN": "nightly"}) != driver._build_configuration(root, env)
+    # What only finds the tools is not.
+    assert driver._build_configuration(root, {**env, "PATH": "/usr/bin", "LANG": "C"}) == driver._build_configuration(
+        root, env
+    )
+
+
+def test_the_identity_holds_the_build_configuration(tmp_path, monkeypatch):
+    """Two builds that differ only in the user's cargo configuration are two experiments."""
+    monkeypatch.setattr(driver, "_tool_version", lambda tool: f"{tool} 1.0.0")
+    monkeypatch.setattr(driver, "_source_sha256", lambda root: "1" * 64)
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "cargo"))
+    config = _write(tmp_path / "cargo" / "config.toml", "")
+    plain = driver._environment()
+    config.write_text('[profile.release]\npanic = "abort"\n')
+    configured = driver._environment()
+    assert set(driver._mismatch(plain, configured)) == {"build_config_sha256"}
+
+
+def test_codegen_reads_every_option_rustc_got_for_ltseq_core():
+    log = _log(
+        DEPENDENCY,
+        "     Running `/x/rustc --crate-name ltseq_core src/lib.rs -C opt-level=3 -C lto -C codegen-units=1 "
+        "-Ctarget-cpu=native --codegen panic=abort -C metadata=0f -C extra-filename=-0f -C strip=symbols`",
+    )
+    assert driver._codegen(log) == {
+        "opt-level": "3",
+        "lto": None,
+        "codegen-units": "1",
+        "target-cpu": "native",
+        "panic": "abort",
+        "strip": "symbols",
+    }
+
+
+def test_a_build_keeps_the_unwinding_panic_and_records_what_rustc_got(sandbox):
+    _build(sandbox, "thin-cgu1")
+    provenance = json.loads((driver.TARGETS / "thin-cgu1" / "wheels-out" / driver.PROVENANCE).read_text())
+    (record,) = driver._load(sandbox["results"] / "builds.jsonl")
+    assert provenance["codegen"] == record["codegen"] == {"lto": "thin", "codegen-units": "1"}
+    assert "panic" not in record["codegen"]
+
+
+@pytest.mark.parametrize(
+    "extra, refused",
+    [
+        (" -C panic=abort", "panic=abort, not the unwinding panic"),
+        (" -Cpanic=abort", "panic=abort, not the unwinding panic"),
+        (" -C codegen-units=4", "not the variant's"),
+        (" -C lto=off", "not the variant's"),
+    ],
+    ids=["panic-abort", "panic-abort-joined", "other-codegen-units", "other-lto"],
+)
+def test_a_build_that_did_not_get_the_variants_profile_is_refused(sandbox, extra, refused):
+    """Whatever put the option there: a cargo configuration file, a wrapper, a future variable."""
+    sandbox["rustc_extra"] = extra
+    with pytest.raises(SystemExit, match=refused):
+        _build(sandbox, "thin-cgu1")
+    assert not (sandbox["results"] / "builds.jsonl").exists()
+    assert not (driver.TARGETS / "thin-cgu1" / "wheels-out").exists()
+
+
+def test_an_explicit_unwinding_panic_is_kept(sandbox):
+    sandbox["rustc_extra"] = " -C panic=unwind"
+    _build(sandbox, "fat-cgu1")
+    (record,) = driver._load(sandbox["results"] / "builds.jsonl")
+    assert record["codegen"]["panic"] == "unwind"
+
+
+# --- the layout of builds and trials ----------------------------------------
+
+
+def _bench_in(sandbox, layout: dict, trials: int = 2, *variants: str, label: str = "core") -> None:
+    sandbox.update(layout)
+    driver.main(["bench", "--trials", str(trials), "--label", label, "--results", str(sandbox["results"]), *variants])
+
+
+def _sections(out: str) -> list[str]:
+    return out.split("Trials of one layout: ")[1:]
+
+
+EIGHT = {"cpus": set(range(8)), "engine": {"target_partitions": 8, "batch_size": 8192}, "time_ms": 1.0}
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"cpus": {0, 1, 2, 3}, "engine": {"target_partitions": 4, "batch_size": 8192}, "time_ms": 3.0},
+        {"cpus": {4, 5, 6, 7, 8, 9, 10, 11}, "time_ms": 3.0},
+        {"engine": {"target_partitions": 2, "batch_size": 8192}, "time_ms": 3.0},
+        {"engine": {"target_partitions": 8, "batch_size": 1024}, "time_ms": 3.0},
+    ],
+    ids=["fewer-cpus", "other-cpus-same-count", "other-partitions", "other-batch-size"],
+)
+def test_trials_of_different_layouts_are_never_pooled(sandbox, capsys, other):
+    _build(sandbox, "fat-cgu1", "thin-cgu1")
+    _bench_in(sandbox, EIGHT, 2, "fat-cgu1", "thin-cgu1")
+    # A rerun into the same experiment under another layout is measured...
+    _bench_in(sandbox, {**EIGHT, **other}, 2, "fat-cgu1", "thin-cgu1")
+    records = driver._load(sandbox["results"] / "bench.jsonl")
+    assert len({json.dumps(r["layout"], sort_keys=True) for r in records}) == 2
+    capsys.readouterr()
+    assert driver.main(["summary", "--results", str(sandbox["results"])]) == 0
+    sections = _sections(capsys.readouterr().out)
+    # ...and summarized on its own: no median mixes 1.0 and 3.0 ms.
+    assert len(sections) == 2
+    for section in sections:
+        assert "| fat-cgu1 | 2 |" in section and "| thin-cgu1 | 2 |" in section
+        (row,) = [line for line in section.splitlines() if line.startswith("| filter@10 |")]
+        assert row in {
+            "| filter@10 | 1.00 (1.00–1.00) | 1.00 (1.00–1.00) ×1.00 |",
+            "| filter@10 | 3.00 (3.00–3.00) | 3.00 (3.00–3.00) ×1.00 |",
+        }
+    assert sections[0].splitlines()[0] != sections[1].splitlines()[0]
+
+
+def test_trials_of_different_labels_are_never_pooled(sandbox, capsys):
+    _build(sandbox, "fat-cgu1")
+    _bench_in(sandbox, EIGHT, 1, "fat-cgu1", label="quiet")
+    _bench_in(sandbox, {**EIGHT, "time_ms": 3.0}, 1, "fat-cgu1", label="loaded")
+    capsys.readouterr()
+    driver.main(["summary", "--results", str(sandbox["results"])])
+    assert len(_sections(capsys.readouterr().out)) == 2
+
+
+def test_a_layout_without_reference_trials_gets_no_ratio(sandbox, capsys):
+    _build(sandbox, "fat-cgu1", "thin-cgu1")
+    _bench_in(sandbox, EIGHT, 1, "fat-cgu1", "thin-cgu1")
+    _bench_in(sandbox, {"cpus": {0, 1}, "engine": {"target_partitions": 2, "batch_size": 8192}}, 1, "thin-cgu1")
+    capsys.readouterr()
+    driver.main(["summary", "--results", str(sandbox["results"])])
+    two = next(s for s in _sections(capsys.readouterr().out) if s.startswith("CPUs 2 (0-1)"))
+    assert "| thin-cgu1 | 1 |" in two and "no trial of the reference in this layout" in two
+    assert "×" not in two
+
+
+def test_a_trial_during_which_the_cpus_changed_is_not_recorded(sandbox):
+    _build(sandbox, "fat-cgu1")
+    sandbox["cpus_during_bench"] = {0, 1}
+    with pytest.raises(SystemExit, match="CPUs changed during trial 0 of fat-cgu1"):
+        _bench(sandbox, 1, "fat-cgu1")
+    assert not (sandbox["results"] / "bench.jsonl").exists()
+
+
+def test_builds_on_different_cpu_sets_are_different_rows(sandbox, capsys):
+    _build(sandbox, "fat-cgu1")
+    sandbox["cpus"] = {4, 5, 6, 7}
+    _build(sandbox, "fat-cgu1")
+    capsys.readouterr()
+    driver.main(["summary", "--results", str(sandbox["results"])])
+    out = capsys.readouterr().out
+    assert "| fat-cgu1 | cold | 4 (0-3) | 1 |" in out
+    assert "| fat-cgu1 | cold | 4 (4-7) | 1 |" in out
+
+
+@pytest.mark.parametrize("name, field", [("bench.jsonl", "layout"), ("builds.jsonl", "affinity")])
+def test_summary_refuses_a_record_that_does_not_say_how_it_ran(sandbox, name, field):
+    _build(sandbox, "fat-cgu1")
+    _bench(sandbox, 1, "fat-cgu1")
+    _rewrite_line(sandbox["results"] / name, 1, lambda r: r.pop(field))
+    with pytest.raises(SystemExit, match=rf"{name}:1: the record does not say how it ran"):
+        driver.main(["summary", "--results", str(sandbox["results"])])

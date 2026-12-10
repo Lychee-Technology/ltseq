@@ -9,10 +9,23 @@
 Each variant overrides only `lto` and `codegen-units` of `[profile.release]`,
 through cargo's `CARGO_PROFILE_RELEASE_*` variables, so `Cargo.toml` is not
 edited and `opt-level`, `strip` and the panic strategy (unwind, #242) stay
-as the manifest sets them. A variant builds with the release workflow's
-own command (`maturin build --release --features pyo3/abi3-py313 -i
-python3.13`, `.github/workflows/release-platform.yml`) on the host, not in
-the manylinux container, into a target directory of its own under
+as the manifest sets them. No other setting reaches a build from the shell:
+it runs in an environment the driver builds (`_controlled_env`), holding
+only `PASSED`, which find the tools and their homes, and the variant's own
+variables, so an exported `RUSTFLAGS`, `CARGO_PROFILE_RELEASE_PANIC`,
+`CARGO_BUILD_*`, `MATURIN_*`, `PYO3_*` or `CC` is dropped, whichever it is.
+What does configure it from outside the sources, the toolchain and cargo
+homes and every cargo configuration file cargo reads (the user's, and
+those of the checkout's parents), is the build configuration, part of the
+identity below as `build_config_sha256`. And the build is checked by its
+effect: every `-C` option rustc got for `ltseq_core` is recorded, and a
+build is refused when they are not the variant's `lto` and
+`codegen-units` or when its panic strategy is not unwind.
+
+A variant builds with the release workflow's own command (`maturin build
+--release --features pyo3/abi3-py313 -i python3.13`,
+`.github/workflows/release-platform.yml`) on the host, not in the
+manylinux container, into a target directory of its own under
 `target/release-profiles/`, so its warm builds reuse only its own artifacts.
 
 Each experiment keeps its records in a directory of their own, which
@@ -26,7 +39,8 @@ two different uncommitted trees never pass for one), the toolchain (rustc,
 maturin), the Python that runs the benchmarks with a digest of its
 installed packages, and the host (architecture, CPU model, CPU count and
 an app-specific hash of `/etc/machine-id`, so two machines of the same
-kind stay apart).
+kind stay apart) and the build configuration. This driver is one of the
+sources: it sets the build's command and environment.
 
 That identity is bound to the artifacts as well as to the records. `build`
 writes `provenance.json` next to the wheel it produced: the identity it was
@@ -72,15 +86,22 @@ for the tests that read the distribution's metadata. Run the suite with
 that the tests' subprocesses import the checkout's package too.
 
 `bench` runs `benchmarks/bench_core.py` once per trial and variant, each in
-a fresh process, rotating the variants' order every trial so that drift on
-the machine does not favour one of them. It records each run's results,
-peak RSS (the process's own `VmHWM`) and load average in `bench.jsonl`.
+a fresh process with the same controlled environment as a build, rotating
+the variants' order every trial so that drift on the machine does not
+favour one of them. It records each run's results, peak RSS (the process's
+own `VmHWM`), load average and layout in `bench.jsonl`: the CPUs it could
+run on (a trial during which they changed is not recorded) and the
+engine's partitions and batch size, as `bench_core.py` reports them.
 `bench_core.py` writes each run's results to a file of its own under
 `target/release-profiles/bench/`, never to `benchmarks/results.json`, so
 a result of an earlier `bench_core.py` run there is left alone.
 
 `summary` prints Markdown tables of the medians and ranges of both files of
-one directory (by default the published one).
+one directory (by default the published one). It never pools runs of
+different layouts (`_layout`): builds on different CPU sets are different
+rows, and trials of each layout (label, CPUs, engine settings) get tables
+and ratios of their own, so builds and trials at different CPU counts can
+be measured into one experiment and compared side by side.
 """
 
 from __future__ import annotations
@@ -110,11 +131,14 @@ MANIFEST = "run.json"
 PROVENANCE = "provenance.json"
 # The version of run.json and of the records this driver writes. The
 # published experiment's run.json has none: it was measured before records
-# were bound to the artifacts they measured.
-SCHEMA = 2
-# What one experiment's records and artifacts must share. Affinity is not
-# among them: one experiment may restrict some builds to fewer CPUs, and
-# the summary keeps those apart by CPU count.
+# were bound to the artifacts they measured. Schema 3 builds and benchmarks
+# in a controlled environment, binds the build configuration and records
+# each trial's layout.
+SCHEMA = 3
+# What one experiment's records and artifacts must share. How a build or a
+# trial ran (its CPUs, the engine's layout, its label) is not among them:
+# one experiment may restrict some runs to fewer CPUs, and the summary
+# keeps every such layout apart (`_layout`).
 IDENTITY = (
     "commit",
     "source_sha256",
@@ -127,6 +151,7 @@ IDENTITY = (
     "cpu_model",
     "cpu_count",
     "host_id",
+    "build_config_sha256",
 )
 # What the published (schema-less) experiment recorded of the same.
 LEGACY_IDENTITY = ("commit", "dirty", "rustc", "machine", "cpu_count")
@@ -144,7 +169,19 @@ SOURCES = (
     "pyproject.toml",
     "py-ltseq/ltseq",
     "benchmarks/bench_core.py",
+    # This driver: the build command, the variants and the environment it
+    # gives every build and trial.
+    "benchmarks/release_profiles/run.py",
 )
+# The only variables a build or a trial inherits from the driver's own
+# environment (`_controlled_env`): what finds the tools and their homes.
+# Everything else, RUSTFLAGS, every CARGO_*, RUSTC_*, MATURIN_* and PYO3_*
+# variable, CC, CFLAGS, PYTHON*, RAYON_NUM_THREADS or anything a future
+# tool reads, is dropped, so no build or trial is configured by what the
+# shell happened to export. The ones that choose the toolchain or cargo's
+# configuration are part of the build configuration (`_build_configuration`).
+PASSED = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN")
+CONFIGURING = ("CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN")
 TARGETS = ROOT / "target" / "release-profiles"
 PACKAGE = ROOT / "py-ltseq" / "ltseq"
 
@@ -232,11 +269,58 @@ def _host_id() -> str:
 
 
 def _tool_version(tool: str) -> str:
-    """``tool --version``, or "not found": a missing tool then differs from any recorded one."""
+    """``tool --version`` as a build runs it, or "not found": a missing tool then differs from any recorded one.
+
+    In the build's environment and directory, so that a toolchain file or a
+    rustup override selects the same compiler here as in the build.
+    """
     try:
-        return subprocess.check_output([tool, "--version"], text=True).strip()
+        return subprocess.check_output([tool, "--version"], cwd=ROOT, env=_controlled_env(), text=True).strip()
     except FileNotFoundError:
         return "not found"
+
+
+def _controlled_env(**own: str) -> dict[str, str]:
+    """The environment of a build or a trial: PASSED from this process's, then the driver's ``own``."""
+    env = {k: os.environ[k] for k in PASSED if k in os.environ}
+    env.update(own)
+    return env
+
+
+def _cargo_home(env: dict[str, str]) -> Path:
+    return Path(env["CARGO_HOME"]) if "CARGO_HOME" in env else Path(env.get("HOME", "~")).expanduser() / ".cargo"
+
+
+def _cargo_config_files(root: Path, env: dict[str, str]) -> list[Path]:
+    """Every configuration file cargo reads for a build in ``root``, as its documentation lists them.
+
+    `.cargo/config.toml` and `.cargo/config` in ``root`` and in each of its
+    parents, then in cargo's home. Each existing one, whatever it sets
+    (`build.rustflags`, `profile.release.panic`, a linker, `target.*`):
+    the class, not a list of keys.
+    """
+    homes = [*(d / ".cargo" for d in (root, *root.parents)), _cargo_home(env)]
+    found: list[Path] = []
+    for home in homes:
+        for name in ("config.toml", "config"):
+            path = home / name
+            if path.is_file() and path not in found:
+                found.append(path)
+    return found
+
+
+def _build_configuration(root: Path, env: dict[str, str]) -> dict[str, Any]:
+    """What configures a build beyond the sources, the variant and the toolchain's version.
+
+    The CONFIGURING variables the build inherits, and the path and content
+    SHA-256 of every cargo configuration file it reads, the user's and its
+    parents' included. Nothing else from the environment reaches the build
+    (`_controlled_env`), and the repository's own `.cargo` is a source too.
+    """
+    return {
+        "env": {k: env[k] for k in CONFIGURING if k in env},
+        "cargo_config": [[str(p), _sha256(p.read_bytes())] for p in _cargo_config_files(root, env)],
+    }
 
 
 def _environment() -> dict[str, Any]:
@@ -253,6 +337,10 @@ def _environment() -> dict[str, Any]:
         "cpu_model": _cpu_model(),
         "cpu_count": os.cpu_count(),
         "host_id": _host_id(),
+        # A digest, because the files' paths name the user's home.
+        "build_config_sha256": _sha256(
+            json.dumps(_build_configuration(ROOT, _controlled_env()), sort_keys=True).encode()
+        ),
     }
 
 
@@ -354,19 +442,50 @@ def _run_measured(command: list[str], env: dict[str, str], log: Path, cwd: Path 
     }
 
 
-def _rustc_flags(log_text: str) -> dict[str, str | None]:
-    """The -C lto and -C codegen-units cargo gave rustc for ltseq_core."""
+# Codegen options that name the crate's build rather than configure it.
+_NOT_CONFIGURATION = ("metadata", "extra-filename", "incremental")
+
+
+def _codegen(log_text: str) -> dict[str, str | None]:
+    """Every codegen option (`-C`) cargo gave rustc for ltseq_core, as rustc got it.
+
+    From the profile, the variant's variables, a cargo configuration file
+    or RUSTFLAGS alike: what the build was, not what it was asked to be.
+    A bare option (`-C lto`) reads as None.
+    """
     for line in log_text.splitlines():
         if "Running `" in line and "--crate-name ltseq_core" in line:
-            lto = re.search(r"-C lto(?:=(\w+))?", line)
-            cgu = re.search(r"-C codegen-units=(\d+)", line)
-            return {
-                # A bare `-C lto` is fat LTO; no flag at all is no LTO
-                # across crates (rustc then decides thin-local LTO itself).
-                "lto": (lto.group(1) or "fat") if lto else None,
-                "codegen_units": cgu.group(1) if cgu else None,
-            }
+            options = re.findall(r"(?:^|\s)(?:-C\s*|--codegen[=\s]+)([A-Za-z0-9_-]+)(?:=([^\s`'\"]*))?", line)
+            return {k: (v or None) for k, v in options if k not in _NOT_CONFIGURATION}
     raise SystemExit("the build log has no rustc invocation for ltseq_core")
+
+
+def _rustc_flags(log_text: str) -> dict[str, str | None]:
+    """The -C lto and -C codegen-units cargo gave rustc for ltseq_core."""
+    codegen = _codegen(log_text)
+    lto = codegen.get("lto", _UNRECORDED)
+    return {
+        # A bare `-C lto` is fat LTO; no flag at all is no LTO across
+        # crates (rustc then decides thin-local LTO itself).
+        "lto": None if lto == _UNRECORDED else (lto or "fat"),
+        "codegen_units": codegen.get("codegen-units"),
+    }
+
+
+def _check_codegen(variant: str, log_text: str) -> None:
+    """Refuse a build whose ltseq_core rustc did not get the variant's profile with the unwinding panic.
+
+    The panic strategy must be unwind (rustc's default, so no `-C panic` or
+    `-C panic=unwind`): `transpiler::resolve` catches a panic (#242).
+    """
+    codegen = _codegen(log_text)
+    if codegen.get("panic", "unwind") != "unwind":
+        raise SystemExit(
+            f"{variant}: rustc built ltseq_core with -C panic={codegen['panic']}, not the unwinding panic #242 needs"
+        )
+    expected = {"lto": VARIANTS[variant]["lto"], "codegen_units": VARIANTS[variant]["codegen-units"]}
+    if _rustc_flags(log_text) != expected:
+        raise SystemExit(f"{variant}: rustc built ltseq_core with {_rustc_flags(log_text)}, not the variant's {expected}")
 
 
 def _wheel(variant: str) -> Path:
@@ -401,22 +520,26 @@ def build(args: argparse.Namespace) -> int:
     shutil.rmtree(out, ignore_errors=True)
     target.mkdir(parents=True, exist_ok=True)
 
-    env = dict(os.environ)
-    env["CARGO_TARGET_DIR"] = str(target)
-    env["CARGO_PROFILE_RELEASE_LTO"] = VARIANTS[variant]["lto"]
-    env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] = VARIANTS[variant]["codegen-units"]
+    # Only what the driver sets and PASSED: the profile's other settings
+    # come from Cargo.toml, whatever the shell exports.
+    env = _controlled_env(
+        CARGO_TARGET_DIR=str(target),
+        CARGO_PROFILE_RELEASE_LTO=VARIANTS[variant]["lto"],
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS=VARIANTS[variant]["codegen-units"],
+    )
     log = target / f"build-{args.kind}.log"
     measured = _run_measured([*BUILD, "--out", str(out)], env, log)
     if measured["returncode"] != 0:
         print(log.read_text()[-4000:], file=sys.stderr)
         raise SystemExit(f"{variant}: the build failed ({measured['returncode']})")
+    text = log.read_text()
     try:
         _unchanged(environment, f"{variant}'s build")
+        _check_codegen(variant, text)
     except SystemExit:
         shutil.rmtree(out, ignore_errors=True)
         raise
 
-    text = log.read_text()
     finished = re.search(r"Finished `release` profile .* in (.+)$", text, re.M)
     wheel = _wheel(variant)
     name, so = _extension(wheel)
@@ -426,6 +549,7 @@ def build(args: argparse.Namespace) -> int:
         "variant": variant,
         "profile": VARIANTS[variant],
         "rustc_flags": _rustc_flags(text),
+        "codegen": _codegen(text),
         "wheel": wheel.name,
         "wheel_sha256": _sha256(wheel.read_bytes()),
         "extension": name,
@@ -439,6 +563,7 @@ def build(args: argparse.Namespace) -> int:
         "kind": args.kind,
         "profile": VARIANTS[variant],
         "rustc_flags": provenance["rustc_flags"],
+        "codegen": provenance["codegen"],
         **measured,
         "cargo_finished": finished.group(1).strip() if finished else None,
         "wheel": wheel.name,
@@ -532,7 +657,9 @@ def bench(args: argparse.Namespace) -> int:
             peak.unlink(missing_ok=True)
             bench_core = ROOT / "benchmarks" / "bench_core.py"
             command = [sys.executable, __file__, "child", "--peak-file", str(peak), str(bench_core), "--output", str(produced)]
-            measured = _run_measured(command, dict(os.environ), log)
+            cpus = sorted(os.sched_getaffinity(0))
+            # The engine reads nothing from the environment it is not given.
+            measured = _run_measured(command, _controlled_env(), log)
             # wait4's figure for a child counts the pages it shared with this
             # process before exec; the child's own high-water mark does not.
             measured["peak_process_rss_mib"] = round(int(peak.read_text()) / 1024)
@@ -540,6 +667,8 @@ def bench(args: argparse.Namespace) -> int:
                 print(log.read_text()[-4000:], file=sys.stderr)
                 raise SystemExit(f"{variant}: bench_core.py failed")
             _unchanged(environment, f"trial {trial} of {variant}")
+            if sorted(os.sched_getaffinity(0)) != cpus:
+                raise SystemExit(f"the CPUs changed during trial {trial} of {variant}; nothing recorded")
             data = json.loads(produced.read_text())
             record = {
                 "variant": variant,
@@ -548,6 +677,8 @@ def bench(args: argparse.Namespace) -> int:
                 "extension_sha256": provenance["extension_sha256"],
                 "artifact": provenance,
                 **measured,
+                # How the trial ran: the summary pools only trials of one layout.
+                "layout": {"affinity": cpus, "engine": data["engine"]},
                 "engine": data["engine"],
                 "results": {f"{r['name']}@{r['rows']}": r["time_ms"] for r in data["results"]},
                 **environment,
@@ -614,6 +745,8 @@ def _load_run(results: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]
             differ = _mismatch(expected, record, keys, strict=not legacy)
             if differ:
                 refuse(where, "a record of another experiment (" + _describe(differ, "in the record", MANIFEST) + ")")
+            if not legacy and ("layout" if name == "bench.jsonl" else "affinity") not in record:
+                refuse(where, "the record does not say how it ran (no layout)")
             if name == "bench.jsonl" and not legacy:
                 artifact = record.get("artifact") or {}
                 if artifact.get("extension_sha256") != record.get("extension_sha256"):
@@ -639,42 +772,103 @@ def _load_run(results: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]
     return builds, bench_runs
 
 
+def _cpu_set(cpus: Any) -> str:
+    """``[1, 3, 4, 5]`` as "4 (1,3-5)"."""
+    if not isinstance(cpus, list):
+        return "not recorded"
+    spans: list[list[int]] = []
+    for cpu in sorted(cpus):
+        if spans and cpu == spans[-1][1] + 1:
+            spans[-1][1] = cpu
+        else:
+            spans.append([cpu, cpu])
+    return f"{len(cpus)} (" + ",".join(str(a) if a == b else f"{a}-{b}" for a, b in spans) + ")"
+
+
+def _cpu_count(cpus: Any) -> int:
+    return len(cpus) if isinstance(cpus, list) else 0
+
+
+def _layout(record: dict[str, Any]) -> dict[str, Any]:
+    """How a build or a trial ran: whatever differs here is never pooled into one median.
+
+    A build's CPUs; a trial's label and everything its record holds under
+    `layout` (its CPUs and the engine's partitions and batch size, as
+    bench_core.py reported them), so that a field recorded there later
+    partitions the summary too. The published trials predate `layout`:
+    their engine was recorded, their CPUs were not.
+    """
+    if "results" not in record:
+        return {"affinity": record.get("affinity", _UNRECORDED)}
+    layout = record.get("layout") or {"affinity": _UNRECORDED, "engine": record.get("engine", _UNRECORDED)}
+    return {"label": record.get("label", _UNRECORDED), **layout}
+
+
+def _key(record: dict[str, Any]) -> str:
+    return json.dumps(_layout(record), sort_keys=True)
+
+
+def _describe_layout(layout: dict[str, Any]) -> str:
+    parts = [f"CPUs {_cpu_set(layout.get('affinity'))}"]
+    for name, value in sorted(layout.items()):
+        if name == "affinity":
+            continue
+        if isinstance(value, dict):
+            value = ", ".join(f"{k} {v}" for k, v in sorted(value.items()))
+        parts.append(f"{name}: {value}")
+    return "; ".join(parts)
+
+
 def summary(args: argparse.Namespace) -> int:
     builds, bench_runs = _load_run(args.results)
     print("| Variant | Kind | CPUs | Runs | Wall (s) | CPU user+sys (s) | Peak process RSS (MiB) | Wheel (bytes) | Extension (bytes) |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
-    cpus = sorted({len(b["affinity"]) for b in builds}, reverse=True)
+    # Largest CPU set first; builds on different sets are different rows.
+    layouts = sorted({_key(b) for b in builds}, key=lambda k: (-_cpu_count(json.loads(k)["affinity"]), k))
     for variant in VARIANTS:
-        for kind, n in [(k, n) for k in ("cold", "warm") for n in cpus]:
-            rows = [b for b in builds if b["variant"] == variant and b["kind"] == kind and len(b["affinity"]) == n]
+        for kind, layout in [(k, n) for k in ("cold", "warm") for n in layouts]:
+            rows = [b for b in builds if b["variant"] == variant and b["kind"] == kind and _key(b) == layout]
             if not rows:
                 continue
             print(
-                f"| {variant} | {kind} | {n} | {len(rows)} | {_span([r['wall_s'] for r in rows])} "
+                f"| {variant} | {kind} | {_cpu_set(json.loads(layout)['affinity'])} | {len(rows)} | {_span([r['wall_s'] for r in rows])} "
                 f"| {_span([r['user_s'] + r['system_s'] for r in rows], '{:.0f}')} "
                 f"| {_span([r['peak_process_rss_mib'] for r in rows], '{:.0f}')} "
                 f"| {sorted({r['wheel_bytes'] for r in rows})} | {sorted({r['extension_bytes'] for r in rows})} |"
             )
 
     runs = [r for r in bench_runs if args.label is None or r["label"] == args.label]
-    if not runs:
-        return 0
-    reference = args.reference
+    # One set of tables per layout, each with its own medians and ratios:
+    # trials under different CPUs or engine settings are compared side by
+    # side, never pooled.
+    for layout in sorted({_key(r) for r in runs}):
+        _summarize_trials([r for r in runs if _key(r) == layout], json.loads(layout), args.reference)
+    return 0
+
+
+def _summarize_trials(runs: list[dict[str, Any]], layout: dict[str, Any], reference: str) -> None:
+    """The runtime tables of the trials of one layout."""
     names = list(runs[0]["results"])
     variants = [v for v in VARIANTS if any(r["variant"] == v for r in runs)]
     median = {
         v: {n: statistics.median(r["results"][n] for r in runs if r["variant"] == v) for n in names} for v in variants
     }
+    compared = reference in median
+    print()
+    print(f"Trials of one layout: {_describe_layout(layout)}")
     print()
     print("| Variant | Runs | Process wall (s) | Peak RSS (MiB) | Geometric mean of medians vs " + reference + " |")
     print("| --- | --- | --- | --- | --- |")
     for v in variants:
         mine = [r for r in runs if r["variant"] == v]
-        ratios = [median[v][n] / median[reference][n] for n in names if median[reference][n] > 0]
+        ratio = "no trial of the reference in this layout"
+        if compared:
+            ratios = [median[v][n] / median[reference][n] for n in names if median[reference][n] > 0]
+            ratio = f"{statistics.geometric_mean(ratios):.3f}"
         print(
             f"| {v} | {len(mine)} | {_span([r['wall_s'] for r in mine])} "
             f"| {_span([r['peak_process_rss_mib'] for r in mine], '{:.0f}')} "
-            f"| {statistics.geometric_mean(ratios):.3f} |"
+            f"| {ratio} |"
         )
     print()
     print("| Benchmark | " + " | ".join(f"{v} (ms)" for v in variants) + " |")
@@ -684,11 +878,10 @@ def summary(args: argparse.Namespace) -> int:
         for v in variants:
             values = [r["results"][n] for r in runs if r["variant"] == v]
             cell = _span(values, "{:.2f}")
-            if v != reference and median[reference][n] > 0:
+            if compared and v != reference and median[reference][n] > 0:
                 cell += f" ×{median[v][n] / median[reference][n]:.2f}"
             cells.append(cell)
         print(f"| {n} | " + " | ".join(cells) + " |")
-    return 0
 
 
 def main(argv: list[str]) -> int:

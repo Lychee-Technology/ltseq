@@ -55,6 +55,15 @@ driver also binds each wheel to what it was built from: the commit, the
 content of every source input, the toolchain, the Python environment and
 the host. `bench` and `install` refuse a wheel built from anything else,
 such as one a build of another commit left in the shared target directory.
+The driver now also gives every build and benchmark run an environment of
+its own making, which drops whatever the shell exports (`RUSTFLAGS`,
+`CARGO_PROFILE_RELEASE_PANIC`, any other cargo, maturin or PyO3 variable),
+binds the cargo configuration files a build reads to that identity, and
+refuses a build whose `ltseq_core` rustc did not get the variant's `lto`
+and `codegen-units` with the unwinding panic. It records each benchmark
+run's CPUs and engine layout, and `summary` never pools runs of two
+layouts into one median. The published records predate those checks; for
+them the build logs are the evidence, as described below.
 A variant sets only `CARGO_PROFILE_RELEASE_LTO` and
 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`, so `opt-level = 3`,
 `strip = "symbols"` and the default unwinding panic come from `Cargo.toml`
