@@ -88,13 +88,18 @@ NULL placement is a change from v0.4, which sorted NULL as the largest value (fi
 
 ```python
 def assume_sorted(self, *keys: str, descending: bool | Sequence[bool] = False,
-                  nulls_last: bool | Sequence[bool] = True) -> LTSeq
+                  nulls_last: bool | Sequence[bool] = True,
+                  check: Literal["stats", "full", "none"] = "stats") -> LTSeq
 ```
 
 - **Behavior.** Declares that the table's defined order already satisfies the keys, without sorting. Plan-building for every source.
-- **Validation.** Adjacent rows *k* and *k + 1* that violate the keys are a failure of row *k + 1*, checked whenever row *k + 1* is read ([§20.2]), including pairs that straddle batch, file and partition boundaries. It raises `OrderViolationError` naming the position and key. A terminal that reads the whole table, `count()` among them, checks every pair; `head(n)`, `show(n)`, `search_first`, `count()` over `head(n)` or `search_first`, and an iteration stopped early check only the rows they read. An execution MUST NOT skip reading a row on the strength of the declaration (for example by ending a filter once the key passes a bound), so a violation can make a result raise but never makes it wrong. A filter above the declaration demands its predicate on every row it reaches ([§20.2]), so the declared table is read without gaps up to where the terminal stops, and every pair read is checked: Parquet statistics pruning and predicate pushdown into the scan are not applied below an `assume_sorted`, even though they could not make a result wrong, because they would leave pairs unchecked. With row groups `x = [1, 5]` and `x = [3, 7]`, `.assume_sorted("x").filter(lambda r: r.x >= 6)` raises on every path. To keep pruning, filter first: `.filter(p).assume_sorted(k)` declares and checks the order of the rows that pass.
+- **Validation.** `check` sets how much of the declaration an execution verifies. A violation raises `OrderViolationError` naming the position and key. At every level, an execution MUST NOT skip reading a row on the strength of the declaration (for example by ending a filter once the key passes a bound).
+  - **`check="full"`.** Adjacent rows *k* and *k + 1* that violate the keys are a failure of row *k + 1*, checked whenever row *k + 1* is read ([§20.2]), including pairs that straddle batch, file and partition boundaries. A terminal that reads the whole table, `count()` among them, checks every pair; `head(n)`, `show(n)`, `search_first`, `count()` over `head(n)` or `search_first`, and an iteration stopped early check only the rows they read. A filter above the declaration demands its predicate on every row it reaches ([§20.2]), so the declared table is read without gaps up to where the terminal stops, and every pair read is checked: Parquet statistics pruning and predicate pushdown into the scan are not applied below the declaration, even though they could not make a result wrong, because they would leave pairs unchecked. A violation can therefore make a result raise but never makes it wrong. With row groups `x = [1, 5]` and `x = [3, 7]`, `.assume_sorted("x", check="full").filter(lambda r: r.x >= 6)` raises on every path.
+  - **`check="stats"`, the default.** A `filter` that directly follows the declaration, or a chain of them, is applied before the check: the rows that pass are checked as `"full"` checks a table's rows, each against the passing row before it, so `t.assume_sorted(k).filter(p)` checks the pairs that `t.filter(p).assume_sorted(k, check="full")` checks, and statistics pruning and predicate pushdown apply below the declaration as below any other table. Every other operation above the declaration receives rows that are in the declared order, or the execution raises; a violation between rows the filter removes is not reported by this part of the check. Where the source is Parquet, the execution also checks the first key's row-group statistics, read from the footers: for every row group of the scan when the terminal reads the whole table, and otherwise for the row groups up to the one that holds the row at which the terminal stops, whether or not a row of them is read. Two consecutive row groups, the last of one file and the first of the next included, violate the declaration when the later one's least value sorts before the earlier one's greatest, or when one holds a NULL key on the side where the declaration places the other's non-NULL values. Only exact bounds are used: a row group without statistics, a truncated or inexact bound, and a float key, whose statistics omit NaN ([§18]), are not checked. What is checked does not depend on which row groups an execution prunes, so the result is the same on every path ([§21.2]). With row groups `x = [1, 5]` and `x = [3, 7]`, `.assume_sorted("x").filter(lambda r: r.x >= 6)` raises from the statistics, with pruning on or off; over the same rows in a table built by `from_arrow`, which has no statistics, it returns `[7]`, and `.assume_sorted("x").to_arrow()` raises for both.
+  - **`check="none"`.** Nothing is checked: the caller vouches for the order. Over data that violates the keys, the result of an operation that depends on the table being in the declared order is unspecified and no error reports it (principle 9, [§1.3]); an operation that does not depend on it is unaffected. This is the one place where a declaration the data does not satisfy can make a result wrong.
+  - To check the order of the rows a filter keeps at any level, filter first: `.filter(p).assume_sorted(k)` declares and checks the order of the rows that pass.
 - **Order requirement.** Positional tier.
-- **Errors.** Arguments as `sort`. `OrderViolationError` during execution.
+- **Errors.** Arguments as `sort`; a `check` other than the three values raises `LTSeqValueError` at plan time. `OrderViolationError` during execution.
 - **Example.** `LTSeq.read_parquet("ticks/").assume_sorted("ts")`
 
 ### 9.6 `is_sorted_by`
@@ -159,6 +164,7 @@ Previous: [Expression DSL (§8)](expressions.md) · [Index](../README.md) · Nex
 
 <!-- v0.5-modular:links -->
 
+[§1.3]: overview.md#13-design-principles
 [§1.6]: overview.md#16-rule-ownership
 [§4]: loading-and-laziness.md#4-loading
 [§4.7]: loading-and-laziness.md#47-ltseqrange
@@ -175,7 +181,9 @@ Previous: [Expression DSL (§8)](expressions.md) · [Index](../README.md) · Nex
 [§10.7]: windows-and-grouping.md#107-fold
 [§11]: windows-and-grouping.md#11-ordered-grouping
 [§12.1]: joins-and-sets.md#121-join
+[§18]: numeric-null-temporal.md#18-null-nan-and-boolean-logic
 [§20]: errors-and-performance.md#20-errors
 [§20.2]: errors-and-performance.md#202-stages
+[§21.2]: errors-and-performance.md#212-fast-paths
 
 <!-- /v0.5-modular:links -->

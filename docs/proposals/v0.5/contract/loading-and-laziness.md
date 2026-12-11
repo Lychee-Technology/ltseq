@@ -64,7 +64,7 @@ def read_parquet(cls, path: PathLike | Sequence[PathLike]) -> LTSeq
 ```
 
 - **Behavior.** Reads Parquet files. The schema is read from the footers at the call and MUST equal what `pyarrow.parquet.read_schema` reports for the first file, after the normalization of [§6.2]. Every file MUST have the same column names and types (`SchemaMismatchError` at the call).
-- **Order and schema.** Defined order: files in [§4.1] order, row groups in file order, rows in row-group order. `sort_keys` is `None` even when the file records `sorting_columns`; declare order with `assume_sorted` ([§9.5]), which validates it.
+- **Order and schema.** Defined order: files in [§4.1] order, row groups in file order, rows in row-group order. `sort_keys` is `None` even when the file records `sorting_columns`; declare order with `assume_sorted` ([§9.5]), which validates it at the level its `check` names.
 - **NULL and types.** Parquet nulls are NULL. Floating-point NaN stays NaN.
 - **Errors.** Path errors per [§4.1] at the call. A file that is not valid Parquet raises `LTSeqIOError` at the call (footer) or at execution (data pages).
 - **Example.** `quotes = LTSeq.read_parquet("data/quotes/")`
