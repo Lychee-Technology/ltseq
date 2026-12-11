@@ -9,7 +9,7 @@
 **v0.5 是目标公开 API，目前尚未实现。**
 
 - [v0.5 API 契约][index]已于 2026-10-09 合入 `main`（[PR #250]，之后由 [PR #279] 按主题拆分为多个模块）。它取代原来的 `docs/api.md`，成为公开 API 的规范性描述（[§1.4]）。它的状态说明写于合入之前，仍写着 "proposal"（提案）；[Deliverable Q] 记录了项目负责人对评审遗留的每一项的决定，其中十二项推迟到指定的关口再定。
-- 合入契约并没有改动代码。评审的[状态说明][review-status]写明："Neither document is implemented. Every v0.5 name and behavior below is proposed contract, not a description of the code."（两份文档都尚未实现；其中的每个 v0.5 名称和行为都是拟议的契约，不是对代码的描述。）实现工作，即[影响图][Deliverable G]中的工作项 M0–M30，在 [#257] 中跟踪。
+- 合入契约并没有改动代码。评审的[状态说明][review-status]写明："Neither document is implemented. Every v0.5 name and behavior below is proposed contract, not a description of the code."（两份文档都尚未实现；其中的每个 v0.5 名称和行为都是拟议的契约，不是对代码的描述。）实现工作，即[影响图][Deliverable G]中的工作项 M0–M30，在 [#527] 中跟踪。
 - 不要假定你安装的包已经有某个 v0.5 名称，或者其行为已与契约一致。评审基线时的 API 请看[归档的 v0.5 之前的参考文档](archive/pre-v0.5-api.cn.md)；[API 清单][Deliverable B]列出了 v0.5 对此前每个名称的处理。
 - 在 M28 之前，实现 PR 在 `CHANGELOG.md`（Unreleased）、受影响的文档字符串和随包发布的 `.pyi` 存根中记录行为变化，及时更新这两份入口页的实现状态，并保持归档不变（[§1.4]）。过渡期间没有持续更新的完整 API 参考；请结合这些记录和所用版本的源码确认行为。
 - 工作项 M1–M27 完成后，M28 会改写本页和 [api.md](api.md)，使其准确描述契约，并让其中的示例作为测试运行（[§24.1] 第 5 条）。
@@ -47,7 +47,7 @@
 - [现有 API 审计][audit]：评审在 v0.5 之前的 API 中发现的问题，按领域列出。
 - [API 清单][Deliverable B]：v0.5 之前的每个公开名称在 v0.5 中的处理（保留、重命名、合并、重新设计、删除、新增）及替代写法。迁移代码时查它。
 - 十一个未决语义问题的[决定][Deliverable D]，以及[取舍记录][trade-offs]。
-- [实现影响图][Deliverable G]：工作项 M0–M30 及其顺序，在 [#257] 中跟踪。
+- [实现影响图][Deliverable G]：工作项 M0–M30 及其顺序，在 [#527] 中跟踪。
 - [负责人决定登记][Deliverable Q]，以及[评审历史][review-history]中每一轮评审的记录。
 
 ## v0.5 之前的 API
@@ -93,4 +93,4 @@
 [api-3041b44]: https://github.com/Lychee-Technology/ltseq/blob/3041b444094321b3795e24faa7858e09195e8ef6/docs/api.md
 [PR #250]: https://github.com/Lychee-Technology/ltseq/pull/250
 [PR #279]: https://github.com/Lychee-Technology/ltseq/pull/279
-[#257]: https://github.com/Lychee-Technology/ltseq/issues/257
+[#527]: https://github.com/Lychee-Technology/ltseq/issues/527

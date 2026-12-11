@@ -9,7 +9,7 @@ This directory holds the proposed public API contract for LTSeq v0.5 and the rev
 - **What happens to a current API name in v0.5:** the inventory, [Deliverable B].
 - **Why a semantic issue was decided the way it was:** [Deliverable D], and the [trade-off record](review/trade-offs.md#trade-off-record) for costs accepted.
 - **The owner's current decisions** (accepted, modified, deferred, superseded): [Deliverable Q], [Deliverable R] for the three deferred rows it settles (AC3, U2, OD-E), [Deliverable S] for the three it settles: G5 and N9 (decided by the owner on 2026-11-15), which it applies, and OD-W, which it keeps as written, [Deliverable T] for N7, which it applies, and [Deliverable U] for the budgets of D9, the modification of D7 (`assume_sorted`'s `check`) and OD-W, which the owner decided on 2026-12-11.
-- **Implementation order and the work items M0–M30:** [Deliverable G], tracked in #257.
+- **Implementation order and the work items M0–M30:** [Deliverable G], tracked in #527 (earlier in #257).
 - **How conformance is tested:** [§24]; the worked examples, which are tests too, are [§23].
 - **When and why an earlier rule changed:** the dated records H to U under [review/history/](#review-history), each of which lists the earlier records it changes.
 
@@ -218,7 +218,7 @@ Other single sources the contract names: the exported names are [§2] and the si
 ## Related issues and ADRs
 
 - PR #250 proposed both documents and holds their review discussion.
-- #257 is the implementation roadmap epic for the impact map (M0–M30, [Deliverable G]).
+- #527, earlier #257, is the implementation roadmap epic for the impact map (M0–M30, [Deliverable G]).
 - The eleven open semantic issues decided in [Deliverable D](review/decisions.md#d-decisions-on-the-eleven-open-semantic-issues): #202, #148, #156, #218, #221, #222, #228, #241, #246, #247, #248, filed under EPIC #159.
 - Issues opened while PR #250 was under review, all cited by the review: #251–#256 and #258–#278. Among them, #251 holds the feasibility measurements (M0), #274 and #275 the test infrastructure, and #276, #277 and #278 the deferred contract follow-ups (numeric, temporal, and API surface and interchange).
 - ADRs the contract revises, keeps or replaces ([§1.4]): [0004](../../adr/0004-lazy-execution-immutable-tables.md), [0005](../../adr/0005-no-materialization-rule.md), [0006](../../adr/0006-multi-path-execution-strategy.md), [0008](../../adr/0008-explicit-sort-metadata.md), [0009](../../adr/0009-metadata-single-source-of-truth.md), [0010](../../adr/0010-four-table-object-types.md), [0011](../../adr/0011-link-lazy-prefix-aliased-join.md), [0013](../../adr/0013-window-over-unification.md), [0014](../../adr/0014-pyi-stubs-typed-surface.md), [0017](../../adr/0017-arrow-c-data-interface-boundary.md), [0018](../../adr/0018-literal-exactness-facts-and-policy.md). Work item M28 amends them.
