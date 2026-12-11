@@ -2,7 +2,7 @@
 
 DataFusion reads a column name given as a string as a SQL identifier: it
 lowercases `Name` and reads `a.b` as column `b` of a table `a`. The joins,
-`link`, the set operations, `lookup`, `align`, `pivot`, `search_pattern`
+`link`, the set operations, `lookup`, `pivot`, `search_pattern`
 and the window methods' `partition_by=` built their column references that
 way, so a column such as `Date` or `Close` made them fail during execution,
 and `rename` quoted names in a way that a `"` in a name breaks.
@@ -210,7 +210,7 @@ def test_is_subset(names):
     assert not left(names).is_subset(right(names), on=names.key)
 
 
-# -- lookup, align, pivot, partition -----------------------------------------
+# -- lookup, pivot, partition -----------------------------------------
 
 
 @pytest.mark.parametrize("join_key", [False, True])
@@ -220,14 +220,6 @@ def test_lookup(names, join_key):
             return left(n).derive(out=lambda r: col(r, n.key).lookup(right(n), n.txt, join_key=n.tm))
         target = right(n).filter(lambda r: col(r, n.tm) != 3)  # one row per key
         return left(n).derive(out=lambda r: col(r, n.key).lookup(target, n.txt))
-
-    check(op, names)
-
-
-def test_align(names):
-    def op(n: Names) -> LTSeq:
-        unique = left(n).filter(lambda r: col(r, n.tm) < 4)
-        return unique.align([3, 1, 7], key=lambda r: col(r, n.key))
 
     check(op, names)
 

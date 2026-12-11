@@ -279,21 +279,12 @@ def test_deep_expressions_on_a_small_thread(stack_kib):
 # outran the subprocess timeout. The cost is in the sort's equivalence
 # properties (`extract_common_sort_prefix`, `reorder`), not in LTSeq.
 DISTINCT_DEEP = 100
-# The checks run in four subprocesses (#437): `align` and the other
-# operations, for each base. Run as one script, they took 294 s serially and
-# up to 594 s beside three other workers (#436), the longest test of the
-# suite. Split, they take about as long serially (300 s), and the longest
-# case is an `align`: about 110 s alone on a debug build, since planning
-# its sort over a DEEP-level projection grows about as the cube of the
-# depth, like `distinct` above. That is not a parallel run's wall time.
-# Under four workers on two physical cores the `align` cases took 197-206 s
-# from contention, and a run of the six slow files (24 minutes) ended long
-# after this test did, so the split shortens only a run of these files on
-# their own (docs/CI_TEST_PROFILE.md). The other operations take 35-45 s
-# per base alone. A subprocess per check (24) left the longest case at an
-# `align` and added 54 s to the serial run. Each case builds
-# both of its base's tables, at `depth` and at `distinct_depth`, before its
-# operations, as the single script did.
+# The checks run in one subprocess per base. Until #488 removed `align`,
+# its check ran in a subprocess of its own (#437): planning its sort over a
+# DEEP-level projection took about 110 s on a debug build, against 35-45 s
+# for all the other operations of a base (docs/CI_TEST_PROFILE.md). Each
+# case builds both of its base's tables, at `depth` and at `distinct_depth`,
+# before its operations.
 DOWNSTREAM_BASES = ("sorted", "unsorted")
 DOWNSTREAM_CHECKS = (
     "count",
@@ -306,13 +297,8 @@ DOWNSTREAM_CHECKS = (
     "is_subset",
     "join",
     "partition",
-    "align",
     "pyarrow",
 )
-DOWNSTREAM_GROUPS = {
-    "align": ("align",),
-    "other_operations": tuple(name for name in DOWNSTREAM_CHECKS if name != "align"),
-}
 DOWNSTREAM = textwrap.dedent(
     """
     import sys
@@ -362,11 +348,6 @@ DOWNSTREAM = textwrap.dedent(
                 lambda: sorted(p.count() for p in d.partition("b").values()),
                 [1, 2],
             ),
-            "align": (
-                lambda: d.align([3, 1], key=lambda r: r.a)
-                .to_arrow().column("s").to_pylist(),
-                [depth + 2, depth],
-            ),
             "pyarrow": (lambda: sorted(pa.table(d).column("s").to_pylist()), s),
         }}
         if tuple(checks) != {checks!r}:
@@ -388,9 +369,8 @@ DOWNSTREAM = textwrap.dedent(
 )
 
 
-@pytest.mark.parametrize("group", DOWNSTREAM_GROUPS)
 @pytest.mark.parametrize("base", DOWNSTREAM_BASES)
-def test_operations_on_a_deep_plan_on_a_small_thread(base, group):
+def test_operations_on_a_deep_plan_on_a_small_thread(base):
     import os
 
     depth = int(os.environ.get("LTSEQ_DEPTH_TEST_LEVELS", DEEP))
@@ -399,7 +379,7 @@ def test_operations_on_a_deep_plan_on_a_small_thread(base, group):
         depth=depth,
         distinct_depth=DISTINCT_DEEP,
         base=base,
-        names=DOWNSTREAM_GROUPS[group],
+        names=DOWNSTREAM_CHECKS,
         checks=DOWNSTREAM_CHECKS,
     )
     run = subprocess.run(

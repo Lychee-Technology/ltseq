@@ -8,7 +8,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 FILES_TO_CHECK = {
     "py-ltseq/ltseq/advanced_ops.py": {
-        "AdvancedOpsMixin": {"align", "search_first", "pivot"},
+        "AdvancedOpsMixin": {"search_first", "pivot"},
         "SetOpsMixin": {"union", "intersect", "except_", "xunion", "rvs", "step"},
     },
     "py-ltseq/ltseq/joins.py": {
@@ -195,11 +195,6 @@ RUST_GUARD_PARAMS = [
         "src/ops/group_window.rs",
         set(),
         id="group_window",
-    ),
-    pytest.param(
-        "src/ops/align.rs",
-        set(),
-        id="align",
     ),
     pytest.param(
         "src/ops/set_ops.rs",

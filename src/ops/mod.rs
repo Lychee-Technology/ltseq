@@ -14,7 +14,6 @@
 //! - **asof_join**: Time-series as-of join operations
 //! - **aggregation**: SQL GROUP BY and filtering
 //! - **pivot**: Long-to-wide table transformation
-//! - **align**: Row alignment to reference sequence
 //! - **advanced**: Re-exports for backward compatibility
 //!
 //! # Architecture: Helper Function Delegation Pattern
@@ -58,7 +57,6 @@ pub(crate) mod window;
 
 // Split from advanced.rs (Phase 3 refactoring)
 pub(crate) mod aggregation;
-pub(crate) mod align;
 pub(crate) mod asof_join;
 pub(crate) mod grouping;
 pub(crate) mod join;

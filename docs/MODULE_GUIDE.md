@@ -326,10 +326,6 @@ Single-pass sequence scanning logic. Important for sorted/ordered optimizations.
 
 Parallel and Parquet-aware fast paths.
 
-### `src/ops/align.rs`
-
-Alignment-related table operations.
-
 ### `src/ops/pivot.rs`
 
 Pivot support.

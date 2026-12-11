@@ -92,7 +92,7 @@ t = LTSeq.from_dict({"date": ["D1", "D2", "D3", "D4"], "close": [10.0, 10.8, 10.
 | 24 | [进出事件配对](cn/24_pair_events.ipynb) | [Pairing In/Out Events](en/24_pair_events.ipynb) | 日志监控 | `shift(-1)` `fold(partition_by)` | ★★★ |
 | 25 | [告警冷却抑制](cn/25_alert_suppress.ipynb) | [Alert Cooldown](en/25_alert_suppress.ipynb) | 日志监控 | `fold(init, into, partition_by)` `count_if` | ★★★ |
 | 26 | [波动带异常检测](cn/26_sensor_anomaly.ipynb) | [Volatility-Band Anomalies](en/26_sensor_anomaly.ipynb) | IoT | `rolling(partition_by).mean/std` `count_if` | ★★ |
-| 27 | [重采样与日历对齐](cn/27_resample_align.ipynb) | [Resampling & Calendar Alignment](en/27_resample_align.ipynb) | IoT | `dt.diff` `align` `join(how="left")` `fold` | ★★★ |
+| 27 | [重采样与日历对齐](cn/27_resample_align.ipynb) | [Resampling & Calendar Alignment](en/27_resample_align.ipynb) | IoT | `dt.diff` `join(how="left")` `fold` | ★★★ |
 | 28 | [心跳离线段检测](cn/28_offline_segments.ipynb) | [Offline Segment Detection](en/28_offline_segments.ipynb) | IoT | `shift(partition_by)` `rank().over` `max_if` | ★★ |
 
 > 01–04 适合按顺序入门；05–28 可按业务领域跳读，每个笔记本开头注明了前置案例。

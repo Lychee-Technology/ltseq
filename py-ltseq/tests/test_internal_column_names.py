@@ -26,8 +26,7 @@ RVS = ["__rvs_pos__"]
 STEP = ["__step_pos__"]
 GROUPING = ["__boundary__", "__group_id__", "__group_count__", "__rn__"]
 GROUP_FILTER = [*GROUPING, "__group_filter__"]
-ALIGN = ["__ref_key__", "__pos__"]
-EVERY = sorted({*DISTINCT, *RVS, *STEP, *GROUP_FILTER, *ALIGN, "__count__"})
+EVERY = sorted({*DISTINCT, *RVS, *STEP, *GROUP_FILTER, "__count__"})
 
 # The declared order is by `t`; `k` runs 1, 1, 2, 2, 2, 1, 3 in it, so the
 # runs of `k` are not its groups.
@@ -121,7 +120,6 @@ OPERATIONS: list[tuple[str, Callable[[LTSeq], Any], list[str]]] = [
         ),
         [],
     ),
-    ("align", lambda t: t.align([3, 0, 9, 5], key=lambda r: r.t), ALIGN),
 ]
 
 

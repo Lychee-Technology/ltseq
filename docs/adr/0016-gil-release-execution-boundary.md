@@ -16,7 +16,7 @@ Two facts about PyO3 0.29 shape the fix:
 
 ## Decision
 
-**Every entry point that performs real execution or I/O runs that work through `gil::detached`.** Plan building (`filter`, `select`, `derive`, `sort`, `join`, `union`, `slice`, `align`, ...) is synchronous and cheap; it stays under the GIL and the `block_on` wrappers that used to surround it were removed, since nothing there is awaited.
+**Every entry point that performs real execution or I/O runs that work through `gil::detached`.** Plan building (`filter`, `select`, `derive`, `sort`, `join`, `union`, `slice`, ...) is synchronous and cheap; it stays under the GIL and the `block_on` wrappers that used to surround it were removed, since nothing there is awaited.
 
 The layering is fixed per API:
 
