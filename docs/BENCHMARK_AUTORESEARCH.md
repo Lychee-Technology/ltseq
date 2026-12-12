@@ -203,8 +203,8 @@ the run, so the evaluator never parses stdout.
 
 ## Known limitations
 
-- There is no published comparative claim; the numbers in
-  `CLICKBENCH_MAPPING.md` predate several changes (#331).
+- `CLICKBENCH_MAPPING.md` describes the workloads. A comparative report is
+  tracked separately in #331.
 - Only the three ClickBench rounds are gated. `bench_core.py` runs through
   `runner.py` but has no evaluation, and many operators have no benchmark
   (#158).

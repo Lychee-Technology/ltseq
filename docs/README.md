@@ -10,9 +10,10 @@ This directory contains user, contributor, architecture, API, and performance do
 
 Start here:
 
-1. `docs/USER_MODEL.md`
-2. `docs/api.md`
-3. `docs/LINKING_GUIDE.md`
+1. [Tutorials: 28 worked examples](../tutorials/README.md)
+2. [User model](USER_MODEL.md)
+3. [API documentation](api.md)
+4. [Linking guide](LINKING_GUIDE.md)
 
 ### Contributing to LTSeq
 
@@ -39,9 +40,10 @@ Start here:
 
 建议按以下顺序阅读：
 
-1. `docs/USER_MODEL.cn.md`
-2. `docs/api.cn.md`
-3. `docs/LINKING_GUIDE.cn.md`
+1. [教程：28 个实战案例](../tutorials/README.md)
+2. [用户指南](USER_MODEL.cn.md)
+3. [API 文档](api.cn.md)
+4. [关联表指南](LINKING_GUIDE.cn.md)
 
 ### 参与 LTSeq 开发
 

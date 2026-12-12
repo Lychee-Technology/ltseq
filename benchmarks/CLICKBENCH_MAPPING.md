@@ -23,13 +23,11 @@
 
 LTSeq 的 ClickBench 使用**完全相同的数据集**（`hits.parquet`，1 亿行），但采用 **3 轮递进式**对比设计，而非直接复现全部 43 条查询。
 
-设计原则：**扬长避短（Play to Strengths）**
-
-| 轮次 | 场景 | 预期结果 | 意图 |
-|---|---|---|---|
-| R1 | 基础聚合（Top URLs） | DuckDB 胜出 | 证明 LTSeq 基础性能可接受 |
-| R2 | 用户会话切割（Sessionization） | LTSeq 反超 | 展示有序状态计算的优势 |
-| R3 | 严格顺序漏斗（Funnel） | LTSeq 大幅领先 | 展示 LTSeq 的核心差异化能力 |
+| 轮次 | 场景 | 考察的问题 |
+|---|---|---|
+| R1 | 基础聚合（Top URLs） | 对照查询：哪些 URL 的访问次数最多？ |
+| R2 | 用户会话切割（Sessionization） | 同一用户相邻两次访问间隔超过 30 分钟就开始新会话，共有多少次会话？ |
+| R3 | 严格顺序漏斗（Funnel） | 同一用户连续三次访问依次匹配指定 URL 前缀的次数是多少？ |
 
 ---
 
@@ -39,10 +37,13 @@ LTSeq 的 ClickBench 使用**完全相同的数据集**（`hits.parquet`，1 亿
 
 **LTSeq 实现：**
 ```python
-t.agg(by=lambda r: r.url, cnt=lambda g: g.url.count())
- .sort("cnt", desc=True)
- .slice(0, 10)
- .to_dicts()
+(
+    t.agg(by=lambda r: r.url, cnt=lambda g: g.url.count())
+    .sort("cnt", desc=True)
+    .slice(0, 10)
+    .to_arrow()
+    .to_pylist()
+)
 ```
 
 **等价 SQL（DuckDB）：**
@@ -65,11 +66,6 @@ LIMIT 10
 
 **说明**：R1 是标准 ClickBench 中最常见的查询模式的简化版——单字段 GROUP BY + COUNT + ORDER BY + LIMIT 10。标准 ClickBench 的 Q34 是最直接的对应，两者在语义上完全等价。
 
-**实测结果（macOS arm64，32GB RAM，1亿行）：**
-- DuckDB：2.49s，内存 +172 MB
-- LTSeq：3.99s，内存 +1349 MB
-- 结论：DuckDB 快约 1.6×（符合预期，DuckDB 的 Hash Aggregation 高度优化）
-
 ---
 
 ### Round 2：用户会话切割（Sessionization）
@@ -79,7 +75,7 @@ LIMIT 10
 # 定义切分条件：用户变了，或时间间隔 > 1800 秒
 cond = lambda r: (r.userid != r.userid.shift(1)) | (r.eventtime - r.eventtime.shift(1) > 1800)
 grouped = t_sorted.group_ordered(cond)
-return grouped.first().count()
+grouped.first().count()
 ```
 
 **等价 SQL（DuckDB）：**
@@ -106,13 +102,6 @@ FROM Diff
 | 状态追踪 | 无 | 会话边界检测 |
 | 结果类型 | 聚合统计 | 有序分组计数 |
 
-**实测结果：**
-- DuckDB：1.57s，内存 +58 MB
-- LTSeq：0.21s，内存 +2 MB
-- 结论：**LTSeq 快 7.6×，内存仅 1/29**
-
-性能差异来源：DuckDB 的 `LAG OVER (PARTITION BY ... ORDER BY ...)` 需要物化中间列并维护排序状态。LTSeq 在这一轮并不执行 `shift`：`group_ordered(cond).first().count()` 命中专用内核，不经过 DataFusion，直接并行读取已排序的 Parquet，比较相邻行来数会话边界，也不生成逐行分组数组。这条快路径只对特定查询形状生效，见“六、快路径的适用条件与回退”。
-
 ---
 
 ### Round 3：严格顺序漏斗（URL Funnel）
@@ -133,8 +122,8 @@ SELECT count(*)
 FROM (
     SELECT
         url,
-        LEAD(url) OVER (PARTITION BY userid ORDER BY eventtime) as next1,
-        LEAD(url, 2) OVER (PARTITION BY userid ORDER BY eventtime) as next2
+        LEAD(url) OVER (PARTITION BY userid ORDER BY eventtime, watchid) as next1,
+        LEAD(url, 2) OVER (PARTITION BY userid ORDER BY eventtime, watchid) as next2
     FROM 'hits_sorted.parquet'
 )
 WHERE starts_with(url, 'http://liver.ru/saint-peterburg')
@@ -144,21 +133,12 @@ WHERE starts_with(url, 'http://liver.ru/saint-peterburg')
 
 **对应标准 ClickBench 查询：无直接对应**
 
-标准 ClickBench 同样不包含任何顺序模式匹配（Sequential Pattern Matching）查询。R3 代表了 LTSeq 的核心差异化场景。
+标准 ClickBench 同样不包含任何顺序模式匹配（Sequential Pattern Matching）查询。R3 用 `watchid` 区分同一用户在同一时间的访问，使窗口顺序与 Parquet 文件中的顺序一致。
 
 | 特征 | 标准 ClickBench（Q1-Q43） | LTSeq R3（Funnel） |
 |---|---|---|
 | 多步骤顺序匹配 | 无 | 3 步严格顺序（Step1 → Step2 → Step3） |
 | LEAD 窗口函数 | 无 | LEAD(url), LEAD(url, 2) |
-| 中间列物化 | 无 | DuckDB 需要物化 2 个 LEAD 列 |
-| 算法复杂度 | O(n) 扫描 | DuckDB O(n log n)，LTSeq O(n) |
-
-**实测结果：**
-- DuckDB：15.03s，内存 +675 MB
-- LTSeq：4.00s，内存 +17 MB
-- 结论：**LTSeq 快 3.76×，内存仅 1/40**
-
-性能差异来源：DuckDB 的 `LEAD(url)` 和 `LEAD(url, 2)` 需要为每行计算并存储 2 个新列（涉及大量字符串复制），再过滤。LTSeq 的 `search_pattern_count` 命中专用内核：按 row group 并行读取已排序的 Parquet；三个步骤都是同一字符串列上的 `starts_with`，所以直接对原始字符串做前缀比较，不生成中间列；跨 row group 的匹配单独拼接。适用条件见“六、快路径的适用条件与回退”。
 
 ---
 
@@ -187,27 +167,12 @@ WHERE starts_with(url, 'http://liver.ru/saint-peterburg')
 | **查询类型** | 集合运算（Set Ops） | 集合运算 | 序列运算（Seq Ops） | 序列运算 |
 | **行间依赖** | 无 | 无 | 有（LAG） | 有（LEAD×2） |
 | **最接近标准查询** | — | **Q34** | 无等价查询 | 无等价查询 |
-| **LTSeq 优势** | — | 无（DuckDB 1.6×） | 7.6× 快，1/29 内存 | 3.76× 快，1/40 内存 |
 
 ---
 
-## 五、设计意图解读
+## 五、快路径的适用条件与回退
 
-标准 ClickBench 考察的是 OLAP 引擎对**无序批量集合运算**的吞吐能力——这正是 DuckDB 的核心优化方向（向量化 Hash Aggregation、列式存储、SIMD）。
-
-LTSeq 的 ClickBench 使用相同数据集，但针对标准 ClickBench **刻意回避**的一类问题：**有序、状态相关的序列计算（Ordered, Stateful Sequence Computation）**。这类问题在真实的用户行为分析场景（会话切割、漏斗分析、留存追踪）中极为普遍，而 SQL 窗口函数处理它们时代价高昂：
-
-- **物化开销**：每个 LEAD/LAG 列都要分配新的内存列
-- **排序开销**：PARTITION BY + ORDER BY 需要 O(n log n) 排序
-- **代码复杂度**：多步骤漏斗需要嵌套 CTE，可读性差
-
-R2/R3 的数量级优势来自为这两种查询形状专门编写的 Rust 内核：它们直接并行读取已排序的 Parquet，只读所需列，不物化 LAG/LEAD 中间列。谓词写法、数据来源或分区列类型稍有不同，就会回退到通用路径，结果相同但慢一个数量级以上（见第六节）。因此这两轮说明的是 LTSeq 在这些形状上的表现，不代表任意序列查询都能获得同等加速。
-
----
-
-## 六、快路径的适用条件与回退
-
-R2/R3 中 LTSeq 的耗时来自按查询形状选择的专用 Rust 内核（`src/ops/parallel_scan.rs`、`src/ops/linear_scan.rs`、`src/ops/pattern_match.rs`）。查询不满足下列条件时，LTSeq 回退到通用路径：结果相同，但要先把所需列收集到内存。在一个合成的 500 万行已排序 Parquet 上，两轮的通用路径都比快路径慢 13–24 倍；仅把 R2 谓词写成 `r.userid.shift(1) != r.userid` 就足以离开快路径。R1 没有快路径，是普通的 DataFusion 聚合。
+R1 是普通的 DataFusion 聚合。R2 和 R3 在满足下列条件时使用专用 Rust 内核（`src/ops/parallel_scan.rs`、`src/ops/linear_scan.rs`、`src/ops/pattern_match.rs`），直接并行读取已排序的 Parquet 文件。通用路径则先把所需列收集到内存。
 
 ### R2：`group_ordered(cond).first().count()`
 

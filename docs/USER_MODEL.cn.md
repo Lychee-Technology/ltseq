@@ -107,8 +107,10 @@ t = t.sort("user_id", "event_time")
 
 ```python
 t = t.filter(lambda r: r.event_type == "click")
-t = t.derive(next_gap=lambda r: r.event_time.diff(1))
+t = t.derive(click_gap=lambda r: r.event_time.diff(1, partition_by="user_id"))
 ```
+
+排序让同一用户的点击排在一起。`partition_by` 让时间差只与**该用户**的上一次点击比较，因此每个用户首次点击的时间差都是 NULL。
 
 ### 第 4 步：在需要时进入更高层语义对象
 
