@@ -50,6 +50,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from ltseq import LTSeq, rank, row_number
+from tools.quickstart_smoke import README, quickstart_code
 
 from . import layouts
 from .layouts import CPUS, LAYOUTS
@@ -97,7 +98,7 @@ def by_date(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def quickstart(t: LTSeq) -> LTSeq:
-    """The README Quickstart, verbatim apart from its CSV path."""
+    """Keep the original #311 pipeline, including the extra cumulative window."""
     t = t.sort(lambda r: r.date)
     result = t.derive(
         lambda r: {
@@ -333,6 +334,18 @@ def check_consumers(t: LTSeq, pipeline: Pipeline, ref: pd.DataFrame, tmp_path: P
     if t.sort_keys is not None:
         counted = t.fold(lambda state, row: state + 1, init=0, into="n").to_arrow()
         assert_rows(counted, ref.assign(n=np.arange(1, len(ref) + 1)), "fold")
+
+
+def test_readme_quickstart_at_scale(engine_layout, tmp_path, monkeypatch):
+    """Run the published code itself on shuffled data, past the #311 threshold."""
+    rows = input_rows(100_000).select(["date", "close"])
+    monkeypatch.chdir(tmp_path)
+    pacsv.write_csv(rows, "stock.csv")
+    code = quickstart_code(README.read_text(encoding="utf-8"))
+    namespace = {}
+    exec(compile(code, "README.md (Quick Start)", "exec"), namespace)
+    expected = quickstart_reference(rows.to_pandas()).reset_index(drop=True)
+    pd.testing.assert_frame_equal(namespace["df"], expected, rtol=1e-12, atol=0)
 
 
 @pytest.mark.parametrize("name", list(PIPELINES))
