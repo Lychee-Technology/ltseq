@@ -2,7 +2,7 @@
 
 # v0.5 review history: Temporal follow-ups (T)
 
-[Index](../../README.md) › Review history · Previous: [Numeric follow-ups (S)](numeric-follow-up-closure.md)
+[Index](../../README.md) › Review history · Previous: [Numeric follow-ups (S)](numeric-follow-up-closure.md) · Next: [M0 budgets and decisions (U)](m0-budget-closure.md)
 
 **Non-normative, historical.** A dated record of the [review](../../README.md#ltseq-v05-api-review), kept as written. Later records name the earlier records they change. [Deliverable Q] is the decision register. This record applies one of its deferred rows, N7, with the direction the owner recorded on 2026-10-09: keep the fixed rule.
 
@@ -76,7 +76,7 @@
 
 ---
 
-Previous: [Numeric follow-ups (S)](numeric-follow-up-closure.md) · [Index](../../README.md)
+Previous: [Numeric follow-ups (S)](numeric-follow-up-closure.md) · [Index](../../README.md) · Next: [M0 budgets and decisions (U)](m0-budget-closure.md)
 
 <!-- /v0.5-modular:footer -->
 

@@ -9,7 +9,7 @@ This page is the entry point to LTSeq's API documentation. It states no API rule
 **v0.5 is the target public API, and it is not implemented yet.**
 
 - The [v0.5 API contract][index] was merged into `main` on 2026-10-09 ([PR #250], then split into topic modules by [PR #279]). It replaces the earlier `docs/api.md` as the normative description of the public API ([§1.4]). Its status block predates the merge and still reads "proposal"; [Deliverable Q] records the owner's decision on every item the review left open, twelve of them deferred to a named gate.
-- Merging the contract did not change the code. The review's [status block][review-status] says so: "Neither document is implemented. Every v0.5 name and behavior below is proposed contract, not a description of the code." The implementation, work items M0–M30 of the [impact map][Deliverable G], is tracked in [#257].
+- Merging the contract did not change the code. The review's [status block][review-status] says so: "Neither document is implemented. Every v0.5 name and behavior below is proposed contract, not a description of the code." The implementation, work items M0–M30 of the [impact map][Deliverable G], is tracked in [#527].
 - Do not assume that the package you have installed has a given v0.5 name or behaves as the contract says. For the API at the review baseline, use the [archived pre-v0.5 reference](archive/pre-v0.5-api.md); the [API inventory][Deliverable B] lists what v0.5 does with every earlier name.
 - Until M28, implementation PRs record behavior changes in `CHANGELOG.md` (Unreleased), affected docstrings and shipped `.pyi` stubs, keep these entry pages accurate about implementation status, and leave the archives frozen ([§1.4]). There is no continuously updated full API reference during this transition; check those records and the source for the version you run.
 - After work items M1–M27, M28 rewrites this page and [api.cn.md](api.cn.md) so that they describe the contract exactly and their examples run as tests ([§24.1], criterion 5).
@@ -47,7 +47,7 @@ The [review modules][review-modules] explain the contract. They are non-normativ
 - [Audit of the current API][audit]: what the review found wrong with the API before v0.5, area by area.
 - [API inventory][Deliverable B]: every pre-v0.5 public name with its v0.5 action (keep, rename, merge, redesign, remove, add) and its replacement. Use it to migrate code.
 - [Decisions][Deliverable D] on the eleven open semantic issues, and the [trade-off record][trade-offs].
-- [Implementation impact map][Deliverable G]: work items M0–M30 and their order, tracked in [#257].
+- [Implementation impact map][Deliverable G]: work items M0–M30 and their order, tracked in [#527].
 - The [owner decision register][Deliverable Q], and the dated record of each review round under [review history][review-history].
 
 ## The API before v0.5
@@ -93,4 +93,4 @@ Older documents cite it as `docs/api.md` by section or by line: ADRs (`docs/api.
 [api-3041b44]: https://github.com/Lychee-Technology/ltseq/blob/3041b444094321b3795e24faa7858e09195e8ef6/docs/api.md
 [PR #250]: https://github.com/Lychee-Technology/ltseq/pull/250
 [PR #279]: https://github.com/Lychee-Technology/ltseq/pull/279
-[#257]: https://github.com/Lychee-Technology/ltseq/issues/257
+[#527]: https://github.com/Lychee-Technology/ltseq/issues/527

@@ -179,7 +179,7 @@ def count(self) -> int
 def show(self, n: SupportsIndex = 10) -> None
 ```
 
-- `count()` executes and returns the number of rows. It demands what decides which rows exist and in what order (filter predicates, join, sort and grouping keys, and their inputs) and nothing else ([§20.2]): an error in a column that only supplies output values does not make `count()` fail. It reads the rows its input reads ([§20.2]), so over an input that no `head(n)`, `slice` or `search_first` bounds it checks every `assume_sorted` pair ([§9.5]).
+- `count()` executes and returns the number of rows. It demands what decides which rows exist and in what order (filter predicates, join, sort and grouping keys, and their inputs) and nothing else ([§20.2]): an error in a column that only supplies output values does not make `count()` fail. It reads the rows its input reads ([§20.2]), so over an input that no `head(n)`, `slice` or `search_first` bounds it checks every pair that an `assume_sorted` below it checks at its `check` level ([§9.5]), and is not answered from file metadata below a declaration that checks.
 - `show(n)` prints the schema and the rows of `head(n)` to standard output and returns `None`. It executes `head(n)`, not the whole table. The layout is not part of this contract. `n < 0` raises `LTSeqValueError`.
 
 ### 7.10 Value-level edits: `insert`, `delete`, `update`

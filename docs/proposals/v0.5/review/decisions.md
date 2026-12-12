@@ -56,15 +56,15 @@ v0.5 removes two of the questions outright. The API that #148 was filed against,
   - Without it, `read_parquet(dir).tail(5)` or `with_row_index()` would be refused or meaningless for the most common source in a sequence library.
   - A promised order that the parallel scan breaks is exactly the silent wrong result the issue reports.
 
-  Declared keys are still never inferred from files ([§4.3]): Parquet `sorting_columns` are not trusted, because `assume_sorted` is the one way to declare keys, and it validates them.
+  Declared keys are still never inferred from files ([§4.3]): Parquet `sorting_columns` are not trusted, because `assume_sorted` is the one way to declare keys, and it validates them unless the caller passes `check="none"`.
 - **Observable API behavior.**
   - `read_csv` and `read_parquet` give a defined order: files in [§4.1] order, then row groups and rows in file order. `sort_keys` is `None` ([§4], [§9.2]).
   - `to_batches`, iteration, `to_arrow`, `to_dicts`, `to_pandas`, the PyCapsule stream, `write_csv`, `write_parquet` and pickle all deliver the same defined order, at any number of execution partitions ([§15], [§16]).
-  - `assume_sorted` declares keys and is checked on every execution, including adjacent pairs across batch, file and partition boundaries. A violation raises `OrderViolationError` during execution ([§9.5]).
+  - `assume_sorted` declares keys and is checked on every execution, including adjacent pairs across batch, file and partition boundaries. A violation raises `OrderViolationError` during execution ([§9.5]). Its `check` argument sets the level: `"stats"`, the default, keeps pruning below the declaration, `"full"` checks every pair read, and `"none"` checks nothing ([Deliverable U]).
   - Positional operations (`tail`, `slice`, `step`, `reverse`, `with_row_index`, …) need only a defined order, so they work directly on a reader's result. Sequence operations need keys: `with_row_index()` declares `(index ascending)`, and `assume_sorted` declares the file's key ([§9.3]).
   - `write_csv` streams ([§21.1]). Both writers are atomic and write 0-row files ([§16.5]).
   - `Cursor`, `scan` and `scan_parquet` are removed.
-- **Consequences.** A parallel scan can no longer emit partitions in arrival order: the implementation merges them in source order (`SortPreservingMergeExec` on a file and row position, or an order-preserving repartition). This costs some throughput at the final merge, and memory stays bounded. `assume_sorted` validation adds one comparison per row. A source whose order is wrong now fails loudly instead of corrupting `asof_join`, `group_ordered` or windows downstream. No values or types change.
+- **Consequences.** A parallel scan can no longer emit partitions in arrival order: the implementation merges them in source order (`SortPreservingMergeExec` on a file and row position, or an order-preserving repartition). This costs some throughput at the final merge, and memory stays bounded. `assume_sorted` validation adds one comparison per row. A source whose order is wrong now fails loudly instead of corrupting `asof_join`, `group_ordered` or windows downstream, unless the caller declared it with `check="none"`; at the default level the failure covers the rows those operations receive, not rows a directly following filter removed ([Deliverable U]). No values or types change.
 - **Required normative documentation.** Contract [§4.1]–[§4.3], [§9.1]–[§9.5], [§15.1], [§16.5], [§21.1] (the last bullet names #148). `docs/api.md` IO sections are replaced. ADR 0005's eager-boundary entries for `assume_sorted` and the cursor are superseded ([§1.4]).
 - **Acceptance tests.** These follow the issue's own review comments:
   - Multi-file input with a monotone `id` and a physical plan confirmed to have at least two file groups. `to_batches()` and a `write_parquet` round trip each give `id == range(n)`, asserted directly rather than compared with `to_arrow()`.
@@ -297,5 +297,6 @@ Previous: [API inventory and review (B)](inventory.md) · [Index](../README.md) 
 [§23.8]: ../contract/examples-sequences.md#238-partitions-across-processes
 [Deliverable B]: inventory.md#b-api-inventory-and-review
 [Deliverable G]: impact-map.md#g-implementation-impact-map
+[Deliverable U]: history/m0-budget-closure.md#u-m0-budgets-and-decisions
 
 <!-- /v0.5-modular:links -->
