@@ -57,6 +57,22 @@ jobs:
         with:
           python-version: "3.13"
 
+      # The wheel is built by the compiler the sdist's rust-toolchain.toml
+      # pins (#473), the one CI builds and lints with. The action is given
+      # the channel by name, so neither its default (stable) nor how it
+      # treats the file decides the compiler of a published wheel.
+      - name: Read the pinned Rust toolchain
+        id: toolchain
+        run: |
+          python3 - build/rust-toolchain.toml <<'EOF'
+          import os, re, sys, tomllib
+          channel = tomllib.load(open(sys.argv[1], "rb"))["toolchain"]["channel"]
+          assert re.fullmatch(r"\d+\.\d+\.\d+", channel), f"not a release channel: {channel!r}"
+          print(f"building with Rust {channel}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"channel={channel}\n")
+          EOF
+
       # Built from a clean tree, never from a cache (docs/CI_RELEASE.md).
       - name: Build the wheels
         uses: PyO3/maturin-action@v1
@@ -65,7 +81,7 @@ jobs:
           target: ${{ inputs.target }}
           manylinux: ${{ inputs.manylinux || 'auto' }}
           container: ${{ inputs.manylinux && format('quay.io/pypa/manylinux_{0}_{1}', inputs.manylinux, inputs.target) || '' }}
-          rust-toolchain: stable
+          rust-toolchain: ${{ steps.toolchain.outputs.channel }}
           args: --release --out dist --features pyo3/abi3-py313 -i python3.13
 
       # Exactly one wheel, tagged for the stable ABI from 3.13: a build that

@@ -1,0 +1,9 @@
+# The compiler CI, the release wheels and local builds use (#473). It follows
+# DataFusion: the channel is the one in DataFusion's own rust-toolchain.toml at
+# the tag of the release Cargo.toml pins (1.99.1 for 56.0.0), and a PR that
+# upgrades DataFusion sets it to that release's channel. Nothing else changes
+# it. The components are the ones CI runs.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

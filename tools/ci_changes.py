@@ -81,6 +81,7 @@ RULES: list[tuple[str, str, str]] = [
     ("pyproject.toml", FULL, "build, packaging and test configuration"),
     ("pyrightconfig.json", FULL, "type-check configuration"),
     ("Cargo.lock", FULL, "lockfile"),
+    ("rust-toolchain.toml", FULL, "the compiler every build uses"),
     ("uv.lock", FULL, "lockfile"),
     (".github/workflows/**", FULL, "CI workflow"),
     ("tools/**", FULL, "CI and release tools"),

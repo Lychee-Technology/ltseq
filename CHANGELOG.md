@@ -12,6 +12,8 @@
 
 ### Changed
 
+- The Rust compiler is pinned in `rust-toolchain.toml` to the channel DataFusion 56.0.0 is built with, 1.99.1 (#473). CI, the release wheels and builds in a checkout use it, and the sdist ships the file, so a build from source through rustup installs and uses that compiler; a cargo without rustup ignores the file and needs Rust 1.95 or later, as before.
+
 - The distribution is named `ltseq`, the import name, instead of `py-ltseq` (#328). Its metadata states the MIT license, Lychee Technology Inc. as author, classifiers, keywords and project URLs. The sdist carries only what a build needs: the Rust sources and lockfile, the Python package, the license, README and CHANGELOG. Cargo declares `rust-version = "1.95"`, DataFusion 56's floor.
 
 - `group_ordered()` no longer slows down superlinearly over a `string_view` column, such as a Parquet string column, in small batches (#338). Arrow concatenates view arrays by keeping every input's data buffers, so each sort and window of the group pipeline multiplied the buffers a batch referenced; `filter(...).flatten()` on 100 Parquet rows at batch size 1 did not finish. The group windows now run over `large_string`/`large_binary` copies and cast back, so results keep their types; the grouping lambda still reads the view types, so its keys are those `derive` computes from the same lambda.

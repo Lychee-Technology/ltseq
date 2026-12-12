@@ -23,7 +23,7 @@ LTSeq supports Linux and macOS. On Windows, work inside [WSL2](https://learn.mic
 
 You need:
 
-- a stable Rust toolchain, 1.95 or later (`rust-version` in `Cargo.toml`), with `rustfmt` and `clippy`; [rustup](https://rustup.rs/) installs all three;
+- [rustup](https://rustup.rs/). `rust-toolchain.toml` pins the compiler CI and the release use (the one DataFusion's release is built with), and rustup installs it, with `rustfmt` and `clippy`, on the first cargo call in the checkout. Any Rust from 1.95 (`rust-version` in `Cargo.toml`) builds the crate, but another compiler's clippy and rustfmt can disagree with CI's;
 - Python 3.13 or 3.14;
 - [uv](https://docs.astral.sh/uv/).
 

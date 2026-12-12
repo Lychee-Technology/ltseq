@@ -18,7 +18,8 @@ and `Cargo.lock`. Since #472 the key hashes `Cargo.toml` with `Cargo.lock`:
 that PR set an opt-level for the dependencies in the dev profile, and under
 a key that ignored the manifest every run would have restored the old
 unoptimized artifacts as an exact hit, never saved, and rebuilt the
-dependencies.
+dependencies. Since #473 the key and the restore key also hash
+`rust-toolchain.toml`, which pins the compiler (below).
 
 The local experiments below show that a dependency-only cache, whether
 `rust-cache` or the same content saved by a short script, makes the entry
@@ -35,14 +36,16 @@ section is the measurement still to be made.
 decision. The GitHub measurement was not done under #439; it is tracked in
 #467 under EPIC #433.
 
-Leaving the cache as it is also keeps the two problems described next.
+Leaving the cache as it is also kept the two problems described next; #473
+has since fixed the first.
 
 ## What is wrong with the current cache
 
-**A compiler update makes the cache useless until `Cargo.lock` changes.**
-The key names the runner image, the Python version and the lockfile, not
-the compiler, and `dtolnay/rust-toolchain@stable` installs whatever stable
-is current, which changes every six weeks. Cargo puts the compiler version
+**A compiler update made the cache useless until `Cargo.lock` changed
+(fixed by #473).** When #439 measured, the key named the runner image, the
+Python version and the lockfile, not the compiler, and
+`dtolnay/rust-toolchain@stable` installed whatever stable was current,
+which changes every six weeks. Cargo puts the compiler version
 into every artifact's hash, so after an update the restored `target/` holds
 nothing it can reuse: on a `target/` built by rustc 1.97.1, a nightly
 `cargo clippy` rebuilt 265 of 265 units, in 62.5 s against 56 s with no
@@ -52,6 +55,16 @@ lockfile change, every run pays for the download and rebuilds every
 dependency anyway. When the lockfile does change, the restore key brings
 back the old compiler's artifacts, and the new entry carries them on as
 dead weight. Both candidates below key on the compiler.
+
+#473 pinned the compiler in `rust-toolchain.toml`, to the channel of the
+DataFusion release `Cargo.toml` pins, and CI installs exactly that
+(`tools/install_rust_toolchain.sh`). The compiler now changes only with
+that file, and the key hashes it, so a new compiler saves a new entry.
+The hash is in the restore key too: a new pin starts cold rather than
+restoring the old compiler's artifacts, so they are not carried on. A pin
+change comes with a DataFusion upgrade, which changes `Cargo.lock` as
+well, so it would have saved a new entry anyway; what the pin removes is
+the silent change between two commits.
 
 **Most of each entry is rebuilt in every run.** A fresh checkout gives
 every source file a new modification time, so cargo rebuilds `ltseq_core`
