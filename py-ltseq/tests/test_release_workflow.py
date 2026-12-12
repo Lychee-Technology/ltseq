@@ -156,3 +156,10 @@ def test_a_change_to_either_file_runs_the_release_on_its_pull_request():
     paths = top_level(RELEASE, "on")
     for name in ("release.yml", "release-platform.yml"):
         assert f"      - .github/workflows/{name}\n" in paths, name
+
+
+def test_a_change_to_what_the_quickstart_step_reads_runs_the_release():
+    # quickstart_smoke.py runs the README's code on the bundled CSV.
+    paths = top_level(RELEASE, "on")
+    for path in ("README.md", "examples/stock.csv", "tools/quickstart_smoke.py"):
+        assert f"      - {path}\n" in paths, path

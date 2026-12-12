@@ -107,8 +107,11 @@ t = t.sort("user_id", "event_time")
 
 ```python
 t = t.filter(lambda r: r.event_type == "click")
-t = t.derive(next_gap=lambda r: r.event_time.diff(1))
+t = t.derive(click_gap=lambda r: r.event_time.diff(1, partition_by="user_id"))
 ```
+
+Sorting puts each user's clicks together. `partition_by` makes the gap relative
+to the previous click **by that user**, so each user's first gap is NULL.
 
 ### Step 4: Use higher-level semantics when needed
 

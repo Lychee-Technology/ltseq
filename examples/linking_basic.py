@@ -4,6 +4,8 @@ Phase 8: Basic Linking Example
 Demonstrates simple foreign key relationship between orders and products.
 """
 
+from pathlib import Path
+
 from ltseq import LTSeq
 
 
@@ -14,8 +16,9 @@ def main():
 
     # Load tables
     print("\n1. Loading tables...")
-    orders = LTSeq.read_csv("examples/orders.csv")
-    products = LTSeq.read_csv("examples/products.csv")
+    data_dir = Path(__file__).resolve().parent
+    orders = LTSeq.read_csv(str(data_dir / "orders.csv"))
+    products = LTSeq.read_csv(str(data_dir / "products.csv"))
 
     print("\nOrders table:")
     orders.show(3)

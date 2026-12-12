@@ -9,6 +9,8 @@ refuses an index whose files differ from the tested ones.
 
 import hashlib
 import importlib.util
+import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -32,6 +34,29 @@ def test_readme_installation_installs_what_the_quickstart_needs():
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert quickstart_smoke.install_requirement(readme) == "ltseq[pandas]"
     assert "to_pandas()" in quickstart_smoke.quickstart_code(readme)
+
+
+def test_readme_python_blocks(tmp_path, monkeypatch):
+    """Each example must run as copied, with only the advertised input."""
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"^```python\n(.*?)^```", readme, re.M | re.S)
+    quickstart = quickstart_smoke.quickstart_code(readme)
+    assert quickstart in blocks
+    for index, code in enumerate(blocks, 1):
+        directory = tmp_path / str(index)
+        directory.mkdir()
+        shutil.copy(REPO_ROOT / "examples" / "stock.csv", directory)
+        monkeypatch.chdir(directory)
+        namespace = {}
+        exec(compile(code, f"README.md (block {index})", "exec"), namespace)
+        if code == quickstart:
+            df = namespace["df"]
+            assert list(df.columns) == quickstart_smoke.COLUMNS
+            assert df.date.astype(str).tolist() == [
+                "2026-01-02", "2026-01-04", "2026-01-06", "2026-01-08"
+            ]
+            assert df.price_change.tolist() == [2, 3, 2, 3]
+            assert df.ma_5.tolist() == pytest.approx([101, 101.75, 103.4, 105.4])
 
 
 @pytest.mark.parametrize(

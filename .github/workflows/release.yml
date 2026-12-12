@@ -41,6 +41,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - README.md
+      - examples/stock.csv
       - tools/quickstart_smoke.py
       - tools/pending_uploads.py
       - .github/workflows/release.yml
