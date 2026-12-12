@@ -336,16 +336,33 @@ def check_consumers(t: LTSeq, pipeline: Pipeline, ref: pd.DataFrame, tmp_path: P
         assert_rows(counted, ref.assign(n=np.arange(1, len(ref) + 1)), "fold")
 
 
-def test_readme_quickstart_at_scale(engine_layout, tmp_path, monkeypatch):
-    """Run the published code itself on shuffled data, past the #311 threshold."""
-    rows = input_rows(100_000).select(["date", "close"])
+def check_readme_quickstart(row_count: int, tmp_path: Path, monkeypatch) -> None:
+    """Run the published code itself on shuffled data against the pandas reference."""
+    rows = input_rows(row_count).select(["date", "close"])
     monkeypatch.chdir(tmp_path)
     pacsv.write_csv(rows, "stock.csv")
     code = quickstart_code(README.read_text(encoding="utf-8"))
     namespace = {}
     exec(compile(code, "README.md (Quick Start)", "exec"), namespace)
     expected = quickstart_reference(rows.to_pandas()).reset_index(drop=True)
+    assert len(expected) > 0
     pd.testing.assert_frame_equal(namespace["df"], expected, rtol=1e-12, atol=0)
+
+
+def test_readme_quickstart(engine_layout, tmp_path, monkeypatch):
+    """Every layout, at a size where one-row batches stay cheap (#531)."""
+    check_readme_quickstart(1_000, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("partitions", [1, 2, 2 * CPUS], ids=["p1", "p2", "p2xcpu"])
+def test_readme_quickstart_at_scale(partitions, engine_config, tmp_path, monkeypatch):
+    """100,000 rows, past the #311 threshold, at the default batch size.
+
+    Sorting 100,000 one-row batches took 17 minutes in one test (#531), so the
+    small batch sizes run in `test_readme_quickstart`.
+    """
+    engine_config(target_partitions=partitions)
+    check_readme_quickstart(100_000, tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("name", list(PIPELINES))
