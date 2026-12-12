@@ -4,6 +4,8 @@ Phase 8: Join Types Example
 Demonstrates all four join types: INNER, LEFT, RIGHT, FULL
 """
 
+from pathlib import Path
+
 from ltseq import LTSeq
 
 
@@ -13,8 +15,9 @@ def main():
     print("=" * 70)
 
     # Load tables
-    orders = LTSeq.read_csv("examples/orders.csv")
-    products = LTSeq.read_csv("examples/products.csv")
+    data_dir = Path(__file__).resolve().parent
+    orders = LTSeq.read_csv(str(data_dir / "orders.csv"))
+    products = LTSeq.read_csv(str(data_dir / "products.csv"))
 
     print("\nOrders table:")
     orders.show(8)

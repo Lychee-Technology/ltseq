@@ -9,7 +9,17 @@ This module demonstrates advanced linking patterns introduced in:
 These examples show how to work with linked tables without explicit materialization.
 """
 
+from pathlib import Path
+
 from ltseq import LTSeq
+
+DATA_DIR = Path(__file__).resolve().parent
+
+
+def load_tables():
+    orders = LTSeq.read_csv(str(DATA_DIR / "orders.csv"))
+    products = LTSeq.read_csv(str(DATA_DIR / "products.csv"))
+    return orders, products
 
 
 def phase_10_filter_on_linked_columns():
@@ -23,9 +33,7 @@ def phase_10_filter_on_linked_columns():
     print("PHASE 10: Filtering on Linked Columns")
     print("=" * 60)
 
-    # Load tables
-    orders = LTSeq.read_csv("examples/orders.csv")
-    products = LTSeq.read_csv("examples/products.csv")
+    orders, products = load_tables()
 
     # Create linked table
     linked = orders.link(
@@ -66,9 +74,7 @@ def phase_11_select_from_linked_columns():
     print("PHASE 11: Selecting from Linked Columns")
     print("=" * 60)
 
-    # Load tables
-    orders = LTSeq.read_csv("examples/orders.csv")
-    products = LTSeq.read_csv("examples/products.csv")
+    orders, products = load_tables()
 
     # Create linked table
     linked = orders.link(
@@ -111,9 +117,8 @@ def phase_9_chained_linking():
     print("=" * 60)
 
     # Load all three tables
-    orders = LTSeq.read_csv("examples/orders.csv")
-    products = LTSeq.read_csv("examples/products.csv")
-    categories = LTSeq.read_csv("examples/categories.csv")
+    orders, products = load_tables()
+    categories = LTSeq.read_csv(str(DATA_DIR / "categories.csv"))
 
     print("\n1. Link orders → products:")
     linked1 = orders.link(
@@ -154,8 +159,7 @@ def phase_13_aggregate_linked_data():
     print("=" * 60)
 
     # Load tables
-    orders = LTSeq.read_csv("examples/orders.csv")
-    products = LTSeq.read_csv("examples/products.csv")
+    orders, products = load_tables()
 
     # Create linked table
     linked = orders.link(
@@ -186,8 +190,7 @@ def comparison_manual_vs_transparent():
     print("Manual vs Transparent Materialization")
     print("=" * 60)
 
-    orders = LTSeq.read_csv("examples/orders.csv")
-    products = LTSeq.read_csv("examples/products.csv")
+    orders, products = load_tables()
 
     # Manual (old way - still works)
     print("\n1. MANUAL materialization:")

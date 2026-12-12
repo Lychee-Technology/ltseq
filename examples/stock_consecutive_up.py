@@ -2,17 +2,16 @@
 """
 Consecutive Up Days Example (>= 9.5% for 3+ days)
 
-Data source: stock.csv
-- Multi-stock schema: CODE, DT, CL
-- Single-stock schema: date, price
+Data source: StockRecords.csv (CODE, DT, CL)
 """
 
 import csv
+from pathlib import Path
 
 from ltseq import LTSeq
 from ltseq.expr import if_else
 
-DATA_PATH: str = "StockRecords.csv"
+DATA_PATH = str(Path(__file__).resolve().with_name("StockRecords.csv"))
 THRESHOLD = 0.095
 
 
@@ -90,9 +89,7 @@ def main() -> None:
         codes.show()
         return
 
-    raise ValueError(
-        "stock.csv must contain either CODE/DT/CL or date/price columns."
-    )
+    raise ValueError("StockRecords.csv must contain CODE, DT and CL columns.")
 
 
 if __name__ == "__main__":
