@@ -67,7 +67,7 @@ This is a property of rows, not of batches: whether a guarded row's error is rai
 
 **Evaluation strategy.** These rules fix what is observed, not how it is computed. An execution MAY evaluate any expression on any row speculatively, in any order, batch or partition, including values the rules above do not demand, provided that every error from a value that is not demanded is suppressed and the results and errors are those the rules require. Evaluating under a selection mask, or carrying errors as values and raising only at demanded positions, are two ways to do this. So a rewrite may merge filters, reorder conjuncts, push a predicate into a scan or below a join, evaluate a projection before a filter, hoist a subexpression out of a `when` branch, or run a limit over parallel partitions, but where the moved expression can fail and its errors cannot be suppressed, the rewrite MUST NOT be applied.
 
-**Parity.** For the same plan and input, every execution path ([§21.2]) returns the same result, or raises an error from the same set (one failing demanded value's class and stage, above). An error MUST NOT appear, disappear or leave that set because a fast path was or was not taken.
+**Parity.** For the same plan and input, every execution path ([§21.2]) returns the same result, or raises an error from the same set (one failing demanded value's class and stage, above). An error MUST NOT appear, disappear or leave that set because a fast path was or was not taken. The one exception is an input that violates an order declared with `assume_sorted(..., check="none")`: what is computed from that table is unspecified and may differ between paths ([§9.5]). Where the rows satisfy the declaration, parity holds in full.
 
 ---
 
@@ -90,7 +90,7 @@ This is a property of rows, not of batches: whether a guarded row's error is rai
 
 ### 21.2 Fast paths
 
-An implementation MAY run any operation through specialized evaluators (linear scans, pre-sorted Parquet readers, hand-written pattern matchers). Every such path MUST produce the same values, types, row order and `sort_keys` as the general path for every input, and raise only errors the general path may raise ([§20.2]). A fast path that cannot guarantee this for an input MUST NOT be taken for it. Acceptance tests ([§24]) run the parity cases on every path.
+An implementation MAY run any operation through specialized evaluators (linear scans, pre-sorted Parquet readers, hand-written pattern matchers). Every such path MUST produce the same values, types, row order and `sort_keys` as the general path for every input, and raise only errors the general path may raise ([§20.2]); [§20.2]'s exception for an order declared with `check="none"` that the rows violate applies here too. A fast path that cannot guarantee this for an input MUST NOT be taken for it. Acceptance tests ([§24]) run the parity cases on every path.
 
 The general path is the reference for correctness. A specialized evaluator ships only when it passes the same parity tests (P5, F1) on every input it is taken for; one that fails is removed, or narrowed to the inputs it passes on, rather than its results accepted. Performance is recovered later under the same tests (M30), so v0.5 MAY ship with no specialized evaluator at all.
 
@@ -115,6 +115,7 @@ Previous: [Numeric, NULL and temporal semantics (§17–§19)](numeric-null-temp
 [§7.10]: schema-and-table-operations.md#710-value-level-edits-insert-delete-update
 [§8.7]: expressions.md#87-the-closed-method-set
 [§9.3]: ordering.md#93-order-requirements
+[§9.5]: ordering.md#95-assume_sorted
 [§10]: windows-and-grouping.md#10-windows-and-ordered-computation
 [§10.1]: windows-and-grouping.md#101-window-methods
 [§10.2]: windows-and-grouping.md#102-ranking-functions

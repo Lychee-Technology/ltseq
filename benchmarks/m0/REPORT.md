@@ -8,7 +8,9 @@ cell is in [results/](results/), and [README.md](README.md) says how to rerun
 them.
 
 Nothing here is a budget. Recording budgets is the owner's step (#251's third
-acceptance criterion), and the questions for it are at the end.
+acceptance criterion), and the questions for it are at the end. The owner
+answered them on 2026-12-11; the budgets and decisions are in
+[Deliverable U](../../docs/proposals/v0.5/review/history/m0-budget-closure.md).
 
 #306 added two kernels that the reassessment found unpriced ([#251
 comment](https://github.com/Lychee-Technology/ltseq/issues/251#issuecomment-6072922309)),

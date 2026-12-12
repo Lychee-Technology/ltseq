@@ -64,7 +64,7 @@ def read_parquet(cls, path: PathLike | Sequence[PathLike]) -> LTSeq
 ```
 
 - **Behavior.** Reads Parquet files. The schema is read from the footers at the call and MUST equal what `pyarrow.parquet.read_schema` reports for the first file, after the normalization of [§6.2]. Every file MUST have the same column names and types (`SchemaMismatchError` at the call).
-- **Order and schema.** Defined order: files in [§4.1] order, row groups in file order, rows in row-group order. `sort_keys` is `None` even when the file records `sorting_columns`; declare order with `assume_sorted` ([§9.5]), which validates it.
+- **Order and schema.** Defined order: files in [§4.1] order, row groups in file order, rows in row-group order. `sort_keys` is `None` even when the file records `sorting_columns`; declare order with `assume_sorted` ([§9.5]), which validates it at the level its `check` names.
 - **NULL and types.** Parquet nulls are NULL. Floating-point NaN stays NaN.
 - **Errors.** Path errors per [§4.1] at the call. A file that is not valid Parquet raises `LTSeqIOError` at the call (footer) or at execution (data pages).
 - **Example.** `quotes = LTSeq.read_parquet("data/quotes/")`
@@ -174,7 +174,7 @@ This list is complete. Every other method that returns an `LTSeq`, `NestedTable`
 | `fold` | Runs the Python callback over every row | Arbitrary Python cannot run inside the engine ([§10.7]) |
 | `collect` | Executes the whole plan | It is the snapshot API ([§5.2]) |
 
-Terminals: `count`, `is_sorted_by`, `to_arrow`, `to_pandas`, `to_dicts`, `to_batches`, `iter`, `__arrow_c_stream__`, `write_csv`, `write_parquet`, `show`, `pickle.dumps`, and `NestedTable.count`.
+Terminals: `count`, `is_sorted_by`, `to_arrow`, `to_pandas`, `to_dicts`, `to_batches`, `iter`, `__arrow_c_stream__`, `write_csv`, `write_parquet`, `show`, `pickle.dumps`, and `NestedTable.count`. One `is_sorted_by` call executes nothing: the one applied directly to an `assume_sorted(..., check="none")` for its keys ([§9.6]).
 
 <!-- v0.5-modular:footer -->
 
@@ -199,6 +199,7 @@ Previous: [Exports and object model (§2–§3)](public-surface.md) · [Index](.
 [§9]: ordering.md#9-ordering-contract
 [§9.1]: ordering.md#91-order-state
 [§9.5]: ordering.md#95-assume_sorted
+[§9.6]: ordering.md#96-is_sorted_by
 [§10.7]: windows-and-grouping.md#107-fold
 [§14.5]: aggregation.md#145-partition
 [§14.6]: aggregation.md#146-pivot

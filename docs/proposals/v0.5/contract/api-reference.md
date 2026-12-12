@@ -101,7 +101,8 @@ class LTSeq:
     def sort(self, *keys: str, descending: bool | Sequence[bool] = False,
              nulls_last: bool | Sequence[bool] = True) -> LTSeq: ...           # §9.4
     def assume_sorted(self, *keys: str, descending: bool | Sequence[bool] = False,
-                      nulls_last: bool | Sequence[bool] = True) -> LTSeq: ...  # §9.5
+                      nulls_last: bool | Sequence[bool] = True,
+                      check: L["stats", "full", "none"] = "stats") -> LTSeq: ...  # §9.5
     def is_sorted_by(self, *keys: str, descending: bool | Sequence[bool] = False,
                      nulls_last: bool | Sequence[bool] = True) -> bool: ...    # §9.6
     def head(self, n: SupportsIndex = 10) -> LTSeq: ...                        # §9.8
