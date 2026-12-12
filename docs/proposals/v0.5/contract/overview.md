@@ -63,7 +63,7 @@ It revises these ADRs; the review document gives the reasons:
 |---|---|
 | 0004 (lazy execution) | Revised: the streaming `Cursor`, `scan` and `scan_parquet` are removed, because readers are lazy and `to_batches` is the streaming scan ([§15.1]); the eager calls are listed in [§5.3]. |
 | 0005 (no materialization) | The eager-boundary inventory is replaced by [§5.3] and [§21.1]. |
-| 0006 (multi-path execution) | Kept, with two limits: a fast path is allowed only where its results, errors and stages equal the general path's ([§21.2], [§20.2]), and none relies on an order that has not been validated ([§9.5]). |
+| 0006 (multi-path execution) | Kept, with two limits: a fast path is allowed only where its results, errors and stages equal the general path's ([§21.2], [§20.2]), and none relies on an order that has not been validated, unless the caller declared it with `check="none"` ([§9.5]). |
 | 0008 (explicit sort metadata) | Revised. `assume_sorted` is validated instead of trusted unless the caller asks for `check="none"` ([§9.5]); sort keys MUST be column names, so a computed key is `derive`d first instead of sorting untracked ([§9.4]); NULL sorts last by default in both directions ([§9.4]). |
 | 0009 (metadata single source of truth) | Extended by the order model of [§9](ordering.md#9-ordering-contract): every table also carries an order state, and windows keep table order (#202). |
 | 0010 (four table types) | Replaced. Public types are `LTSeq`, `NestedTable` and `GroupBy`; `LinkedTable` and `PartitionedTable` are removed ([§3]). |

@@ -22,7 +22,7 @@ A budget below is the most the contract's version may cost against the same buil
 
 | # | Item | Decision | Budget | Contract |
 |---|---|---|---|---|
-| 1 | D7, M3 | `assume_sorted` takes `check`, with three levels: `"stats"`, the default, which keeps pruning; `"full"`, the rule D7 first applied; `"none"`, where the caller vouches for the order | Full scan 1.8×. `"full"` on a sort-key lookup has no bound (156–604× measured), being opt-in. `"stats"` on that lookup is unmeasured (#528 E1) | [§9.5] rewritten; principle 9 gains a seventh exception ([§1.3]); O4, P2 |
+| 1 | D7, M3 | `assume_sorted` takes `check`, with three levels: `"stats"`, the default, which keeps pruning; `"full"`, the rule D7 first applied; `"none"`, where the caller vouches for the order | Full scan 1.8×. `"full"` on a sort-key lookup has no bound (156–604× measured), being opt-in. `"stats"` on that lookup is unmeasured (#528 E1) | [§9.5] rewritten, with the signature in [§22]; principle 9 gains a seventh exception ([§1.3]); [§9.1]'s `sort_keys` invariant and ADR 0006's row in [§1.4] are qualified for `"none"`; O4, P2, P6 and the scope of [§24.2] |
 | 2 | D10a, M16 | A sort, grouping or aggregate key is classified by its operand types, and one that cannot fail keeps today's pushdown. Proving more keys infallible from statistics is deferred | None where the key cannot fail by type. No bound where it can; users filter first (#528 E2) | None: [§20.2] already forbids only a rewrite that leaves a fallible key unevaluated |
 | 3 | D10, M16 | Errors are kept as masks (the report's `errors` strategy) | Within noise without failing rows; 1.6× with them, for one `&` or `\|`. Nesting is priced as M16's first step (#528 E3) | None |
 | 4 | OD-W, M4 and M13 | Window statistics stay exact, rounded once. Statistics over many groups get no budget exception; a leaner accumulator comes first | Rolling `sum` 1.3×, `mean` 2.3×, `std` 3.8×, to be lowered by a cheaper exact finish (#528 E4). Global `var`, `std`, `cov`, `corr` 2.0×; `sum` and `mean` 4.1×, about 12 ms per 10M rows. Few groups 1.9×. Many groups undecided (#528 E5) | None: [§14.2] is kept |
@@ -38,9 +38,11 @@ A budget below is the most the contract's version may cost against the same buil
 
 **What the default still guarantees.** Every operation above the declaration other than such a filter receives rows that are in the declared order, or the execution raises. A window, an ordered grouping or an as-of join therefore never computes over rows out of order, which is the harm validation exists to prevent. What the default gives up is the report of a violation that lies wholly among rows the filter removes.
 
-**Row-group statistics recover part of that, on every path.** The owner chose the variant that also checks skipped row groups through their statistics. To keep parity it is stated for every row group of the scan, read or not: the footers are read anyway, and a rule about "the skipped ones" would again depend on the path. It keeps [§9.5]'s own example raising: row groups `[1, 5]` and `[3, 7]` under `filter(r.x >= 6)` fail because 3 sorts before 5, with pruning on or off. Only exact bounds count. A truncated string bound is a bound, not a value of the group, and comparing two of them proves nothing; a float column's statistics omit NaN ([§18]), and LTSeq already discards them as unreliable. For those keys, for a file written without statistics and for a table from memory, the default checks the passing rows only.
+**Row-group statistics recover part of that, on every path.** The owner chose the variant that also checks skipped row groups through their statistics. To keep parity it is stated for every row group of the scan, read or not: the footers are read anyway, and a rule about "the skipped ones" would again depend on the path. It keeps [§9.5]'s own example raising: row groups `[1, 5]` and `[3, 7]` under `filter(r.x >= 6)` fail because 3 sorts before 5, with pruning on or off. The check applies only to a declaration made directly on `read_parquet`: after a filter, a `derive` of the key, a `reverse` or a `sort`, the footers describe other rows, and checking them would raise on tables that are in order. The comparison is stated per direction, on the group's first and last bound in the declared order, and passes over empty groups and groups without exact bounds. Only exact bounds count. A truncated string bound is a bound, not a value of the group, and comparing two of them proves nothing; a float column's statistics omit NaN ([§18]), and LTSeq already discards them as unreliable. For those keys, for a file written without statistics and for a table from memory, the default checks the passing rows only.
 
-**`"none"` is a seventh exception to principle 9, stated as one.** It is the only place where the contract lets a caller trade principle 1 (no silent wrong results) for speed: over data that violates the keys, an operation that depends on the order returns an unspecified result and nothing reports it. The owner asked for it for callers who know their data is sorted. It is not the default, and the exception is confined to data that breaks what the caller vouched for.
+**The statistics check makes an error depend on how violating rows are stored, and the contract now says so.** Two row groups can raise where the same rows in one row group, in memory after `collect()`, or after a pickle round trip pass. That is the price of the variant the owner chose, and it has one direction only: statistics report a violation the rows contain and never one they do not, so over rows that satisfy the keys nothing depends on layout. P2 (staged parity) and P6 (splitting into files) each allow this one difference; neither is weakened for valid data.
+
+**`"none"` is a seventh exception to principle 9, stated as one.** It is the only place where the contract lets a caller trade principle 1 (no silent wrong results) for speed: over rows that violate the keys, the result of every operation applied to the declared table is unspecified and nothing reports it. [§9.5] does not list operations that are safe there. A list would have to name every place an execution may use the order (a removed `sort`, a streamed `asof_join`, a one-pass `group_by`, `distinct` or join), and it would bind the optimizer to it on every path; "everything above the declaration" is the only boundary an implementer can apply without one. Three things stay fixed: the declared table reads back as stored, schemas hold, and `is_sorted_by` reads rows and never answers from the declaration, so a caller can still check. `sort_keys` reports the declaration, which is why [§9.1]'s invariant, ADR 0006's row and the properties of [§24.2] now except this case; [§24.2] excludes it once, for every property, instead of in P2, P3, P5 and P7 separately. The owner asked for the level for callers who know their data is sorted. It is not the default, and the exception is confined to data that breaks what the caller vouched for.
 
 **`"full"` stays because it is the only level that reports every violation an execution reads past.** It is D7 as first applied, and its cost is the report's measurement 5: 156 to 604 times today's time on a repeated lookup by the sort key. A caller who needs that guarantee asks for it.
 
@@ -56,6 +58,7 @@ A budget below is the most the contract's version may cost against the same buil
 - The `"stats"` level has no prototype. Its rule was checked against [§9.5]'s example and the cases now in O4 by reasoning only.
 - The shared byte budget of decision 5 was not measured: the prototype bounds each unit separately.
 - Every `[§N]` reference in the modules this pass changed resolves to a heading.
+- The review of this record's pull request (#529, 2026-12-12) found the first wording of [§9.5] inconsistent with O4, P2, P3, P5, P6, P7, [§9.1] and ADR 0006's row, and its statistics comparison wrong for a descending key. The text above and the contract are as corrected.
 
 ### Earlier records this pass changes
 
@@ -66,7 +69,7 @@ A budget below is the most the contract's version may cost against the same buil
 
 ### Open
 
-- **The default level's cost and its statistics rule** (#528 E1). The rule for several keys, descending keys and NULL placement is stated for the first key only, and a filter separated from the declaration by a `select` prunes nothing. Both should be revisited with a prototype.
+- **The default level's cost and its statistics rule** (#528 E1). The statistics rule covers the first key only and a declaration made directly on `read_parquet`, and a filter separated from the declaration by a `select` prunes nothing. Both should be revisited with a prototype.
 - **Experiments the budgets wait for** (#528): the shared read-ahead budget, nested error masks, a fallible sort key, a cheaper exact finish, a leaner accumulator for many groups, dictionary and run-end-encoded columns, windowed quantiles. A result above its budget comes back to the owner before the item continues.
 - **Measurements M0 never covered** (#528, second list), among them the cost of a join that keeps left order ([§12.1]) and of the commitments together.
 - Every row is a specification until its M item implements it.
@@ -82,12 +85,16 @@ Previous: [Temporal follow-ups (T)](temporal-follow-up-closure.md) · [Index](..
 <!-- v0.5-modular:links -->
 
 [§1.3]: ../../contract/overview.md#13-design-principles
+[§1.4]: ../../contract/overview.md#14-relation-to-earlier-decisions
+[§9.1]: ../../contract/ordering.md#91-order-state
 [§9.5]: ../../contract/ordering.md#95-assume_sorted
 [§12.1]: ../../contract/joins-and-sets.md#121-join
 [§14.2]: ../../contract/aggregation.md#142-aggregate-expressions
 [§18]: ../../contract/numeric-null-temporal.md#18-null-nan-and-boolean-logic
 [§20.2]: ../../contract/errors-and-performance.md#202-stages
 [§21.1]: ../../contract/errors-and-performance.md#211-materialization
+[§22]: ../../contract/api-reference.md#22-complete-canonical-api-reference
+[§24.2]: ../../contract/acceptance.md#242-properties
 [Deliverable D]: ../decisions.md#d-decisions-on-the-eleven-open-semantic-issues
 [Deliverable G]: ../impact-map.md#g-implementation-impact-map
 [Deliverable J]: review-gate.md#j-api-review-gate
