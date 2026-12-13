@@ -15,12 +15,13 @@ each row. Its Rust core builds lazy query plans with Apache DataFusion, which
 executes them on Apache Arrow batches. In the example below, `to_pandas()`
 runs the plan and returns the result.
 
-The three launch demos are [drafts in #330](https://github.com/Lychee-Technology/ltseq/issues/330).
-Expand the matching demo there to see its code:
+Three launch demos in [`examples/launch`](https://github.com/Lychee-Technology/ltseq/tree/main/examples/launch)
+show what the declared order is for. Each page shows the demo's output and
+its pandas, Polars or SQL equivalent, and says where LTSeq is no better:
 
-- [Demo B: sessions and a view → cart → order funnel](https://github.com/Lychee-Technology/ltseq/issues/330#:~:text=Demo%20B)
-- [Demo A: returns, rolling averages and drawdown per symbol](https://github.com/Lychee-Technology/ltseq/issues/330#:~:text=Demo%20A)
-- [Demo C: top pages, sessions and a funnel on a sorted Parquet click log](https://github.com/Lychee-Technology/ltseq/issues/330#:~:text=Demo%20C)
+- [Demo B: sessions and a view → cart → order funnel](https://github.com/Lychee-Technology/ltseq/blob/main/examples/launch/event_sequences.md)
+- [Demo A: returns, rolling averages and drawdown per symbol](https://github.com/Lychee-Technology/ltseq/blob/main/examples/launch/time_series.md)
+- [Demo C: top pages, sessions and a funnel on a sorted Parquet click log](https://github.com/Lychee-Technology/ltseq/blob/main/examples/launch/sequence_workload.md)
 
 ## Quick Start
 
