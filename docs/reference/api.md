@@ -811,7 +811,7 @@ Names starting with `_`, and dunder methods other than operators and container o
 
 ## Stub mismatches
 
-Where the shipped `.pyi` stubs and the runtime disagree, the runtime is what runs and this page describes it. Each mismatch below is recorded in `api.toml`, with why, and left for the stub work of #146; the test fails on any mismatch not recorded there, and on a recorded one that is gone.
+Where the shipped `.pyi` stubs and the runtime disagree, the runtime is what runs and this page describes it. Each mismatch below is recorded in `api.toml`, with why, and left for the stub work of #146; the test fails on any mismatch not recorded there, and on a recorded one that is gone. The comparison covers each parameter's name, kind and order and whether it has a default; any default value a stub states (`...` states none), which must equal the runtime's; and, for each `@overload`, the calls it allows, which the runtime signature must accept.
 
 | Name | Mismatch | Detail | Why |
 |---|---|---|---|

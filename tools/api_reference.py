@@ -396,24 +396,146 @@ _STUB_KINDS = {
 }
 
 
-def stub_parameters(node: ast.FunctionDef, drop_first: bool) -> list[tuple[str, inspect._ParameterKind, bool]]:
-    """(name, kind, has_default) of a stub def's parameters."""
+def _stub_parameters_with_defaults(
+    node: ast.FunctionDef, drop_first: bool
+) -> list[tuple[str, inspect._ParameterKind, ast.expr | None]]:
+    """(name, kind, default node or None) of a stub def's parameters.
+
+    A parameter named ``__x`` (two leading underscores, not a dunder) among the
+    leading positional ones is positional-only, the pre-PEP 570 spelling that
+    typing still honors (PEP 484).
+    """
     a = node.args
     positional = a.posonlyargs + a.args
     defaults = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
-    out: list[tuple[str, inspect._ParameterKind, bool]] = []
+    out: list[tuple[str, inspect._ParameterKind, ast.expr | None]] = []
+    legacy_posonly = True
     for i, arg in enumerate(positional):
-        kind = _STUB_KINDS["posonlyargs"] if i < len(a.posonlyargs) else _STUB_KINDS["args"]
-        out.append((arg.arg, kind, defaults[i] is not None))
+        if i < len(a.posonlyargs):
+            kind = _STUB_KINDS["posonlyargs"]
+        else:
+            first_self = drop_first and i == 0 and arg.arg in ("self", "cls")
+            dunder_free = arg.arg.startswith("__") and not arg.arg.endswith("__")
+            legacy_posonly = legacy_posonly and (first_self or dunder_free)
+            kind = (
+                _STUB_KINDS["posonlyargs"] if legacy_posonly and dunder_free else _STUB_KINDS["args"]
+            )
+        out.append((arg.arg, kind, defaults[i]))
     if a.vararg:
-        out.append((a.vararg.arg, inspect.Parameter.VAR_POSITIONAL, False))
+        out.append((a.vararg.arg, inspect.Parameter.VAR_POSITIONAL, None))
     for arg, default in zip(a.kwonlyargs, a.kw_defaults):
-        out.append((arg.arg, inspect.Parameter.KEYWORD_ONLY, default is not None))
+        out.append((arg.arg, inspect.Parameter.KEYWORD_ONLY, default))
     if a.kwarg:
-        out.append((a.kwarg.arg, inspect.Parameter.VAR_KEYWORD, False))
+        out.append((a.kwarg.arg, inspect.Parameter.VAR_KEYWORD, None))
     if drop_first and out and out[0][0] in ("self", "cls"):
         out = out[1:]
     return out
+
+
+def stub_parameters(node: ast.FunctionDef, drop_first: bool) -> list[tuple[str, inspect._ParameterKind, bool]]:
+    """(name, kind, has_default) of a stub def's parameters."""
+    return [(name, kind, default is not None) for name, kind, default in _stub_parameters_with_defaults(node, drop_first)]
+
+
+_NOT_GIVEN = object()
+
+
+def _concrete_default(node: ast.expr) -> object:
+    """The value a stub default states, ``_NOT_GIVEN`` for ``...`` (no value stated).
+
+    Raises ``ValueError`` for a default the check cannot evaluate (not a literal).
+    """
+    if isinstance(node, ast.Constant) and node.value is Ellipsis:
+        return _NOT_GIVEN
+    return ast.literal_eval(node)
+
+
+def _same_default(stub_value: object, runtime_value: object) -> bool:
+    # type() as well as ==: a stub `x=1` is not a runtime `x=True` or `x=1.0`.
+    return type(stub_value) is type(runtime_value) and stub_value == runtime_value
+
+
+def _default_problems(
+    stub_params: list[tuple[str, inspect._ParameterKind, ast.expr | None]],
+    runtime: dict[str, inspect.Parameter],
+    what: str,
+) -> list[str]:
+    """Each stated (non-``...``) stub default that differs from the runtime's."""
+    problems = []
+    for name, _, node in stub_params:
+        if node is None:
+            continue
+        try:
+            value = _concrete_default(node)
+        except ValueError:
+            problems.append(f"{what} default `{name}={ast.unparse(node)}` is not a literal the check can compare")
+            continue
+        if value is _NOT_GIVEN:
+            continue
+        param = runtime.get(name)
+        if param is None or param.default is inspect.Parameter.empty:
+            problems.append(f"{what} default `{name}={ast.unparse(node)}`, runtime has none")
+        elif not _same_default(value, param.default):
+            problems.append(f"{what} default `{name}={ast.unparse(node)}`, runtime `{name}={param.default!r}`")
+    return problems
+
+
+_ARG = object()
+
+
+def _overload_calls(
+    params: list[tuple[str, inspect._ParameterKind, ast.expr | None]],
+) -> list[tuple[str, tuple, dict]]:
+    """Representative calls an overload accepts: (description, args, kwargs).
+
+    The fewest arguments; every argument by keyword where the overload allows it;
+    every argument by position where it allows it (plus one extra positional and
+    one extra keyword argument when it takes ``*args`` / ``**kwargs``).
+    """
+    P = inspect.Parameter
+    required = [(n, k) for n, k, d in params if d is None and k not in (P.VAR_POSITIONAL, P.VAR_KEYWORD)]
+    minimal = (
+        tuple(_ARG for _, k in required if k in (P.POSITIONAL_ONLY, P.POSITIONAL_OR_KEYWORD)),
+        {n: _ARG for n, k in required if k is P.KEYWORD_ONLY},
+    )
+    by_keyword = (
+        tuple(_ARG for _, k, _ in params if k is P.POSITIONAL_ONLY),
+        {n: _ARG for n, k, _ in params if k in (P.POSITIONAL_OR_KEYWORD, P.KEYWORD_ONLY)},
+    )
+    positional = [_ARG for _, k, _ in params if k in (P.POSITIONAL_ONLY, P.POSITIONAL_OR_KEYWORD)]
+    if any(k is P.VAR_POSITIONAL for _, k, _ in params):
+        positional.append(_ARG)
+    keywords = {n: _ARG for n, k, _ in params if k is P.KEYWORD_ONLY}
+    if any(k is P.VAR_KEYWORD for _, k, _ in params):
+        keywords["_overload_extra_keyword"] = _ARG
+    by_position = (tuple(positional), keywords)
+
+    def show(args: tuple, kwargs: dict) -> str:
+        return "(" + ", ".join(["arg"] * len(args) + [f"{n}=arg" for n in kwargs]) + ")"
+
+    calls = []
+    for args, kwargs in (minimal, by_keyword, by_position):
+        text = show(args, kwargs)
+        if text not in [c[0] for c in calls]:
+            calls.append((text, args, kwargs))
+    return calls
+
+
+def _overload_problems(
+    runtime: list[inspect.Parameter], node: ast.FunctionDef, drop_first: bool
+) -> list[str]:
+    """How one overload's calls disagree with the runtime signature."""
+    params = _stub_parameters_with_defaults(node, drop_first)
+    shown = _describe([(n, k, d is not None) for n, k, d in params])
+    signature = inspect.Signature(runtime)
+    problems = []
+    for text, args, kwargs in _overload_calls(params):
+        try:
+            signature.bind(*args, **kwargs)
+        except TypeError as exc:
+            problems.append(f"overload {shown} allows the call {text}, the runtime refuses it ({exc})")
+    problems += _default_problems(params, {p.name: p for p in runtime}, f"overload {shown}")
+    return problems
 
 
 def _describe(params: list[tuple[str, inspect._ParameterKind, bool]]) -> str:
@@ -436,7 +558,8 @@ def _describe(params: list[tuple[str, inspect._ParameterKind, bool]]) -> str:
 @dataclass(frozen=True)
 class Mismatch:
     member: str  # e.g. "LTSeq.sort", "ltseq.gcd"
-    kind: str  # "signature", "kind", "missing-in-stub", "stub-only", "no-stub-class", "stub-export", "runtime-export"
+    kind: str  # "signature", "default", "overload", "kind", "missing-in-stub", "stub-only", "no-stub-class",
+    # "stub-export", "runtime-export"
     detail: str
 
 
@@ -449,18 +572,29 @@ def compare_member(qualname: str, kind: Kind, obj: object, stub: StubDef | None)
         return []
     if runtime_kind != stub_kind:
         return [Mismatch(qualname, "kind", f"runtime {kind.value}, stub {stub.kind.value}")]
-    if kind is Kind.PROPERTY or stub.node is None:
+    if kind is Kind.PROPERTY or (stub.node is None and not stub.overloads):
         return []
     runtime = runtime_parameters(obj, kind)
     if runtime is None:
         return []
-    got = [(p.name, p.kind, p.default is not inspect.Parameter.empty) for p in runtime]
-    want = stub_parameters(stub.node, drop_first=kind in (Kind.METHOD, Kind.PROPERTY, Kind.CLASSMETHOD))
-    if kind is Kind.CLASSMETHOD and got and got[0][0] == "cls":
-        got = got[1:]
-    if got != want:
-        return [Mismatch(qualname, "signature", f"runtime {_describe(got)}, stub {_describe(want)}")]
-    return []
+    if kind is Kind.CLASSMETHOD and runtime and runtime[0].name == "cls":
+        runtime = runtime[1:]
+    drop_first = kind in (Kind.METHOD, Kind.PROPERTY, Kind.CLASSMETHOD)
+    found: list[Mismatch] = []
+    if stub.node is not None:
+        got = [(p.name, p.kind, p.default is not inspect.Parameter.empty) for p in runtime]
+        want = stub_parameters(stub.node, drop_first=drop_first)
+        if got != want:
+            return [Mismatch(qualname, "signature", f"runtime {_describe(got)}, stub {_describe(want)}")]
+        problems = _default_problems(
+            _stub_parameters_with_defaults(stub.node, drop_first), {p.name: p for p in runtime}, "stub"
+        )
+        if problems:
+            found.append(Mismatch(qualname, "default", "; ".join(problems)))
+    problems = [p for o in stub.overloads for p in _overload_problems(runtime, o, drop_first)]
+    if problems:
+        found.append(Mismatch(qualname, "overload", "; ".join(problems)))
+    return found
 
 
 # --------------------------------------------------------------------------
@@ -976,7 +1110,10 @@ def render_api(model: Model) -> str:
     w("")
     w("Where the shipped `.pyi` stubs and the runtime disagree, the runtime is what runs and this page "
       "describes it. Each mismatch below is recorded in `api.toml`, with why, and left for the stub work "
-      "of #146; the test fails on any mismatch not recorded there, and on a recorded one that is gone.")
+      "of #146; the test fails on any mismatch not recorded there, and on a recorded one that is gone. "
+      "The comparison covers each parameter's name, kind and order and whether it has a default; any "
+      "default value a stub states (`...` states none), which must equal the runtime's; and, for each "
+      "`@overload`, the calls it allows, which the runtime signature must accept.")
     w("")
     w("| Name | Mismatch | Detail | Why |")
     w("|---|---|---|---|")

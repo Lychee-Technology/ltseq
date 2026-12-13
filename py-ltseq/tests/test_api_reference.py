@@ -8,7 +8,8 @@ package, its stubs, `docs/reference/api.toml` and the v0.5 inventory, and
 - a generated page is stale (regenerate with `python tools/api_reference.py`);
 - the reference misses a public name, lists one the package lacks, or leaves
   a baseline name of the v0.5 inventory unaccounted for;
-- the stubs and the runtime disagree anywhere `api.toml` does not record;
+- the stubs and the runtime disagree (parameters, a default value a stub
+  states, or a call an overload allows) anywhere `api.toml` does not record;
 - a name reached only through the expression catch-all stops working;
 - an example on the pages prints anything but its expected output;
 - a link on the pages, or on the entry pages that lead to them, is broken;
@@ -210,6 +211,84 @@ def test_parity_check_catches_a_signature_difference():
     assert [m.kind for m in found] == ["signature"]
     same = api_reference.StubDef("f", api_reference.Kind.METHOD, ast.parse("def f(self, a, b=...): ...").body[0])
     assert api_reference.compare_member("C.f", api_reference.Kind.METHOD, C.f, same) == []
+
+
+def _stub(source: str) -> "api_reference.StubDef":
+    """A StubDef from stub source: `@overload` defs become overloads, the other def the implementation."""
+    import ast
+
+    defs = api_reference._collect_defs(ast.parse(source).body, in_class=False)
+    assert len(defs) == 1
+    return next(iter(defs.values()))
+
+
+def _compare(stub_source: str, runtime) -> list[tuple[str, str]]:
+    found = api_reference.compare_member("f", api_reference.Kind.FUNCTION, runtime, _stub(stub_source))
+    return [(m.kind, m.detail) for m in found]
+
+
+def test_parity_check_compares_stated_stub_defaults():
+    """A stub that states a default must state the runtime's; `...` states none."""
+
+    def f(x=1):
+        pass
+
+    [(kind, detail)] = _compare("def f(x=2): ...", f)
+    assert kind == "default" and "x=2" in detail and "x=1" in detail
+    assert _compare("def f(x=1): ...", f) == []
+    assert _compare("def f(x=...): ...", f) == []
+    # Same value, other type: True == 1 in Python, but not as a default.
+    assert [k for k, _ in _compare("def f(x=True): ...", f)] == ["default"]
+    # A default the check cannot evaluate is reported, not passed.
+    assert [k for k, _ in _compare("def f(x=SOME.CONSTANT): ...", f)] == ["default"]
+
+    def g(*, flag=None):
+        pass
+
+    assert _compare("def f(*, flag=None): ...", g) == []
+    assert [k for k, _ in _compare("def f(*, flag=False): ...", g)] == ["default"]
+
+
+def test_parity_check_checks_overloads_without_an_implementation():
+    """Overload-only stubs: every call an overload allows must bind to the runtime."""
+
+    def f(x=1):
+        pass
+
+    [(kind, detail)] = _compare("@overload\ndef f(x, y): ...", f)
+    assert kind == "overload" and "(x, y)" in detail
+    assert _compare("@overload\ndef f(x): ...\n@overload\ndef f(): ...", f) == []
+    # A concrete default in an overload is compared too.
+    assert [k for k, _ in _compare("@overload\ndef f(x=2): ...", f)] == ["overload"]
+    # A keyword the runtime takes only by position.
+
+    def g(x, /):
+        pass
+
+    assert [k for k, _ in _compare("@overload\ndef f(x): ...", g)] == ["overload"]
+    assert _compare("@overload\ndef f(__x): ...", g) == []
+    # A required runtime parameter an overload leaves out.
+
+    def h(x, y):
+        pass
+
+    assert [k for k, _ in _compare("@overload\ndef f(x): ...", h)] == ["overload"]
+
+
+def test_parity_check_checks_overloads_next_to_an_implementation():
+    """The implementation can agree with the runtime while an overload does not."""
+
+    def f(*args, **kwargs):
+        pass
+
+    ok = "@overload\ndef f(__fn): ...\n@overload\ndef f(**kwargs): ...\ndef f(*args, **kwargs): ..."
+    assert _compare(ok, f) == []
+
+    def g(fn=None, /, **kwargs):
+        pass
+
+    bad = "@overload\ndef f(__fn, __other): ...\ndef f(fn=..., /, **kwargs): ..."
+    assert [k for k, _ in _compare(bad, g)] == ["overload"]
 
 
 # --------------------------------------------------------------------------
