@@ -1,0 +1,980 @@
+# The curated half of the installed-API reference (#327).
+#
+# tools/api_reference.py reads the package for names, signatures, defaults
+# and descriptions, and the v0.5 inventory for each name's v0.5 action. This
+# file holds only what neither can tell: which classes and namespaces are
+# public and how a user reaches them, which public-looking names are
+# internal, which names exist only through the expression catch-all, what was
+# removed since the review baseline, the stub mismatches left for #146, and
+# the examples. Edit it, then run `python tools/api_reference.py`.
+#
+# Visibility rule: on a namespace below, every name not starting with `_` is
+# public, and so are the protocol dunders listed in PROTOCOL_DUNDERS (the
+# operators, `__len__`, `__iter__`, `__getitem__`, `__arrow_c_stream__`, ...).
+# A public-looking name that is internal goes in [[exclude]] with its reason.
+# A class not listed here is internal; its module is not part of the API.
+
+# --------------------------------------------------------------------------
+# Namespaces, in page order. `inventory` gives the spellings the v0.5
+# inventory uses for a member, as `TEMPLATE` or `SECTION::TEMPLATE`.
+
+[[namespace]]
+id = "ltseq"
+title = "Module ltseq"
+object = "ltseq"
+reach = "`import ltseq` or `from ltseq import ...`; the names are `ltseq.__all__`, plus `__version__`"
+inventory = ["{name}", "ltseq.{name}"]
+extra = ["__version__"]
+
+[[namespace]]
+id = "ltseq.expr"
+title = "Module ltseq.expr"
+object = "ltseq.expr"
+minus = "ltseq"
+reach = "`from ltseq.expr import ...`; only the names of `ltseq.expr.__all__` that `ltseq` does not export are listed"
+inventory = ["{name}"]
+
+[[namespace]]
+id = "LTSeq"
+title = "LTSeq: the table"
+object = "ltseq:LTSeq"
+reach = "`t`, a table from `LTSeq.read_csv`, `read_parquet`, `from_dict`, `from_rows`, `from_arrow`, `from_pandas` or `ltseq.seq`"
+inventory = ["LTSeq.{name}"]
+intro = """
+Methods that return a table are lazy: they build a plan, and the terminals
+(`to_arrow`, `to_pandas`, `to_dicts`, `count`, `show`, the writers, ...)
+execute it. ADR 0005 lists the transforms that collect mid-plan.
+"""
+
+[[namespace]]
+id = "NestedTable"
+title = "NestedTable: ordered groups"
+object = "ltseq:NestedTable"
+reach = "the result of `t.group_ordered(...)`, `t.group_consecutive(...)` or `t.group_sorted(...)`"
+inventory = ["NestedTable.{name}"]
+
+[[namespace]]
+id = "FilterGroupProxy"
+title = "Group proxy in NestedTable.filter"
+object = "ltseq.grouping.proxies.filter_proxy:FilterGroupProxy"
+reach = "`g` in `nested.filter(lambda g: ...)`"
+inventory = ["Ordered grouping::g.{name}"]
+no_stub = true
+
+[[namespace]]
+id = "DeriveGroupProxy"
+title = "Group proxy in NestedTable.derive and agg"
+object = "ltseq.grouping.proxies.derive_proxy:DeriveGroupProxy"
+reach = "`g` in `nested.derive(lambda g: ...)` and `nested.agg(lambda g: ...)`"
+inventory = ["Ordered grouping::g.{name}"]
+no_stub = true
+
+[[namespace]]
+id = "GroupBy"
+title = "GroupBy: hash grouping"
+object = "ltseq:GroupBy"
+reach = "the result of `t.group_by(key)`"
+inventory = ["GroupBy.{name}"]
+
+[[namespace]]
+id = "GroupAggProxy"
+title = "Group proxy in agg"
+object = "ltseq.expr.proxy:GroupAggProxy"
+reach = "`g` in `t.group_by(...).agg(name=lambda g: ...)` and `t.agg(name=lambda g: ...)`; `g.<column>` is a column expression"
+
+[[namespace]]
+id = "LinkedTable"
+title = "LinkedTable: lazy prefix-aliased join"
+object = "ltseq:LinkedTable"
+reach = "the result of `t.link(...)`"
+inventory = ["LinkedTable.{name}"]
+
+[[namespace]]
+id = "PartitionedTable"
+title = "PartitionedTable: partitions by a computed key"
+object = "ltseq:PartitionedTable"
+reach = "the result of `t.partition(by=lambda r: ...)`"
+inventory = ["pt.{name}"]
+
+[[namespace]]
+id = "SQLPartitionedTable"
+title = "SQLPartitionedTable: partitions by columns"
+object = "ltseq.partitioning:SQLPartitionedTable"
+reach = "the result of `t.partition(\"col\", ...)`"
+inventory = ["pt.{name}"]
+
+[[namespace]]
+id = "Cursor"
+title = "Cursor: streaming batches"
+object = "ltseq.cursor:Cursor"
+reach = "the result of `LTSeq.scan(...)` or `LTSeq.scan_parquet(...)`"
+inventory = ["Cursor.{name}"]
+
+[[namespace]]
+id = "Expr"
+title = "Expr: every expression"
+object = "ltseq:Expr"
+reach = "any expression a lambda builds, such as `r.price * 2`; the expression classes below add to these"
+inventory = ["x.{name}", "r.col.{name}", "Expr.{name}"]
+intro = """
+An expression is captured, not evaluated: a lambda such as
+`lambda r: r.price > 10` builds a tree that the Rust core plans. Python's
+`and`, `or`, `not` and `if` cannot be captured; use `&`, `|`, `~` and
+`if_else` or `when`. `-x` and `x ** y` raise `NotImplementedError`.
+"""
+
+[[namespace]]
+id = "ColumnExpr"
+title = "ColumnExpr: a column"
+object = "ltseq:ColumnExpr"
+base = "ltseq:Expr"
+reach = "`r.<column>` in a row lambda"
+inventory = ["r.col.{name}", "x.{name}", "Expr.{name}"]
+intro = """
+Any other method name not starting with `_` is captured as a call by name
+and checked when the plan is built (the catch-all, `ColumnExpr.__getattr__`).
+The names the engine accepts that way are listed as *catch-all*.
+"""
+
+[[namespace]]
+id = "CallExpr"
+title = "CallExpr: a call result"
+object = "ltseq:CallExpr"
+base = "ltseq:Expr"
+reach = "the result of a call such as `r.v.shift(1)` or `r.v.rolling(3)`; like a column it captures other method names by the catch-all"
+inventory = ["rolling.{name}", "CallExpr.{name}", "r.col.{name}", "x.{name}", "Expr.{name}"]
+
+[[namespace]]
+id = "WindowExpr"
+title = "WindowExpr: a window"
+object = "ltseq.expr.types:WindowExpr"
+base = "ltseq:Expr"
+reach = "the result of `.over(...)` on a ranking or sequence function, such as `row_number().over(partition_by=r.g, order_by=r.t)`"
+inventory = ["WindowExpr.{name}", "Expr.{name}"]
+
+[[namespace]]
+id = "BinOpExpr"
+title = "BinOpExpr"
+object = "ltseq:BinOpExpr"
+base = "ltseq:Expr"
+reach = "the result of a binary operator such as `r.a + 1` or `r.a > 1`"
+inventory = ["Expr.{name}"]
+
+[[namespace]]
+id = "UnaryOpExpr"
+title = "UnaryOpExpr"
+object = "ltseq:UnaryOpExpr"
+base = "ltseq:Expr"
+reach = "the result of `~expr`"
+inventory = ["Expr.{name}"]
+
+[[namespace]]
+id = "LiteralExpr"
+title = "LiteralExpr"
+object = "ltseq.expr:LiteralExpr"
+base = "ltseq:Expr"
+reach = "`LiteralExpr(value)`, from `ltseq.expr`: a constant usable where an expression is expected"
+inventory = ["Expr.{name}"]
+
+[[namespace]]
+id = "LookupExpr"
+title = "LookupExpr"
+object = "ltseq.expr:LookupExpr"
+base = "ltseq:Expr"
+reach = "the result of `r.<column>.lookup(table, column)`"
+inventory = ["Expr.{name}"]
+
+[[namespace]]
+id = "StringAccessor"
+title = "String functions (.s)"
+object = "ltseq.expr.accessors:StringAccessor"
+reach = "`r.<column>.s` or its alias `r.<column>.str`"
+inventory = ["s.{name}"]
+
+[[namespace]]
+id = "TemporalAccessor"
+title = "Date and time functions (.dt)"
+object = "ltseq.expr.accessors:TemporalAccessor"
+reach = "`r.<column>.dt`"
+inventory = ["dt.{name}"]
+
+[[namespace]]
+id = "WhenChain"
+title = "Conditional chains"
+object = "ltseq.expr:WhenChain"
+reach = "the result of `when(cond, value)`, ended by `.otherwise(default)`"
+
+[[namespace]]
+id = "NestedSchemaProxy"
+title = "Linked-table proxy"
+object = "ltseq.expr:NestedSchemaProxy"
+reach = "`r.<alias>` in a lambda over a `LinkedTable`; `r.<alias>.<column>` is a column of the linked table"
+
+[[namespace]]
+id = "SchemaProxy"
+title = "Row proxy"
+object = "ltseq:SchemaProxy"
+reach = "`r` in a row lambda; `r.<column>` is a `ColumnExpr`"
+
+# --------------------------------------------------------------------------
+# Names reached only through the catch-all of ColumnExpr and CallExpr. The
+# package cannot list them, so they are listed here, and the test runs each.
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "shift"
+call = "shift(n=1, *, default=None, partition_by=None)"
+summary = "The value `n` rows earlier (later for negative `n`). A window in table order; needs a declared order (`sort` or `assume_sorted`)."
+smoke = "s.derive(out=lambda r: r.v.shift(1))"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "rolling"
+call = "rolling(window, *, partition_by=None)"
+summary = "A sliding window of the current row and the `window - 1` before it, closed by `.mean()`, `.sum()`, `.min()`, `.max()`, `.count()` or `.std()`. A window in table order; needs a declared order (`sort` or `assume_sorted`)."
+smoke = "s.derive(out=lambda r: r.v.rolling(2).mean())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "diff"
+call = "diff(n=1, *, partition_by=None)"
+summary = "The value minus the value `n` rows earlier. A window in table order; needs a declared order (`sort` or `assume_sorted`)."
+smoke = "s.derive(out=lambda r: r.v.diff())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "cum_sum"
+call = "cum_sum()"
+summary = "Running sum. A window in table order; needs a declared order (`sort` or `assume_sorted`)."
+smoke = "s.derive(out=lambda r: r.v.cum_sum())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "cum_min"
+call = "cum_min()"
+summary = "Running minimum. A window in table order; needs a declared order (`sort` or `assume_sorted`)."
+smoke = "s.derive(out=lambda r: r.v.cum_min())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "cum_max"
+call = "cum_max()"
+summary = "Running maximum. A window in table order; needs a declared order (`sort` or `assume_sorted`)."
+smoke = "s.derive(out=lambda r: r.v.cum_max())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "sum"
+call = "sum()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the sum."
+smoke = "t.agg(out=lambda g: g.v.sum())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "mean"
+call = "mean()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the mean."
+smoke = "t.agg(out=lambda g: g.v.mean())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "avg"
+call = "avg()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the mean, as `mean()`."
+smoke = "t.agg(out=lambda g: g.v.avg())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "min"
+call = "min()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the minimum."
+smoke = "t.agg(out=lambda g: g.v.min())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "max"
+call = "max()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the maximum."
+smoke = "t.agg(out=lambda g: g.v.max())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "count"
+call = "count()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the number of non-NULL values."
+smoke = "t.agg(out=lambda g: g.v.count())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "median"
+call = "median()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the median."
+smoke = "t.agg(out=lambda g: g.v.median())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "std"
+call = "std()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the sample standard deviation."
+smoke = "t.agg(out=lambda g: g.v.std())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "stddev"
+call = "stddev()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the sample standard deviation, as `std()`."
+smoke = "t.agg(out=lambda g: g.v.stddev())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "var"
+call = "var()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the sample variance."
+smoke = "t.agg(out=lambda g: g.v.var())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "variance"
+call = "variance()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the sample variance, as `var()`."
+smoke = "t.agg(out=lambda g: g.v.variance())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "first"
+call = "first()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the group's first value in table order; needs a declared order."
+smoke = "s.agg(out=lambda g: g.v.first())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "last"
+call = "last()"
+summary = "In an aggregation (`agg`, `group_by().agg`): the group's last value in table order; needs a declared order."
+smoke = "s.agg(out=lambda g: g.v.last())"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "percentile"
+call = "percentile(p)"
+summary = "In an aggregation (`agg`, `group_by().agg`): an approximate `p` quantile, `p` in [0, 1]."
+smoke = "t.agg(out=lambda g: g.v.percentile(0.5))"
+
+[[dynamic]]
+namespace = "ColumnExpr"
+name = "top_k"
+call = "top_k(k)"
+summary = "In an aggregation (`agg`, `group_by().agg`): the `k` largest values as one string, joined by `;`."
+smoke = "t.agg(out=lambda g: g.v.top_k(2))"
+
+[[dynamic]]
+namespace = "CallExpr"
+name = "mean"
+call = "mean()"
+summary = "Closes `rolling(window)`: the window's mean."
+smoke = "s.derive(out=lambda r: r.v.rolling(2).mean())"
+
+[[dynamic]]
+namespace = "CallExpr"
+name = "sum"
+call = "sum()"
+summary = "Closes `rolling(window)`: the window's sum."
+smoke = "s.derive(out=lambda r: r.v.rolling(2).sum())"
+
+[[dynamic]]
+namespace = "CallExpr"
+name = "min"
+call = "min()"
+summary = "Closes `rolling(window)`: the window's minimum."
+smoke = "s.derive(out=lambda r: r.v.rolling(2).min())"
+
+[[dynamic]]
+namespace = "CallExpr"
+name = "max"
+call = "max()"
+summary = "Closes `rolling(window)`: the window's maximum."
+smoke = "s.derive(out=lambda r: r.v.rolling(2).max())"
+
+[[dynamic]]
+namespace = "CallExpr"
+name = "count"
+call = "count()"
+summary = "Closes `rolling(window)`: the window's number of non-NULL values."
+smoke = "s.derive(out=lambda r: r.v.rolling(2).count())"
+
+[[dynamic]]
+namespace = "CallExpr"
+name = "std"
+call = "std()"
+summary = "Closes `rolling(window)`: the window's sample standard deviation."
+smoke = "s.derive(out=lambda r: r.v.rolling(2).std())"
+
+[[dynamic]]
+namespace = "CallExpr"
+name = "shift"
+call = "shift(n=1, *, default=None, partition_by=None)"
+summary = "Shifts a window's or call's result, as `ColumnExpr.shift`."
+smoke = "s.derive(out=lambda r: r.v.rolling(2).mean().shift(1))"
+
+[[dynamic]]
+namespace = "GroupAggProxy"
+name = "count"
+call = "count()"
+summary = "The number of rows in the group. `g.count` with no call is a column named `count`."
+smoke = "t.group_by('g').agg(out=lambda g: g.count())"
+
+# --------------------------------------------------------------------------
+# Inventory rows a name's spelling does not find (operators, chained forms).
+
+[[row]]
+member = "Expr.__add__"
+cell = "`a + b`, `a - b`, `a * b`"
+
+[[row]]
+member = "Expr.__radd__"
+cell = "`a + b`, `a - b`, `a * b`"
+
+[[row]]
+member = "Expr.__sub__"
+cell = "`a + b`, `a - b`, `a * b`"
+
+[[row]]
+member = "Expr.__rsub__"
+cell = "`a + b`, `a - b`, `a * b`"
+
+[[row]]
+member = "Expr.__mul__"
+cell = "`a + b`, `a - b`, `a * b`"
+
+[[row]]
+member = "Expr.__rmul__"
+cell = "`a + b`, `a - b`, `a * b`"
+
+[[row]]
+member = "Expr.__truediv__"
+cell = "`a / b`"
+
+[[row]]
+member = "Expr.__rtruediv__"
+cell = "`a / b`"
+
+[[row]]
+member = "Expr.__floordiv__"
+cell = "`a // b`"
+
+[[row]]
+member = "Expr.__rfloordiv__"
+cell = "`a // b`"
+
+[[row]]
+member = "Expr.__mod__"
+cell = "`a % b`"
+
+[[row]]
+member = "Expr.__rmod__"
+cell = "`a % b`"
+
+[[row]]
+member = "Expr.__pow__"
+cell = "`a ** b`"
+
+[[row]]
+member = "Expr.__rpow__"
+cell = "`a ** b`"
+
+[[row]]
+member = "Expr.__neg__"
+cell = "`-a`"
+
+[[row]]
+member = "Expr.__abs__"
+cell = "`abs(a)`"
+
+[[row]]
+member = "Expr.__eq__"
+cell = "`==`, `!=`"
+
+[[row]]
+member = "Expr.__ne__"
+cell = "`==`, `!=`"
+
+[[row]]
+member = "Expr.__lt__"
+cell = "`<`, `<=`, `>`, `>=`"
+
+[[row]]
+member = "Expr.__le__"
+cell = "`<`, `<=`, `>`, `>=`"
+
+[[row]]
+member = "Expr.__gt__"
+cell = "`<`, `<=`, `>`, `>=`"
+
+[[row]]
+member = "Expr.__ge__"
+cell = "`<`, `<=`, `>`, `>=`"
+
+[[row]]
+member = "Expr.__and__"
+cell = "`a & b`"
+
+[[row]]
+member = "Expr.__or__"
+cell = "`a \\| b`"
+
+[[row]]
+member = "Expr.__invert__"
+cell = "`~a`"
+
+[[row]]
+member = "Expr.__bool__"
+cell = "`bool(expr)`"
+
+[[row]]
+member = "ColumnExpr.s"
+cell = "`.s`"
+
+[[row]]
+member = "ColumnExpr.str"
+cell = "`.str`"
+
+[[row]]
+member = "ColumnExpr.dt"
+cell = "`.dt`"
+
+[[row]]
+member = "CallExpr.s"
+cell = "`.s`"
+
+[[row]]
+member = "CallExpr.str"
+cell = "`.str`"
+
+[[row]]
+member = "CallExpr.dt"
+cell = "`.dt`"
+
+[[row]]
+member = "CallExpr.over"
+cell = "`CallExpr.over(partition_by, order_by, descending, desc)`"
+
+[[row]]
+member = "NestedTable.__len__"
+cell = "`len(nested)`"
+
+[[row]]
+member = "LinkedTable.__len__"
+cell = "`len(linked)`"
+
+[[row]]
+member = "PartitionedTable.__getitem__"
+cell = "`pt[key]` / `__getitem__`"
+
+[[row]]
+member = "PartitionedTable.__iter__"
+cell = "`iter(pt)` / `__iter__`"
+
+[[row]]
+member = "PartitionedTable.__len__"
+cell = "`len(pt)`"
+
+[[row]]
+member = "SQLPartitionedTable.__getitem__"
+cell = "`pt[key]` / `__getitem__`"
+
+[[row]]
+member = "SQLPartitionedTable.__iter__"
+cell = "`iter(pt)` / `__iter__`"
+
+[[row]]
+member = "SQLPartitionedTable.__len__"
+cell = "`len(pt)`"
+
+[[row]]
+member = "Cursor.__iter__"
+cell = "`Cursor.__iter__` / `__next__`"
+
+[[row]]
+member = "Cursor.__next__"
+cell = "`Cursor.__iter__` / `__next__`"
+
+[[row]]
+member = "WhenChain.then"
+cell = "`when(c).then(v)`"
+
+# --------------------------------------------------------------------------
+# Public-looking names that are internal.
+
+[[exclude]]
+member = "ltseq.ltseq_core"
+reason = "The native extension module. Its stub types the boundary the Python layer calls (ADR 0012); the inventory renames it `_ltseq_core` in v0.5."
+
+[[exclude]]
+member = "LTSeq._repr_html_"
+reason = "Jupyter's display hook: notebooks call it, users do not. The inventory removes it in v0.5."
+
+# --------------------------------------------------------------------------
+# Names in the v0.5 inventory's "Current API" column that are not members:
+# Python builtins applied to a table, stub-only typing aliases, and names the
+# baseline referenced but never defined.
+
+[[not_a_name]]
+name = "len"
+reason = "the builtin; `len(t)` is `LTSeq.__len__`"
+
+[[not_a_name]]
+name = "iter"
+reason = "the builtin; `iter(t)` is `LTSeq.__iter__`"
+
+[[not_a_name]]
+name = "repr"
+reason = "the builtin; `repr(t)` is `LTSeq.__repr__`"
+
+[[not_a_name]]
+name = "abs"
+reason = "the builtin; `abs(a)` is `Expr.__abs__`"
+
+[[not_a_name]]
+name = "bool"
+reason = "the builtin; `bool(expr)` is `Expr.__bool__`"
+
+[[not_a_name]]
+name = "__getattr__"
+reason = "the catch-all of `ColumnExpr` and `CallExpr`, described in their sections"
+
+[[not_a_name]]
+name = "LTSeq.stateful_scan"
+reason = "removed from the package in 38f4176, before the baseline; only the stub still declares it (see Stub mismatches)"
+
+[[not_a_name]]
+name = "Compression"
+reason = "a typing alias that exists only in the stubs"
+
+[[not_a_name]]
+name = "JoinHow"
+reason = "a typing alias that exists only in the stubs"
+
+[[not_a_name]]
+name = "JoinStrategy"
+reason = "a typing alias that exists only in the stubs"
+
+[[not_a_name]]
+name = "AsofStrategy"
+reason = "a typing alias that exists only in the stubs"
+
+[[not_a_name]]
+name = "PivotAggFn"
+reason = "a typing alias that exists only in the stubs"
+
+[[not_a_name]]
+name = "DateDiffUnit"
+reason = "a typing alias that exists only in the stubs"
+
+[[not_a_name]]
+name = "to_cursor"
+reason = "referenced at the baseline but defined nowhere (inventory: a stale reference)"
+
+# --------------------------------------------------------------------------
+# v0.5 successors that exist here but cannot be called as v0.5 means them,
+# so the lifecycle column must not call them available.
+
+[[not_callable]]
+name = "Expr.__pow__"
+reason = "`x ** y` raises `NotImplementedError` in this package; use `power(x, y)` until v0.5."
+
+# --------------------------------------------------------------------------
+# Names removed since the v0.5 review baseline (3041b44). Migration only.
+
+[[removed]]
+member = "LTSeq.align"
+by = "#491 (#488, contract §13.2)"
+replacement = "Build the reference keys as a table and left-join onto it: `LTSeq.from_dict({\"k\": ref}).join(t, on=\"k\", how=\"left\")`, then sort by the key (or by a position column) to restore the order. See the CHANGELOG (Unreleased → Removed) and the example below."
+
+# --------------------------------------------------------------------------
+# Notes added to a name's description.
+
+[[note]]
+member = "ltseq.__version__"
+note = "The installed distribution's version, from its metadata (#328). The v0.5 inventory adds it (§2.1); it is already here."
+
+[[note]]
+member = "WhenChain.then"
+note = "`when(cond).then(value)` is the two-step spelling of `when(cond, value)`."
+
+[[note]]
+member = "ColumnExpr.over"
+note = "Always raises `ValueError`: call `.over()` on a ranking or sequence function, not on a bare column."
+
+[[note]]
+member = "LTSeq.sort"
+note = "Computed keys sort the rows but declare no order; see [known limitations](limitations.md#computed-sort-keys-declare-no-order)."
+
+[[note]]
+member = "LTSeq.assume_sorted"
+note = "The declaration is trusted, not checked; see [known limitations](limitations.md#assume_sorted-is-trusted)."
+
+[[note]]
+member = "LTSeq.head"
+note = "Without a declared order the rows returned need not be the first in file order; see [known limitations](limitations.md#head-slice-and-search_first-without-a-declared-order)."
+
+[[note]]
+member = "LTSeq.write_csv"
+note = "Atomic replacement has limits; see [known limitations](limitations.md#file-writers)."
+
+[[note]]
+member = "LTSeq.write_parquet"
+note = "Atomic replacement has limits; see [known limitations](limitations.md#file-writers)."
+
+[[note]]
+member = "LTSeq.fold"
+note = "Runs a Python callback per row on a materialized table: the slow path ADR 0005 records."
+
+# --------------------------------------------------------------------------
+# Stub mismatches, left for #146. The test requires this list to equal what
+# the generator finds, so a fixed mismatch has to be removed here too.
+
+[[stub_mismatch]]
+member = "CallExpr.first"
+kind = "stub-only"
+reason = "Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).first()` with `ValueError` (see known limitations)."
+
+[[stub_mismatch]]
+member = "CallExpr.last"
+kind = "stub-only"
+reason = "Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).last()` with `ValueError` (see known limitations)."
+
+[[stub_mismatch]]
+member = "CallExpr.median"
+kind = "stub-only"
+reason = "Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).median()` with `ValueError` (see known limitations)."
+
+[[stub_mismatch]]
+member = "CallExpr.var"
+kind = "stub-only"
+reason = "Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).var()` with `ValueError` (see known limitations)."
+
+[[stub_mismatch]]
+member = "ColumnExpr.over"
+kind = "missing-in-stub"
+reason = "A guard that always raises `ValueError`; left out of the stub, so `r.col.over()` does not type-check."
+
+[[stub_mismatch]]
+member = "Expr.__neg__"
+kind = "missing-in-stub"
+reason = "Raises `NotImplementedError`; left out of the stub on purpose so that `-r.x` and `r.x ** 2` do not type-check (`expr/base.pyi`). Not a defect."
+
+[[stub_mismatch]]
+member = "Expr.__pow__"
+kind = "missing-in-stub"
+reason = "Raises `NotImplementedError`; left out of the stub on purpose so that `-r.x` and `r.x ** 2` do not type-check (`expr/base.pyi`). Not a defect."
+
+[[stub_mismatch]]
+member = "Expr.__rpow__"
+kind = "missing-in-stub"
+reason = "Raises `NotImplementedError`; left out of the stub on purpose so that `-r.x` and `r.x ** 2` do not type-check (`expr/base.pyi`). Not a defect."
+
+[[stub_mismatch]]
+member = "ltseq.char"
+kind = "stub-export"
+reason = "`from ltseq import char` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+
+[[stub_mismatch]]
+member = "ltseq.concat_ws"
+kind = "stub-export"
+reason = "`from ltseq import concat_ws` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+
+[[stub_mismatch]]
+member = "ltseq.factorial"
+kind = "stub-export"
+reason = "`from ltseq import factorial` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+
+[[stub_mismatch]]
+member = "ltseq.gcd"
+kind = "stub-export"
+reason = "`from ltseq import gcd` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+
+[[stub_mismatch]]
+member = "ltseq.lcm"
+kind = "stub-export"
+reason = "`from ltseq import lcm` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+
+[[stub_mismatch]]
+member = "ltseq.LiteralExpr"
+kind = "stub-export"
+reason = "`from ltseq import LiteralExpr` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+
+[[stub_mismatch]]
+member = "ltseq.LookupExpr"
+kind = "stub-export"
+reason = "`from ltseq import LookupExpr` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+
+[[stub_mismatch]]
+member = "ltseq.NestedSchemaProxy"
+kind = "stub-export"
+reason = "`from ltseq import NestedSchemaProxy` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+
+[[stub_mismatch]]
+member = "ltseq.str_char"
+kind = "stub-export"
+reason = "`from ltseq import str_char` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+
+[[stub_mismatch]]
+member = "ltseq.Cursor"
+kind = "stub-export"
+reason = "`from ltseq import Cursor` type-checks and raises `ImportError`; the class is reached as the result of `LTSeq.scan`."
+
+[[stub_mismatch]]
+member = "ltseq.SQLPartitionedTable"
+kind = "stub-export"
+reason = "`from ltseq import SQLPartitionedTable` type-checks and raises `ImportError`; the class is reached as the result of `LTSeq.partition`."
+
+[[stub_mismatch]]
+member = "LTSeq.stateful_scan"
+kind = "stub-only"
+reason = "Removed from the package in 38f4176, before the review baseline; only the stub still declares it."
+
+[[stub_mismatch]]
+member = "WhenChain.then"
+kind = "missing-in-stub"
+reason = "The stub declares `then` only on `_WhenThen`, what `when(cond)` without a value returns; at runtime `WhenChain` has it too."
+
+# --------------------------------------------------------------------------
+# Examples. Each runs in test_api_reference.py and must print `expected`
+# exactly. Write `expected` from the semantics the text states, then run.
+
+[[example]]
+title = "Ordering: a stable sort with NULL last"
+text = """
+`sort` is stable: rows equal on every key keep their input order. NULL goes
+last in both directions unless `nulls_last=False`. The column keys become
+the declared order, `sort_keys`, as `(column, descending)` pairs.
+"""
+code = """
+from ltseq import LTSeq
+
+t = LTSeq.from_dict({"k": [2, None, 1, 2], "tag": ["a", "b", "c", "d"]})
+print([row["tag"] for row in t.sort("k").to_dicts()])
+print([row["tag"] for row in t.sort("k", descending=True).to_dicts()])
+print([row["tag"] for row in t.sort("k", nulls_last=False).to_dicts()])
+print(t.sort("k").sort_keys)
+"""
+expected = """
+['c', 'a', 'd', 'b']
+['a', 'd', 'c', 'b']
+['b', 'c', 'a', 'd']
+[('k', False)]
+"""
+
+[[example]]
+title = "Ordering: windows need a declared order"
+text = """
+`shift`, `rolling`, `diff` and the `cum_*` windows read rows in the declared
+order. A table without one raises `SortRequiredError`; sort first.
+"""
+code = """
+from ltseq import LTSeq, SortRequiredError
+
+t = LTSeq.from_dict({"day": [3, 1, 2], "close": [12.0, 10.0, 11.0]})
+try:
+    t.derive(prev=lambda r: r.close.shift(1)).to_dicts()
+except SortRequiredError:
+    print("shift needs a declared order")
+for row in t.sort("day").derive(prev=lambda r: r.close.shift(1)).to_dicts():
+    print(row)
+"""
+expected = """
+shift needs a declared order
+{'day': 1, 'close': 10.0, 'prev': None}
+{'day': 2, 'close': 11.0, 'prev': 10.0}
+{'day': 3, 'close': 12.0, 'prev': 11.0}
+"""
+
+[[example]]
+title = "NULL and numbers"
+text = """
+Two integers divide as Python's `/` does, giving a float; NULL in an operand
+gives NULL. `== None` is `is_null()`, and a comparison with NULL keeps no row
+in a filter.
+"""
+code = """
+from ltseq import LTSeq
+
+t = LTSeq.from_dict({"a": [7, -7, None], "b": [2, 2, 2]})
+print([row["q"] for row in t.derive(q=lambda r: r.a / r.b).to_dicts()])
+print(t.filter(lambda r: r.a > 0).count())
+print(t.filter(lambda r: r.a == None).count())
+"""
+expected = """
+[3.5, -3.5, None]
+1
+1
+"""
+
+[[example]]
+title = "Expressions: strings and conditions"
+text = """
+String functions hang off `.s` (or `.str`), and chain. `when(...).when(...).otherwise(...)`
+is SQL's `CASE WHEN`: the first true condition wins.
+"""
+code = """
+from ltseq import LTSeq, when
+
+t = LTSeq.from_dict({"name": [" Ann ", "bob"], "score": [91, 55]})
+out = t.derive(
+    clean=lambda r: r.name.s.strip().s.upper(),
+    grade=lambda r: when(r.score >= 90, "A").when(r.score >= 60, "B").otherwise("C"),
+)
+print(out.select("clean", "grade").to_dicts())
+"""
+expected = """
+[{'clean': 'ANN', 'grade': 'A'}, {'clean': 'BOB', 'grade': 'C'}]
+"""
+
+[[example]]
+title = "I/O: a Parquet round trip"
+text = """
+`read_parquet` declares no order (`sort_keys` is `None`), even for a file
+written from a sorted table. Declare it with `assume_sorted` when the file is
+sorted, which also makes the ordered APIs available.
+"""
+code = """
+import os
+import tempfile
+
+from ltseq import LTSeq
+
+with tempfile.TemporaryDirectory() as d:
+    path = os.path.join(d, "out.parquet")
+    LTSeq.from_dict({"id": [2, 1], "v": [0.5, None]}).sort("id").write_parquet(path)
+    back = LTSeq.read_parquet(path)
+    print(back.sort_keys)
+    ordered = back.assume_sorted("id")
+    print(ordered.sort_keys)
+    print(ordered.to_dicts())
+"""
+expected = """
+None
+[('id', False)]
+[{'id': 1, 'v': None}, {'id': 2, 'v': 0.5}]
+"""
+
+[[example]]
+title = "Migrating from align"
+text = """
+`LTSeq.align` is removed (#491). Build the reference keys as a table and
+left-join the data onto it; a key the data lacks gets NULL. The join keeps
+no row order, so sort by the key afterwards (or by a position column when
+the reference does not ascend).
+"""
+code = """
+from ltseq import LTSeq
+
+t = LTSeq.from_dict({"k": [3, 1], "v": [30, 10]})
+aligned = LTSeq.from_dict({"k": [1, 2, 3]}).join(t, on="k", how="left").sort("k")
+print(aligned.to_dicts())
+print(hasattr(LTSeq, "align"))
+"""
+expected = """
+[{'k': 1, 'v': 10}, {'k': 2, 'v': None}, {'k': 3, 'v': 30}]
+False
+"""

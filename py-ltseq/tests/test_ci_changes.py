@@ -51,10 +51,10 @@ def test_patterns_match_by_segment(pattern, path, expected):
     "paths",
     [
         ["docs/CI_CONCURRENCY.md"],
-        ["docs/adr/0001-x.md", "docs/api.cn.md", "CHANGELOG.md"],
+        ["docs/adr/0001-x.md", "docs/USER_MODEL.cn.md", "CHANGELOG.md"],
         ["CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "AGENTS.md", "CLAUDE.md"],
         [".github/ISSUE_TEMPLATE/bug_report.yml"],
-        ["docs/proposals/v0.5/review/trade-offs.md"],
+        ["docs/proposals/v0.6/notes.md"],
     ],
 )
 def test_documentation_no_check_reads_is_docs_only(paths):
@@ -70,6 +70,16 @@ def test_documentation_no_check_reads_is_docs_only(paths):
         "docs/proposals/v0.5/contract/overview.md",
         "docs/proposals/v0.5/contract/new-page.md",
         "docs/proposals/v0.5/review/impact-map.md",
+        "docs/proposals/v0.5/review/inventory.md",
+        "docs/proposals/v0.5/review/trade-offs.md",
+        "docs/proposals/v0.5/README.md",
+        "docs/reference/api.md",
+        "docs/reference/api.toml",
+        "docs/reference/limitations.md",
+        "docs/api.md",
+        "docs/api.cn.md",
+        "docs/README.md",
+        "docs/archive/pre-v0.5-api.md",
         # Code, configuration, lockfiles, CI.
         "src/lib.rs",
         "py-ltseq/ltseq/core.py",

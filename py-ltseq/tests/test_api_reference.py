@@ -1,0 +1,456 @@
+"""The installed-API reference, the support matrix and the known limitations (#327).
+
+`tools/api_reference.py` generates `docs/reference/api.md` from the imported
+package, its stubs, `docs/reference/api.toml` and the v0.5 inventory, and
+`docs/reference/support.md` from `docs/reference/support.toml`;
+`docs/reference/limitations.md` is written by hand. These tests fail when:
+
+- a generated page is stale (regenerate with `python tools/api_reference.py`);
+- the reference misses a public name, lists one the package lacks, or leaves
+  a baseline name of the v0.5 inventory unaccounted for;
+- the stubs and the runtime disagree anywhere `api.toml` does not record;
+- a name reached only through the expression catch-all stops working;
+- an example on the pages prints anything but its expected output;
+- a link on the pages, or on the entry pages that lead to them, is broken;
+- the support matrix states a platform, Python version or requirement that
+  the release workflow, ci.yml or pyproject.toml does not, or claims
+  release-candidate evidence it does not record;
+- a limitation entry lacks a field, or the frozen API archives change.
+
+They run against whichever `ltseq` is imported: the checkout's build in CI,
+the installed wheel in the release workflow (`release-platform.yml`).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import importlib.util
+import inspect
+import io
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+import ltseq
+from ltseq import LTSeq
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DOCS = REPO_ROOT / "docs"
+REFERENCE = DOCS / "reference"
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+api_reference = _load("api_reference", REPO_ROOT / "tools" / "api_reference.py")
+notebook_check = _load("notebook_check", REPO_ROOT / "tutorials" / "notebook_check.py")
+
+CONFIG = api_reference.load_config()
+SUPPORT = api_reference.load_support()
+
+
+@pytest.fixture(scope="module")
+def model():
+    return api_reference.build(CONFIG)
+
+
+# --------------------------------------------------------------------------
+# Generated pages
+
+
+def test_generated_pages_are_current():
+    stale = [
+        str(path.relative_to(REPO_ROOT))
+        for path, text in api_reference.generated_pages().items()
+        if not path.exists() or path.read_text(encoding="utf-8") != text
+    ]
+    assert not stale, f"stale: {stale}; run `python tools/api_reference.py`"
+
+
+def test_generation_does_not_depend_on_dict_or_set_order(model):
+    assert api_reference.render_api(model) == api_reference.render_api(api_reference.build(CONFIG))
+
+
+# --------------------------------------------------------------------------
+# The inventory of public names
+
+
+def _entries(model, namespace: str) -> dict[str, object]:
+    ns = next(n for n in model.namespaces if n.id == namespace)
+    return {e.name: e for e in ns.entries}
+
+
+def test_every_runtime_export_is_listed(model):
+    listed = set(_entries(model, "ltseq"))
+    assert {n for n in ltseq.__all__ if not n.startswith("_")} <= listed
+    expr_listed = set(_entries(model, "ltseq.expr")) | listed
+    assert {n for n in ltseq.expr.__all__ if not n.startswith("_")} <= expr_listed
+
+
+def test_every_exported_class_has_a_namespace_or_is_an_exception(model):
+    documented = {id(ns.obj) for ns in model.namespaces}
+    excluded = {e["member"] for e in CONFIG.get("exclude", [])}
+    missing = []
+    for module in (ltseq, ltseq.expr):
+        for name in module.__all__:
+            value = getattr(module, name)
+            if not inspect.isclass(value) or issubclass(value, Exception):
+                continue
+            if id(value) not in documented and f"{module.__name__}.{name}" not in excluded:
+                missing.append(f"{module.__name__}.{name}")
+    assert missing == []
+
+
+def test_every_listed_member_exists_at_runtime(model):
+    for ns in model.namespaces:
+        for entry in ns.entries:
+            if entry.kind is api_reference.Kind.DYNAMIC:
+                continue
+            assert hasattr(ns.obj, entry.name), f"{ns.id}.{entry.name} is listed but not in the package"
+
+
+def test_every_public_member_of_a_namespace_is_listed(model):
+    excluded = {e["member"] for e in CONFIG.get("exclude", [])}
+    for ns_config, ns in zip(CONFIG["namespace"], model.namespaces):
+        if inspect.ismodule(ns.obj):
+            continue
+        base = api_reference.resolve(ns_config["base"]) if "base" in ns_config else None
+        listed = {e.name for e in ns.entries}
+        for name in api_reference.class_members(ns.obj):
+            inherited = base is not None and name in api_reference.class_members(base) and (
+                inspect.getattr_static(ns.obj, name) is inspect.getattr_static(base, name)
+            )
+            if inherited or f"{ns.id}.{name}" in excluded:
+                continue
+            assert name in listed, f"{ns.id}.{name} is public and not listed"
+
+
+def test_baseline_names_are_all_accounted_for(model):
+    """Every name the v0.5 inventory lists at the review baseline is in the
+    package, or recorded as removed, internal or not a name."""
+    assert model.unaccounted == []
+
+
+def test_excluded_names_exist_and_removed_names_do_not():
+    for entry in CONFIG.get("exclude", []):
+        owner, _, name = entry["member"].rpartition(".")
+        target = ltseq if owner == "ltseq" else getattr(ltseq, owner, None) or ltseq
+        if owner == "ltseq" and name == "ltseq_core":
+            importlib.import_module("ltseq.ltseq_core")
+        assert hasattr(target, name), f"[[exclude]] {entry['member']} is not in the package"
+        assert entry["reason"].strip()
+    for entry in CONFIG.get("removed", []):
+        owner, _, name = entry["member"].rpartition(".")
+        assert not hasattr(getattr(ltseq, owner), name), f"[[removed]] {entry['member']} is still in the package"
+    assert not hasattr(LTSeq, "align")
+
+
+def test_notes_and_row_overrides_name_listed_members(model):
+    listed = {f"{ns.id}.{e.name}" for ns in model.namespaces for e in ns.entries}
+    for note in CONFIG.get("note", []):
+        assert note["member"] in listed, f"[[note]] for {note['member']}, which is not listed"
+    for row in CONFIG.get("row", []):
+        assert row["member"] in listed, f"[[row]] for {row['member']}, which is not listed"
+
+
+def test_planned_v05_names_in_the_package_are_listed(model):
+    """A v0.5 ADD name the package already has is reported as in this package,
+    and the page never calls a planned name available unless it is."""
+    for planned in model.planned:
+        status = api_reference.planned_status(model, planned.row.final)
+        if planned.present:
+            assert status is True, f"{planned.name} is in the package, not listed"
+        if status is True and not planned.present:
+            assert "=" in planned.row.final, f"{planned.name} is called available but is not in the package"
+
+
+@pytest.mark.parametrize("dyn", CONFIG.get("dynamic", []), ids=lambda d: f"{d['namespace']}.{d['name']}")
+def test_catch_all_names_run(dyn):
+    """A name reached through the catch-all has no attribute to inspect; run it."""
+    t = LTSeq.from_dict({"k": [3, 1, 2, 4], "g": ["a", "a", "b", "b"], "v": [2.0, 1.0, 4.0, 8.0]})
+    s = t.sort("k")
+    result = eval(dyn["smoke"], {"t": t, "s": s})
+    assert isinstance(result.to_dicts(), list)
+    owner = api_reference.resolve(next(n["object"] for n in CONFIG["namespace"] if n["id"] == dyn["namespace"]))
+    assert dyn["name"] not in vars(owner), f"{dyn['namespace']}.{dyn['name']} is a real member; drop it from [[dynamic]]"
+
+
+# --------------------------------------------------------------------------
+# Stubs
+
+
+def test_stub_mismatches_are_exactly_the_recorded_ones(model):
+    found = {(m.member, m.kind) for m in model.mismatches}
+    recorded = {(r["member"], r["kind"]) for r in CONFIG.get("stub_mismatch", [])}
+    assert sorted(found - recorded) == [], "a stub mismatch is not recorded in api.toml (or fix the stub)"
+    assert sorted(recorded - found) == [], "a recorded stub mismatch is gone: remove it from api.toml"
+
+
+def test_parity_check_catches_a_signature_difference():
+    """The comparison itself: a stub with another parameter list is a mismatch."""
+    import ast
+
+    stub = api_reference.StubDef("f", api_reference.Kind.METHOD, ast.parse("def f(self, a, *, b=...): ...").body[0])
+
+    class C:
+        def f(self, a, b=None):
+            pass
+
+    found = api_reference.compare_member("C.f", api_reference.Kind.METHOD, C.f, stub)
+    assert [m.kind for m in found] == ["signature"]
+    same = api_reference.StubDef("f", api_reference.Kind.METHOD, ast.parse("def f(self, a, b=...): ...").body[0])
+    assert api_reference.compare_member("C.f", api_reference.Kind.METHOD, C.f, same) == []
+
+
+# --------------------------------------------------------------------------
+# Examples
+
+
+PAGES = [REFERENCE / "api.md", REFERENCE / "limitations.md"]
+
+
+def _examples(path: Path) -> list[tuple[str, str, str]]:
+    """(id, code, expected block) for each ```python fence followed by an expected-output block."""
+    text = path.read_text(encoding="utf-8")
+    found = []
+    for i, match in enumerate(re.finditer(r"```python\n(.*?)\n```\n\n((?:>[^\n]*\n)+)", text, re.DOTALL)):
+        block = match.group(2)
+        if notebook_check.is_expected_block(block):
+            found.append((f"{path.name}-{i}", match.group(1), block))
+    return found
+
+
+EXAMPLES = [ex for page in PAGES for ex in _examples(page)]
+
+
+def test_pages_have_examples():
+    assert len(_examples(REFERENCE / "api.md")) == len(CONFIG["example"])
+    assert _examples(REFERENCE / "limitations.md")
+
+
+@pytest.mark.parametrize("example", EXAMPLES, ids=lambda e: e[0])
+def test_example_prints_its_expected_output(example, tmp_path, monkeypatch):
+    _, code, block = example
+    monkeypatch.chdir(tmp_path)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        exec(compile(code, example[0], "exec"), {"__name__": "__main__"})
+    expected = notebook_check.parse_expected(block)
+    diff = notebook_check.compare(expected, [{"output_type": "stream", "name": "stdout", "text": out.getvalue()}])
+    assert diff is None, diff
+
+
+# --------------------------------------------------------------------------
+# Links and navigation
+
+
+LINKED_PAGES = [
+    REFERENCE / "api.md",
+    REFERENCE / "support.md",
+    REFERENCE / "limitations.md",
+    DOCS / "api.md",
+    DOCS / "api.cn.md",
+    DOCS / "README.md",
+    REPO_ROOT / "README.md",
+]
+REPO_URL = re.compile(r"https://github\.com/Lychee-Technology/ltseq/(?:blob|tree)/main/([^)#\s]*)(#[^)\s]*)?")
+
+
+def _anchors(path: Path) -> set[str]:
+    anchors: dict[str, int] = {}
+    fenced = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        if fenced or not line.startswith("#"):
+            continue
+        base = api_reference._anchor(re.sub(r"`", "", line.lstrip("#")))
+        n = anchors.get(base, 0)
+        anchors[base] = n + 1
+        if n:
+            anchors[f"{base}-{n}"] = 1
+    return set(anchors)
+
+
+def _links(path: Path) -> list[str]:
+    text = re.sub(r"```.*?```", "", path.read_text(encoding="utf-8"), flags=re.DOTALL)
+    text = re.sub(r"`[^`\n]*`", "", text)
+    inline = re.findall(r"\]\(([^)\s]+)\)", text)
+    reference = re.findall(r"^\[[^\]]+\]:\s*(\S+)", text, re.MULTILINE)
+    return inline + reference
+
+
+def _broken(page: Path) -> list[str]:
+    broken = []
+    for link in _links(page):
+        repo = REPO_URL.fullmatch(link)
+        if repo:
+            target, anchor = REPO_ROOT / repo.group(1), (repo.group(2) or "")[1:]
+        elif re.match(r"[a-z]+:", link):
+            continue
+        else:
+            path, _, anchor = link.partition("#")
+            target = (page.parent / path).resolve() if path else page
+        if not target.exists():
+            broken.append(link)
+        elif anchor and target.suffix == ".md" and anchor not in _anchors(target):
+            broken.append(link)
+    return broken
+
+
+@pytest.mark.parametrize("page", LINKED_PAGES, ids=lambda p: str(p.relative_to(REPO_ROOT)))
+def test_links_resolve(page):
+    assert _broken(page) == []
+
+
+@pytest.mark.parametrize("page", [DOCS / "api.md", DOCS / "api.cn.md", DOCS / "README.md", REPO_ROOT / "README.md"],
+                         ids=lambda p: str(p.relative_to(REPO_ROOT)))
+def test_entry_pages_lead_to_the_three_pages(page):
+    links = " ".join(_links(page))
+    for target in ("reference/api.md", "reference/support.md", "reference/limitations.md"):
+        assert target in links, f"{page.name} does not link {target}"
+
+
+ARCHIVES = {
+    "pre-v0.5-api.md": "3fe2cd6668b1911eee5322b32b7fe96fca53a7236f91da2641a3946c78c4d3e9",
+    "pre-v0.5-api.cn.md": "80d04bfbc841223e49642006051a881f77e85694a4e6317a7336eb0062abeb98",
+}
+
+
+def test_archives_are_frozen():
+    """Both pre-v0.5 archives stay byte for byte as they were at 504a1f8 (#280, #327)."""
+    for name, digest in ARCHIVES.items():
+        assert hashlib.sha256((DOCS / "archive" / name).read_bytes()).hexdigest() == digest, name
+
+
+# --------------------------------------------------------------------------
+# Known limitations
+
+FIELDS = ["Affects", "Precondition", "Behavior", "Workaround", "Class", "Owner", "Evidence", "Checked"]
+CLASSES = ("deliberate", "trusted precondition", "accepted", "defect", "unsupported environment")
+
+
+def _limitations() -> dict[str, str]:
+    text = (REFERENCE / "limitations.md").read_text(encoding="utf-8")
+    active = text.split("## Active limitations", 1)[1].split("\n## ", 1)[0]
+    parts = re.split(r"^### (.+)$", active, flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def test_every_active_limitation_has_every_field_in_order():
+    entries = _limitations()
+    assert entries
+    for title, body in entries.items():
+        fields = re.findall(r"^- \*\*(\w[\w ]*):\*\*", body, re.MULTILINE)
+        assert fields == FIELDS, f"{title}: fields {fields}"
+        klass = re.search(r"^- \*\*Class:\*\* (.*)$", body, re.MULTILINE).group(1)
+        assert klass.startswith(CLASSES), f"{title}: class {klass!r}"
+
+
+def test_resolved_issues_are_not_active_limitations():
+    active = " ".join(_limitations().values())
+    for issue in ("#296", "#297", "#317"):
+        assert issue not in active, f"{issue} is resolved and must not be an active limitation"
+
+
+# --------------------------------------------------------------------------
+# Support matrix against the files that state the same facts
+
+
+def _platforms_in_release_yml() -> list[tuple[str, str, str | None]]:
+    text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    found = []
+    for match in re.finditer(r"^\s*- \{ os: ([\w.-]+), target: (\w+)(?:, manylinux: \"([\w]+)\")? \}", text, re.MULTILINE):
+        found.append((match.group(1), match.group(2), match.group(3)))
+    return found
+
+
+def _matrix_pythons(text: str) -> list[list[str]]:
+    return [re.findall(r'"([\d.]+)"', m) for m in re.findall(r"python-version: \[([^\]]*)\]", text)]
+
+
+def test_platforms_are_the_release_workflows():
+    arch = {"x86_64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
+    ours = sorted((p["runner"], arch[p["arch"]], p.get("manylinux")) for p in SUPPORT["platform"])
+    assert ours == sorted(_platforms_in_release_yml())
+
+
+def test_python_versions_are_the_release_workflows_and_the_classifiers():
+    versions = SUPPORT["python"]["versions"]
+    assert _matrix_pythons((WORKFLOWS / "release-platform.yml").read_text(encoding="utf-8")) == [versions]
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    classified = [c.rsplit(" :: ", 1)[1] for c in project["classifiers"]
+                  if re.fullmatch(r"Programming Language :: Python :: 3\.\d+", c)]
+    assert classified == versions
+    assert project["requires-python"] == SUPPORT["python"]["requires"] == f">={versions[0]}"
+
+
+def test_wheel_tags_and_floors_follow_the_workflow():
+    platform_yml = (WORKFLOWS / "release-platform.yml").read_text(encoding="utf-8")
+    target = re.search(r'MACOSX_DEPLOYMENT_TARGET: "([\d.]+)"', platform_yml).group(1)
+    assert "--features pyo3/abi3-py313" in platform_yml
+    for p in SUPPORT["platform"]:
+        assert p["wheel_tag"].startswith("cp313-abi3-")
+        if p["os"] == "macOS":
+            assert p["macos_target"] == target and p["floor"] == f"macOS {target}"
+            assert p["wheel_tag"] == f"cp313-abi3-macosx_{target.replace('.', '_')}_arm64"
+        else:
+            assert p["wheel_tag"] == f"cp313-abi3-manylinux_{p['manylinux']}_{p['arch']}"
+            assert p["floor"] == "glibc " + p["manylinux"].replace("_", ".")
+
+
+def test_source_build_cells_are_ci_ymls():
+    ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    linux, macos = _matrix_pythons(ci)[0], _matrix_pythons(ci)[1]
+    assert "runs-on: macos-15" in ci
+    tested = {(c["platform"], c["python"]) for c in SUPPORT["cell"] if c["method"] == "source" and c["status"] == "ci"}
+    assert tested == {("linux-x86_64", v) for v in linux} | {("macos-arm64", v) for v in macos}
+
+
+def test_requirements_are_pyprojects_and_the_toolchains():
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    cargo = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    toolchain = tomllib.loads((REPO_ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
+    package = SUPPORT["package"]
+    assert pyproject["project"]["dependencies"] == package["dependencies"]
+    assert pyproject["project"]["optional-dependencies"]["pandas"] == package["pandas_extra"]
+    assert pyproject["build-system"]["requires"] == [package["build_backend"]]
+    assert cargo["package"]["rust-version"] == package["rust_version"]
+    assert toolchain["toolchain"]["channel"] == package["rust_toolchain"]
+    page = (REFERENCE / "support.md").read_text(encoding="utf-8")
+    for fact in (*package["dependencies"], *package["pandas_extra"], package["rust_toolchain"], package["rust_version"]):
+        assert fact in page
+
+
+def test_every_wheel_cell_is_stated_and_cites_evidence():
+    platforms = {p["id"] for p in SUPPORT["platform"]}
+    versions = set(SUPPORT["python"]["versions"])
+    evidence = {e["id"] for e in SUPPORT["evidence"]}
+    wheel = {(c["platform"], c["python"]) for c in SUPPORT["cell"] if c["method"] == "wheel"}
+    assert wheel == {(p, v) for p in platforms for v in versions}
+    for cell in SUPPORT["cell"]:
+        assert cell["platform"] in platforms and cell["python"] in versions
+        assert cell["status"] in api_reference.STATUS_TEXT
+        assert cell["status"] in SUPPORT["status"]
+        if cell["status"] not in ("untested", "unsupported"):
+            assert cell.get("evidence") and set(cell["evidence"]) <= evidence
+
+
+def test_no_cell_is_rc_verified_without_a_recorded_candidate():
+    """Fail closed: RC-verified needs the candidate's wheel hashes on the page."""
+    rc_cells = [c for c in SUPPORT["cell"] if c["status"] == "rc-verified"]
+    if rc_cells:
+        hashes = re.findall(r"\b[0-9a-f]{64}\b", SUPPORT["rc"]["text"])
+        assert len(hashes) >= len(SUPPORT["platform"]), "RC-verified cells need the candidate's wheel SHA-256s"
+    else:
+        assert SUPPORT["rc"]["text"].strip().startswith("**Pending.**")

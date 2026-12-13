@@ -64,6 +64,16 @@ RULES: list[tuple[str, str, str]] = [
         FULL,
         "the package's long description; test_release_tools.py and release.yml's Quickstart read it",
     ),
+    (
+        "docs/proposals/v0.5/**",
+        FULL,
+        "tools/api_reference.py reads review/inventory.md; test_api_reference.py checks the anchors docs/api.md links to",
+    ),
+    ("docs/reference/**", FULL, "generated and checked by tools/api_reference.py and test_api_reference.py"),
+    ("docs/api.md", FULL, "test_api_reference.py checks its links"),
+    ("docs/api.cn.md", FULL, "test_api_reference.py checks its links"),
+    ("docs/README.md", FULL, "test_api_reference.py checks its links"),
+    ("docs/archive/**", FULL, "test_api_reference.py checks the archives stay byte for byte frozen"),
     ("LICENSE", FULL, "packaged as the distribution's license file"),
     # Documentation that no check reads.
     ("docs/**/*.md", DOCS, "documentation page"),

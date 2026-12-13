@@ -4,14 +4,24 @@ English | [中文](api.cn.md)
 
 This page is the entry point to LTSeq's API documentation. It states no API rules itself. It tells you which document governs what, and how far each one describes the package you have installed.
 
+## The installed package
+
+For the `ltseq` you have installed, start with these three pages. They describe the package built from the commit you read them at; for a release, read them at its tag.
+
+- [Installed-API reference](reference/api.md): every public name, with its signature, a one-line description and what v0.5 does with it. It is generated from the package, its stubs and the v0.5 inventory, and CI fails when it goes stale.
+- [Support matrix](reference/support.md): platforms, Python versions and install methods, and the evidence behind each.
+- [Known limitations](reference/limitations.md): what does not work as you might expect, the workaround, and the issue that owns it.
+
+They are in English only. The sections below are about the v0.5 target and the history before it.
+
 ## Version status
 
 **v0.5 is the target public API, and it is not implemented yet.**
 
 - The [v0.5 API contract][index] was merged into `main` on 2026-10-09 ([PR #250], then split into topic modules by [PR #279]). It replaces the earlier `docs/api.md` as the normative description of the public API ([§1.4]). Its status block predates the merge and still reads "proposal"; [Deliverable Q] records the owner's decision on every item the review left open, twelve of them deferred to a named gate.
 - Merging the contract did not change the code. The review's [status block][review-status] says so: "Neither document is implemented. Every v0.5 name and behavior below is proposed contract, not a description of the code." The implementation, work items M0–M30 of the [impact map][Deliverable G], is tracked in [#527].
-- Do not assume that the package you have installed has a given v0.5 name or behaves as the contract says. For the API at the review baseline, use the [archived pre-v0.5 reference](archive/pre-v0.5-api.md); the [API inventory][Deliverable B] lists what v0.5 does with every earlier name.
-- Until M28, implementation PRs record behavior changes in `CHANGELOG.md` (Unreleased), affected docstrings and shipped `.pyi` stubs, keep these entry pages accurate about implementation status, and leave the archives frozen ([§1.4]). There is no continuously updated full API reference during this transition; check those records and the source for the version you run.
+- Do not assume that the package you have installed has a given v0.5 name or behaves as the contract says. For the API you have installed, use the [installed-API reference](reference/api.md); for the API at the review baseline, the [archived pre-v0.5 reference](archive/pre-v0.5-api.md). The [API inventory][Deliverable B] lists what v0.5 does with every earlier name.
+- Until M28, implementation PRs record behavior changes in `CHANGELOG.md` (Unreleased), affected docstrings and shipped `.pyi` stubs, keep these entry pages accurate about implementation status, and leave the archives frozen ([§1.4]). A PR that changes a public name also regenerates the installed-API reference (`python tools/api_reference.py`), whose names, signatures and descriptions come from the package; its behavior details stay in the docstrings, the CHANGELOG and the [known limitations](reference/limitations.md).
 - After work items M1–M27, M28 rewrites this page and [api.cn.md](api.cn.md) so that they describe the contract exactly and their examples run as tests ([§24.1], criterion 5).
 
 ## The v0.5 API contract
@@ -58,7 +68,7 @@ Older documents cite it as `docs/api.md` by section or by line: ADRs (`docs/api.
 
 ## Chinese documentation
 
-[api.cn.md](api.cn.md) is the Chinese version of this page. The pre-v0.5 reference also has a Chinese version, [archive/pre-v0.5-api.cn.md](archive/pre-v0.5-api.cn.md).
+[api.cn.md](api.cn.md) is the Chinese version of this page. The pre-v0.5 reference also has a Chinese version, [archive/pre-v0.5-api.cn.md](archive/pre-v0.5-api.cn.md). The installed-API reference, the support matrix and the known limitations are in English only.
 
 [index]: proposals/v0.5/README.md
 [review-status]: proposals/v0.5/README.md#ltseq-v05-api-review
