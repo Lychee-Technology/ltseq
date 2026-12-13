@@ -186,6 +186,64 @@ def test_catch_all_names_run(dyn):
     assert dyn["name"] not in vars(owner), f"{dyn['namespace']}.{dyn['name']} is a real member; drop it from [[dynamic]]"
 
 
+@pytest.mark.parametrize("dyn", CONFIG.get("dynamic", []), ids=lambda d: f"{d['namespace']}.{d['name']}")
+def test_catch_all_calls_show_how_the_engine_reads_arguments(dyn):
+    """The engine reads a catch-all call's values by position and its options by name.
+
+    So a documented call may not have a positional-or-keyword parameter: one
+    would advertise `shift(n=2)`, which the engine ignores (known limitations).
+    """
+    node = api_reference.dynamic_call(dyn["call"])
+    assert node.name == dyn["name"]
+    assert node.args.args == [], (
+        f"{dyn['call']}: mark values positional-only (before `/`) and options keyword-only (after `*`)"
+    )
+    assert node.args.vararg is None and node.args.kwarg is None
+
+
+# Each documented catch-all form with its result on WINDOW_DATA, worked out by
+# hand from the documented meaning (not by running it): v is 1, 2, 4, 8, 16 in
+# k order, in groups a, a, a, b, b.
+WINDOW_DATA = {"k": [1, 2, 3, 4, 5], "g": ["a", "a", "a", "b", "b"], "v": [1, 2, 4, 8, 16]}
+WINDOW_FORMS = [
+    ("r.v.shift()", [None, 1, 2, 4, 8]),
+    ("r.v.shift(1)", [None, 1, 2, 4, 8]),
+    ("r.v.shift(2)", [None, None, 1, 2, 4]),
+    ("r.v.shift(-1)", [2, 4, 8, 16, None]),
+    ("r.v.shift(1, default=0)", [0, 1, 2, 4, 8]),
+    ("r.v.shift(1, partition_by='g')", [None, 1, 2, None, 8]),
+    ("r.v.shift(2, default=0, partition_by='g')", [0, 0, 1, 0, 0]),
+    ("r.v.diff()", [None, 1, 2, 4, 8]),
+    ("r.v.diff(2)", [None, None, 3, 6, 12]),
+    ("r.v.diff(1, partition_by='g')", [None, 1, 2, None, 8]),
+    ("r.v.rolling(2).sum()", [1, 3, 6, 12, 24]),
+    ("r.v.rolling(3).max()", [1, 2, 4, 8, 16]),
+    ("r.v.rolling(3).count()", [1, 2, 3, 3, 3]),
+    ("r.v.rolling(2, partition_by='g').sum()", [1, 3, 6, 8, 24]),
+    ("r.v.rolling(2).sum().shift(1)", [None, 1, 3, 6, 12]),
+    ("r.v.rolling(2).sum().shift(2, default=0)", [0, 0, 1, 3, 6]),
+]
+
+
+@pytest.mark.parametrize("form, expected", WINDOW_FORMS, ids=[f for f, _ in WINDOW_FORMS])
+def test_documented_window_forms_give_their_documented_result(form, expected):
+    t = LTSeq.from_dict(WINDOW_DATA).sort("k")
+    rows = t.derive(out=eval(f"lambda r: {form}")).to_dicts()
+    assert [row["out"] for row in rows] == expected
+
+
+def test_documented_rolling_mean_and_aggregates_give_their_documented_result():
+    t = LTSeq.from_dict(WINDOW_DATA).sort("k")
+    means = [row["out"] for row in t.derive(out=lambda r: r.v.rolling(2).mean()).to_dicts()]
+    assert means == pytest.approx([1.0, 1.5, 3.0, 6.0, 12.0])
+    # The median of 1, 2, 4, 8, 16 is 4; the two largest are 16 and 8.
+    [row] = t.agg(median=lambda g: g.v.percentile(0.5), top=lambda g: g.v.top_k(2)).to_dicts()
+    assert row["median"] == pytest.approx(4.0)
+    assert row["top"] == "16;8"
+    by_group = {r["g"]: r["top"] for r in t.group_by("g").agg(top=lambda g: g.v.top_k(1)).to_dicts()}
+    assert by_group == {"a": "4", "b": "16"}
+
+
 # --------------------------------------------------------------------------
 # Stubs
 
@@ -213,7 +271,7 @@ def test_parity_check_catches_a_signature_difference():
     assert api_reference.compare_member("C.f", api_reference.Kind.METHOD, C.f, same) == []
 
 
-def _stub(source: str) -> "api_reference.StubDef":
+def _stub(source: str):
     """A StubDef from stub source: `@overload` defs become overloads, the other def the implementation."""
     import ast
 

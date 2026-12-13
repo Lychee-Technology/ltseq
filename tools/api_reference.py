@@ -659,6 +659,13 @@ def _overload_text(name: str, node: ast.FunctionDef) -> str:
     return f"{name}({args}){returns}"
 
 
+def dynamic_call(call: str) -> ast.FunctionDef:
+    """A `[[dynamic]]` entry's `call`, such as ``shift(n=1, /, *, default=None)``, as a def."""
+    node = ast.parse(f"def {call}: ...").body[0]
+    assert isinstance(node, ast.FunctionDef)
+    return node
+
+
 def _stub_only(stubs: dict[str, StubModule], klass: StubClass, qualprefix: str, runtime: set[str],
                allowed: set[str]) -> list[Mismatch]:
     """Members a stub class (or its stub bases) declares that the runtime class lacks."""
@@ -790,8 +797,17 @@ def build(config: dict | None = None) -> Model:
                     if e["member"].startswith(ns["id"] + ".")
                 } | set(base_members)
                 mismatches += _stub_only(stubs, klass, ns["id"], set(members), allowed)
+        owner_stub = stub_class(stubs, obj) if inspect.isclass(obj) else None
         for dyn in dynamic.get(ns["id"], []):
             qual = f"{ns['id']}.{dyn['name']}"
+            # The curated call against the stub, where the stub declares the name.
+            stub = stub_member(stubs, owner_stub, dyn["name"]) if owner_stub else None
+            if stub is not None and stub.node is not None:
+                documented = stub_parameters(dynamic_call(dyn["call"]), drop_first=False)
+                declared = stub_parameters(stub.node, drop_first=True)
+                if documented != declared:
+                    mismatches.append(Mismatch(qual, "signature",
+                                               f"reference {_describe(documented)}, stub {_describe(declared)}"))
             entries.append(Entry(dyn["name"], Kind.DYNAMIC, dyn["call"], dyn["summary"],
                                  row_for(qual, patterns, dyn["name"]), notes.get(qual, "")))
         entries.sort(key=lambda e: (e.name.lower(), e.name))

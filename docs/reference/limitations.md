@@ -113,6 +113,49 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 - **Evidence:** `src/ops/aggregation.rs` ("mode keeps the legacy behavior ... i.e. min"); reproduced on `e5ca1f0`, 2026-12-13.
 - **Checked:** `e5ca1f0`, 2026-12-13.
 
+### Window and aggregate arguments passed by keyword
+
+- **Affects:** `shift`, `diff` and `rolling` on a column or a call result, and `percentile` and `top_k` in an aggregation, when their value argument (`n`, `window`, `p`, `k`) is passed by keyword: `r.v.shift(n=2)`, `r.v.diff(n=2)`, `r.v.rolling(window=2)`, `g.v.percentile(p=0.9)`, `g.v.top_k(k=2)`. Also any keyword these calls do not take, such as `r.v.shift(periods=2)` or `r.v.cum_sum(by="g")`.
+- **Precondition:** the value is passed by name. The [reference](api.md) shows these values as positional-only (`shift(n=1, /, *, default=None, partition_by=None)`), but the shipped stubs declare them as ordinary parameters, so a type checker accepts the keyword form (recorded as [stub mismatches](api.md#stub-mismatches)).
+- **Behavior:** the expression catch-all records the call as written, and the engine reads the value only by position and only the options it knows by name. A keyword value is therefore ignored without an error: `shift(n=2)` shifts by one, `diff(n=2)` differences over one row, `percentile(p=0.9)` returns the median and `top_k(k=2)` returns every value. `rolling(window=2)` raises `ValueError` ("rolling() requires a window size"). An unknown keyword on `shift`, `diff`, a `cum_*` window, `percentile` or `top_k` is ignored too; `rolling` refuses one.
+- **Workaround:** pass the value by position, as the reference shows: `shift(2)`, `diff(2)`, `rolling(2)`, `percentile(0.9)`, `top_k(2)`. Only `default` (on `shift`) and `partition_by` are read by name. `test_api_reference.py` checks the positional forms against independently written results.
+- **Class:** defect, **needs triage** under #321 G1: the stubs and the earlier signatures on this page advertised the keyword form, and it returns a wrong result silently. This page does not waive it; fixing it changes the runtime, which this documentation work does not.
+- **Owner:** #321 (triage); #146 (the stubs).
+- **Evidence:** the example below; `src/transpiler/window_native.rs` reads the `shift` offset and the `diff` periods from `args` only; reproduced on `5e3892a`, 2026-12-13.
+- **Checked:** `5e3892a`, 2026-12-13, by the example below.
+
+```python
+from ltseq import LTSeq
+
+t = LTSeq.from_dict({"k": [1, 2, 3, 4, 5], "v": [1, 2, 4, 8, 16]}).sort("k")
+
+
+def column(window):
+    return [row["out"] for row in t.derive(out=window).to_dicts()]
+
+
+print(column(lambda r: r.v.shift(2)))
+print(column(lambda r: r.v.shift(n=2)))
+print(column(lambda r: r.v.diff(n=2)))
+try:
+    column(lambda r: r.v.rolling(window=2).sum())
+except ValueError:
+    print("rolling(window=2) refused")
+print(t.agg(out=lambda g: g.v.top_k(2)).to_dicts()[0]["out"])
+print(t.agg(out=lambda g: g.v.top_k(k=2)).to_dicts()[0]["out"])
+```
+
+> **Expected output**
+>
+> ```text
+> [None, None, 1, 2, 4]
+> [None, 1, 2, 4, 8]
+> [None, 1, 2, 4, 8]
+> rolling(window=2) refused
+> 16;8
+> 16;8;4;2;1
+> ```
+
 ### Rolling aggregates other than mean, sum, min, max, count and std
 
 - **Affects:** `r.v.rolling(n).var()`, `.median()`, `.first()` and `.last()`.

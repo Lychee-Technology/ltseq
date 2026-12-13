@@ -219,26 +219,29 @@ reach = "`r` in a row lambda; `r.<column>` is a `ColumnExpr`"
 # --------------------------------------------------------------------------
 # Names reached only through the catch-all of ColumnExpr and CallExpr. The
 # package cannot list them, so they are listed here, and the test runs each.
+# The catch-all records arguments as given and the engine reads values by
+# position and options by name, so a `call` has no positional-or-keyword
+# parameter: values come before `/`, options after `*` (the test checks it).
 
 [[dynamic]]
 namespace = "ColumnExpr"
 name = "shift"
-call = "shift(n=1, *, default=None, partition_by=None)"
-summary = "The value `n` rows earlier (later for negative `n`). A window in table order; needs a declared order (`sort` or `assume_sorted`)."
+call = "shift(n=1, /, *, default=None, partition_by=None)"
+summary = "The value `n` rows earlier (later for negative `n`); `default` fills rows with no such row, `partition_by` restarts it per group. A window in table order; needs a declared order (`sort` or `assume_sorted`). Pass `n` by position: `shift(n=2)` is ignored and shifts by one; see [known limitations](limitations.md#window-and-aggregate-arguments-passed-by-keyword)."
 smoke = "s.derive(out=lambda r: r.v.shift(1))"
 
 [[dynamic]]
 namespace = "ColumnExpr"
 name = "rolling"
-call = "rolling(window, *, partition_by=None)"
-summary = "A sliding window of the current row and the `window - 1` before it, closed by `.mean()`, `.sum()`, `.min()`, `.max()`, `.count()` or `.std()`. A window in table order; needs a declared order (`sort` or `assume_sorted`)."
+call = "rolling(window, /, *, partition_by=None)"
+summary = "A sliding window of the current row and the `window - 1` before it, closed by `.mean()`, `.sum()`, `.min()`, `.max()`, `.count()` or `.std()`; `partition_by` restarts it per group. A window in table order; needs a declared order (`sort` or `assume_sorted`). Pass `window` by position: `rolling(window=2)` raises `ValueError`; see [known limitations](limitations.md#window-and-aggregate-arguments-passed-by-keyword)."
 smoke = "s.derive(out=lambda r: r.v.rolling(2).mean())"
 
 [[dynamic]]
 namespace = "ColumnExpr"
 name = "diff"
-call = "diff(n=1, *, partition_by=None)"
-summary = "The value minus the value `n` rows earlier. A window in table order; needs a declared order (`sort` or `assume_sorted`)."
+call = "diff(n=1, /, *, partition_by=None)"
+summary = "The value minus the value `n` rows earlier; `partition_by` restarts it per group. A window in table order; needs a declared order (`sort` or `assume_sorted`). Pass `n` by position: `diff(n=2)` is ignored and differences over one row; see [known limitations](limitations.md#window-and-aggregate-arguments-passed-by-keyword)."
 smoke = "s.derive(out=lambda r: r.v.diff())"
 
 [[dynamic]]
@@ -356,15 +359,15 @@ smoke = "s.agg(out=lambda g: g.v.last())"
 [[dynamic]]
 namespace = "ColumnExpr"
 name = "percentile"
-call = "percentile(p)"
-summary = "In an aggregation (`agg`, `group_by().agg`): an approximate `p` quantile, `p` in [0, 1]."
+call = "percentile(p, /)"
+summary = "In an aggregation (`agg`, `group_by().agg`): an approximate `p` quantile, `p` in [0, 1]. Pass `p` by position: `percentile(p=0.9)` is ignored and gives the median; see [known limitations](limitations.md#window-and-aggregate-arguments-passed-by-keyword)."
 smoke = "t.agg(out=lambda g: g.v.percentile(0.5))"
 
 [[dynamic]]
 namespace = "ColumnExpr"
 name = "top_k"
-call = "top_k(k)"
-summary = "In an aggregation (`agg`, `group_by().agg`): the `k` largest values as one string, joined by `;`."
+call = "top_k(k, /)"
+summary = "In an aggregation (`agg`, `group_by().agg`): the `k` largest values as one string, joined by `;`. Pass `k` by position: `top_k(k=2)` is ignored and gives every value; see [known limitations](limitations.md#window-and-aggregate-arguments-passed-by-keyword)."
 smoke = "t.agg(out=lambda g: g.v.top_k(2))"
 
 [[dynamic]]
@@ -412,8 +415,8 @@ smoke = "s.derive(out=lambda r: r.v.rolling(2).std())"
 [[dynamic]]
 namespace = "CallExpr"
 name = "shift"
-call = "shift(n=1, *, default=None, partition_by=None)"
-summary = "Shifts a window's or call's result, as `ColumnExpr.shift`."
+call = "shift(n=1, /, *, default=None, partition_by=None)"
+summary = "Shifts a window's or call's result, as `ColumnExpr.shift` (`n` by position only)."
 smoke = "s.derive(out=lambda r: r.v.rolling(2).mean().shift(1))"
 
 [[dynamic]]
@@ -732,6 +735,26 @@ note = "Runs a Python callback per row on a materialized table: the slow path AD
 # --------------------------------------------------------------------------
 # Stub mismatches, left for #146. The test requires this list to equal what
 # the generator finds, so a fixed mismatch has to be removed here too.
+
+[[stub_mismatch]]
+member = "CallExpr.shift"
+kind = "signature"
+reason = "The stub lets `n` be passed by keyword, so a type checker accepts it, but the engine reads `n` only by position: `shift(n=2)` is ignored and shifts by one (see known limitations). The reference shows `n` as positional-only."
+
+[[stub_mismatch]]
+member = "ColumnExpr.diff"
+kind = "signature"
+reason = "The stub lets `n` be passed by keyword, so a type checker accepts it, but the engine reads `n` only by position: `diff(n=2)` is ignored and differences over one row (see known limitations). The reference shows `n` as positional-only."
+
+[[stub_mismatch]]
+member = "ColumnExpr.rolling"
+kind = "signature"
+reason = "The stub lets `window` be passed by keyword, so a type checker accepts it, but the engine reads `window` only by position: `rolling(window=2)` raises `ValueError` (see known limitations). The reference shows `window` as positional-only."
+
+[[stub_mismatch]]
+member = "ColumnExpr.shift"
+kind = "signature"
+reason = "The stub lets `n` be passed by keyword, so a type checker accepts it, but the engine reads `n` only by position: `shift(n=2)` is ignored and shifts by one (see known limitations). The reference shows `n` as positional-only."
 
 [[stub_mismatch]]
 member = "CallExpr.first"
