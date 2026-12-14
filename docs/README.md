@@ -12,7 +12,7 @@ Start here:
 
 1. [Tutorials: 28 worked examples](../tutorials/README.md)
 2. [User model](USER_MODEL.md)
-3. [API documentation](api.md)
+3. [API documentation](api.md), and for the package you have installed the [installed-API reference](reference/api.md), the [support matrix](reference/support.md) and the [known limitations](reference/limitations.md)
 4. [Linking guide](LINKING_GUIDE.md)
 
 ### Contributing to LTSeq
@@ -42,7 +42,7 @@ Start here:
 
 1. [教程：28 个实战案例](../tutorials/README.md)
 2. [用户指南](USER_MODEL.cn.md)
-3. [API 文档](api.cn.md)
+3. [API 文档](api.cn.md)，以及描述你所安装的包的[已安装 API 参考](reference/api.md)、[支持矩阵](reference/support.md)和[已知限制](reference/limitations.md)（仅有英文版）
 4. [关联表指南](LINKING_GUIDE.cn.md)
 
 ### 参与 LTSeq 开发
@@ -70,7 +70,10 @@ Start here:
 - `docs/MODULE_GUIDE.md`: contributor-oriented codebase tour and file-by-file navigation
 - `docs/USER_MODEL.md`: user-facing mental model for working with LTSeq
 - `docs/DESIGN_SUMMARY.md`: current architecture summary and historical design archive
-- `docs/api.md`: API documentation entry point, linking the v0.5 API contract (the target API, not yet implemented) and the archived pre-v0.5 API reference
+- `docs/api.md`: API documentation entry point, linking the installed-version pages below, the v0.5 API contract (the target API, not yet implemented) and the archived pre-v0.5 API reference
+- `docs/reference/api.md`: the installed-API reference, generated from the package, its stubs and the v0.5 inventory by `tools/api_reference.py`, with each name's v0.5 lifecycle
+- `docs/reference/support.md`: the support matrix: platforms, Python versions and install methods, and the evidence for each
+- `docs/reference/limitations.md`: the known limitations of the installed package, each with its workaround, owning issue and evidence
 - `docs/api.cn.md`: the Chinese API documentation entry point
 - `docs/LINKING_GUIDE.md`: focused guide for prefix-aliased linking
 - `docs/BENCHMARK.md`: how to run the core and ClickBench benchmarks (see also `benchmarks/README.md`)
@@ -89,7 +92,10 @@ Start here:
 - `docs/USER_MODEL.cn.md`：中文用户心智模型
 - `docs/DESIGN_SUMMARY.cn.md`：中文设计摘要与设计归档
 - `docs/DESIGN_SUMMARY.md`：当前架构摘要与设计归档
-- `docs/api.cn.md`：中文 API 文档入口，链接 v0.5 API 契约（目标 API，尚未实现，仅有英文版）和归档的 v0.5 之前的 API 参考
+- `docs/api.cn.md`：中文 API 文档入口，链接下列描述已安装版本的页面、v0.5 API 契约（目标 API，尚未实现，仅有英文版）和归档的 v0.5 之前的 API 参考
+- `docs/reference/api.md`：已安装 API 参考，由 `tools/api_reference.py` 根据包本身、存根和 v0.5 清单生成，并标出每个名称在 v0.5 中的处理（仅有英文版）
+- `docs/reference/support.md`：支持矩阵：平台、Python 版本和安装方式，以及每一项的依据（仅有英文版）
+- `docs/reference/limitations.md`：已安装包的已知限制，每项附变通办法、负责的 issue 和依据（仅有英文版）
 - `docs/LINKING_GUIDE.cn.md`：中文 Linking 指南
 - `docs/BENCHMARK.md`：核心基准与 ClickBench 对比的运行说明（另见 `benchmarks/README.md`）
 - `docs/BENCHMARK_AUTORESEARCH.md`：baseline/candidate 基准对比、keep/discard 评估与性能剖析
@@ -106,7 +112,7 @@ Start here:
 - Read `ARCHITECTURE.md` to understand how the system is built.
 - Read `MODULE_GUIDE.md` when you need to change code.
 - Read `DESIGN_SUMMARY.md` for rationale, tradeoffs, and design history.
-- Start at `api.md` or `api.cn.md` for exact user-facing method behavior: the v0.5 contract for the target API, the archived reference for the API before v0.5.
+- Start at `api.md` or `api.cn.md` for exact user-facing method behavior: the installed-API reference, support matrix and known limitations for the package you have, the v0.5 contract for the target API, the archived reference for the API before v0.5.
 
 ## 这些文档如何配合使用
 
@@ -114,4 +120,4 @@ Start here:
 - 再读 `ARCHITECTURE.cn.md`，理解系统是如何构建的。
 - 需要改代码时读 `MODULE_GUIDE.cn.md`。
 - 想了解设计取舍和历史决策时读 `DESIGN_SUMMARY.md`。
-- 需要精确确认方法行为时，从 `api.md` 或 `api.cn.md` 进入：目标 API 看 v0.5 契约，v0.5 之前的 API 看归档参考。
+- 需要精确确认方法行为时，从 `api.md` 或 `api.cn.md` 进入：你安装的包看已安装 API 参考、支持矩阵和已知限制，目标 API 看 v0.5 契约，v0.5 之前的 API 看归档参考。

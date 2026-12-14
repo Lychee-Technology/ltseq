@@ -124,13 +124,18 @@ every later change to that page skip the test that reads it, silently.
 `tools/ci_changes.py` sorts each path by the first rule it matches:
 
 - **Documentation no check reads** (`docs-only`): Markdown under `docs/`
-  except the two below, `CHANGELOG.md`, `CONTRIBUTING.md`,
+  except the pages below, `CHANGELOG.md`, `CONTRIBUTING.md`,
   `CODE_OF_CONDUCT.md`, `SECURITY.md`, `AGENTS.md`, `CLAUDE.md`, and the
   issue forms in `.github/ISSUE_TEMPLATE/`.
 - **Documentation a check reads** (`full`): `docs/proposals/v0.5/contract/`
   and `docs/proposals/v0.5/review/impact-map.md` (the literal grid's
-  contract test), `README.md` (long description, Quickstart,
-  `test_release_tools.py`), `LICENSE` (packaged).
+  contract test), the rest of `docs/proposals/v0.5/` (the API inventory
+  `tools/api_reference.py` reads, and the anchors `docs/api.md` links to),
+  `docs/reference/` (the generated API reference and support matrix and the
+  known limitations, #327), `docs/api.md`, `docs/api.cn.md` and
+  `docs/README.md` (their links are checked), `docs/archive/` (checked to
+  stay frozen), `README.md` (long description, Quickstart,
+  `test_release_tools.py`, links), `LICENSE` (packaged).
 - **Everything else** (`full`): source, the Python package and its stubs
   and tests, `Cargo.toml`, `pyproject.toml`, `pyrightconfig.json`, both
   lockfiles, workflows, `tools/` (CI runs them and tests load them),
@@ -163,6 +168,13 @@ pages of `docs/proposals/v0.5/contract/`, `review/impact-map.md` and
 `src/` (tests that scan the Rust source), the two workflows, `Cargo.toml`,
 `pyproject.toml`, five tools, benchmark scripts, `examples/country.py` and
 the 56 notebooks.
+
+#327 added `test_api_reference.py`, which reads `docs/reference/`, the API
+entry pages, `docs/README.md`, the archives and the pages of
+`docs/proposals/v0.5/` whose anchors those pages link to; the rules above
+moved them to `full` in the same change. That test alone, run under the hook
+at `e5ca1f0` with the change applied, opened 55 tracked files, and
+`ci_changes.py audit` passed. The whole suite was not rerun for this.
 
 The hook sees only Python's `open`. Arrow, DataFusion and the extension
 read data files natively, and a subprocess (a notebook kernel, an example

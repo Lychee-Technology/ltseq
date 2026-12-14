@@ -4,14 +4,24 @@
 
 本页是 LTSeq API 文档的入口。它本身不规定任何 API 行为，只说明各份文档分别管什么，以及它们在多大程度上描述你安装的包。
 
+## 已安装的包
+
+要了解你安装的 `ltseq`，先看下面三页。它们描述的是你所读提交构建出的包；某个发布版本请在该版本的标签下阅读。
+
+- [已安装 API 参考](reference/api.md)：每个公开名称的签名、一句话说明，以及 v0.5 如何处理它。它由包本身、`.pyi` 存根和 v0.5 API 清单生成，内容过期时 CI 会失败。
+- [支持矩阵](reference/support.md)：平台、Python 版本和安装方式，以及每一项的依据。
+- [已知限制](reference/limitations.md)：哪些行为可能与预期不同、变通办法，以及负责的 issue。
+
+**这三页只有英文版。** 下面各节讲的是 v0.5 目标 API 和此前的历史。
+
 ## 版本与实现状态
 
 **v0.5 是目标公开 API，目前尚未实现。**
 
 - [v0.5 API 契约][index]已于 2026-10-09 合入 `main`（[PR #250]，之后由 [PR #279] 按主题拆分为多个模块）。它取代原来的 `docs/api.md`，成为公开 API 的规范性描述（[§1.4]）。它的状态说明写于合入之前，仍写着 "proposal"（提案）；[Deliverable Q] 记录了项目负责人对评审遗留的每一项的决定，其中十二项推迟到指定的关口再定。
 - 合入契约并没有改动代码。评审的[状态说明][review-status]写明："Neither document is implemented. Every v0.5 name and behavior below is proposed contract, not a description of the code."（两份文档都尚未实现；其中的每个 v0.5 名称和行为都是拟议的契约，不是对代码的描述。）实现工作，即[影响图][Deliverable G]中的工作项 M0–M30，在 [#527] 中跟踪。
-- 不要假定你安装的包已经有某个 v0.5 名称，或者其行为已与契约一致。评审基线时的 API 请看[归档的 v0.5 之前的参考文档](archive/pre-v0.5-api.cn.md)；[API 清单][Deliverable B]列出了 v0.5 对此前每个名称的处理。
-- 在 M28 之前，实现 PR 在 `CHANGELOG.md`（Unreleased）、受影响的文档字符串和随包发布的 `.pyi` 存根中记录行为变化，及时更新这两份入口页的实现状态，并保持归档不变（[§1.4]）。过渡期间没有持续更新的完整 API 参考；请结合这些记录和所用版本的源码确认行为。
+- 不要假定你安装的包已经有某个 v0.5 名称，或者其行为已与契约一致。你安装的 API 请看[已安装 API 参考](reference/api.md)（英文）；评审基线时的 API 请看[归档的 v0.5 之前的参考文档](archive/pre-v0.5-api.cn.md)。[API 清单][Deliverable B]列出了 v0.5 对此前每个名称的处理。
+- 在 M28 之前，实现 PR 在 `CHANGELOG.md`（Unreleased）、受影响的文档字符串和随包发布的 `.pyi` 存根中记录行为变化，及时更新这两份入口页的实现状态，并保持归档不变（[§1.4]）。修改公开名称的 PR 还要重新生成已安装 API 参考（`python tools/api_reference.py`），其中的名称、签名和说明都取自包本身；行为细节仍以文档字符串、CHANGELOG 和[已知限制](reference/limitations.md)为准。
 - 工作项 M1–M27 完成后，M28 会改写本页和 [api.md](api.md)，使其准确描述契约，并让其中的示例作为测试运行（[§24.1] 第 5 条）。
 
 ## v0.5 API 契约
@@ -58,7 +68,7 @@
 
 ## 英文文档
 
-[api.md](api.md) 是本页的英文版。v0.5 之前的 API 参考也有英文版：[archive/pre-v0.5-api.md](archive/pre-v0.5-api.md)。
+[api.md](api.md) 是本页的英文版。v0.5 之前的 API 参考也有英文版：[archive/pre-v0.5-api.md](archive/pre-v0.5-api.md)。已安装 API 参考、支持矩阵和已知限制只有英文版。
 
 [index]: proposals/v0.5/README.md
 [review-status]: proposals/v0.5/README.md#ltseq-v05-api-review

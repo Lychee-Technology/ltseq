@@ -1,0 +1,282 @@
+# The support matrix (#327), rendered into support.md by
+# tools/api_reference.py. test_api_reference.py checks every fact here that
+# another file also states (the release workflow's platforms and Python
+# versions, ci.yml's source-build matrix, pyproject.toml's requirements and
+# classifiers, the Rust toolchain) against that file, so the two cannot
+# drift. A cell's status is the evidence it has, never what its wheel tag or
+# a classifier would allow: an abi3 wheel installs on later Pythons, but only
+# a test run makes a cell more than untested.
+
+intro = """
+**Which environments LTSeq runs in, and the evidence for each.** A cell says
+what has been run there, not what should work: an abi3 wheel tag, a
+classifier or the possibility of a source build is no support promise. The
+package is at version 0.1.0 and the 0.3.0 Public Preview is planned; no
+release candidate exists yet, so no cell is RC-verified. The
+[installed-API reference](api.md) and the [known limitations](limitations.md)
+go with this page.
+"""
+
+[status]
+rc-verified = "the release candidate's own wheel was installed and its suite passed here, in the run recorded under Release-candidate record."
+ci = "a CI job runs the suite here on every pull request and push to `main`."
+ci-pre-rc = "a release-workflow run before the candidate installed the wheel here and passed; the candidate itself has not been run."
+manual = "verified by hand; no CI job runs here."
+built-only = "an artifact is built here, and nothing has been run on it."
+untested = "nothing has been run here; it may work."
+unsupported = "known not to work, or deliberately out of scope; issues are not accepted."
+
+[python]
+versions = ["3.13", "3.14", "3.15"]
+requires = ">=3.13"
+
+[package]
+dependencies = ["pyarrow>=25.0.1"]
+pandas_extra = ["pandas>=3.0.5"]
+build_backend = "maturin>=1.14.1,<2.0"
+rust_version = "1.95"
+rust_toolchain = "1.99.1"
+
+[[platform]]
+id = "linux-x86_64"
+os = "Linux"
+arch = "x86_64"
+wheel_tag = "cp313-abi3-manylinux_2_28_x86_64"
+manylinux = "2_28"
+floor = "glibc 2.28"
+runner = "ubuntu-24.04"
+
+[[platform]]
+id = "linux-aarch64"
+os = "Linux"
+arch = "aarch64"
+wheel_tag = "cp313-abi3-manylinux_2_28_aarch64"
+manylinux = "2_28"
+floor = "glibc 2.28"
+runner = "ubuntu-24.04-arm"
+
+[[platform]]
+id = "macos-arm64"
+os = "macOS"
+arch = "arm64"
+wheel_tag = "cp313-abi3-macosx_12_0_arm64"
+floor = "macOS 12.0"
+macos_target = "12.0"
+runner = "macos-15"
+
+[[method]]
+id = "wheel"
+title = "Installing the wheel"
+text = """
+`pip install ltseq` (or `"ltseq[pandas]"`) from the published wheel. There is
+one abi3 wheel per platform, built once for CPython 3.13's stable ABI and
+installed unchanged on every later CPython; the Python layer and the runtime
+still differ per version, so each version is a cell of its own.
+"""
+
+[[method]]
+id = "source"
+title = "Building from a checkout"
+text = """
+`uv sync --locked --group dev --no-install-project` and
+`uv run --no-sync maturin develop --locked`, as the README's "try it before
+publication" steps do, which builds a version-specific debug extension.
+"""
+
+[[cell]]
+platform = "linux-x86_64"
+python = "3.13"
+method = "wheel"
+status = "ci-pre-rc"
+evidence = ["E1"]
+
+[[cell]]
+platform = "linux-x86_64"
+python = "3.14"
+method = "wheel"
+status = "ci-pre-rc"
+evidence = ["E1"]
+
+[[cell]]
+platform = "linux-x86_64"
+python = "3.15"
+method = "wheel"
+status = "ci-pre-rc"
+evidence = ["E1"]
+
+[[cell]]
+platform = "linux-aarch64"
+python = "3.13"
+method = "wheel"
+status = "ci-pre-rc"
+evidence = ["E1"]
+
+[[cell]]
+platform = "linux-aarch64"
+python = "3.14"
+method = "wheel"
+status = "ci-pre-rc"
+evidence = ["E1"]
+
+[[cell]]
+platform = "linux-aarch64"
+python = "3.15"
+method = "wheel"
+status = "ci-pre-rc"
+evidence = ["E1"]
+
+[[cell]]
+platform = "macos-arm64"
+python = "3.13"
+method = "wheel"
+status = "ci-pre-rc"
+evidence = ["E1"]
+
+[[cell]]
+platform = "macos-arm64"
+python = "3.14"
+method = "wheel"
+status = "ci-pre-rc"
+evidence = ["E1"]
+
+[[cell]]
+platform = "macos-arm64"
+python = "3.15"
+method = "wheel"
+status = "ci-pre-rc"
+evidence = ["E1"]
+
+[[cell]]
+platform = "linux-x86_64"
+python = "3.13"
+method = "source"
+status = "ci"
+evidence = ["E2"]
+
+[[cell]]
+platform = "linux-x86_64"
+python = "3.14"
+method = "source"
+status = "ci"
+evidence = ["E2"]
+
+[[cell]]
+platform = "macos-arm64"
+python = "3.13"
+method = "source"
+status = "ci"
+evidence = ["E2"]
+
+[[cell]]
+platform = "macos-arm64"
+python = "3.14"
+method = "source"
+status = "ci"
+evidence = ["E2"]
+
+[[other]]
+environment = "Windows (native)"
+status = "unsupported"
+text = "No wheel is built and no job runs on Windows. Use WSL2."
+
+[[other]]
+environment = "WSL2, data on the Linux filesystem (`~`)"
+status = "manual"
+text = "Uses the Linux x86_64 wheel. Verified by hand (E3); no CI job runs on WSL2."
+
+[[other]]
+environment = "WSL2, data on a mounted Windows drive (`/mnt/c`)"
+status = "unsupported"
+text = "The writers cannot keep file permissions or replace a file atomically there. Keep data and the checkout under `~`."
+
+[[other]]
+environment = "macOS on Intel (x86_64)"
+status = "unsupported"
+text = "No wheel since #481; dropped before the first release."
+
+[[other]]
+environment = "Free-threaded CPython (3.13t, 3.14t)"
+status = "untested"
+text = "Cannot load an abi3 wheel, so pip builds from the sdist. Nothing has run there, and it is not a support promise."
+
+[[other]]
+environment = "CPython 3.16 and later"
+status = "untested"
+text = "The abi3 wheel installs, but no job runs on them. A version becomes a cell when the release workflow tests it."
+
+[[other]]
+environment = "CPython 3.12 and earlier"
+status = "unsupported"
+text = "`requires-python` is `>=3.13`; pip refuses to install."
+
+[[other]]
+environment = "Linux with glibc older than 2.28, or musl (Alpine)"
+status = "untested"
+text = "No wheel matches, so pip builds from the sdist. No job builds or runs there."
+
+[[other]]
+environment = "Linux aarch64 or any Python 3.15, built from a checkout"
+status = "untested"
+text = "CI builds from source only on Linux x86_64 and macOS arm64 with Python 3.13 and 3.14."
+
+[[requirement]]
+title = "Runtime dependencies"
+text = "`pyarrow>=25.0.1`. The `pandas` extra adds `pandas>=3.0.5`, which `to_pandas()` and `from_pandas()` need."
+
+[[requirement]]
+title = "Operating-system floors"
+text = "glibc 2.28 on Linux (the `manylinux_2_28` wheels), macOS 12.0 on Apple Silicon (the wheels' deployment target, pyarrow's own floor)."
+
+[[requirement]]
+title = "Building from source or the sdist"
+text = "A Rust toolchain and maturin (`>=1.14.1,<2.0`). The checkout pins Rust 1.99.1 in `rust-toolchain.toml`, which rustup installs on the first cargo call; `Cargo.toml` accepts 1.95 or newer. The release builds every wheel from the sdist with the pinned compiler, but installing the sdist with pip, as a free-threaded or musl Python would, has never been run."
+
+[[requirement]]
+title = "Filesystems"
+text = "The writers' atomic replacement needs a local POSIX filesystem; see [file writers](limitations.md#file-writers) for its limits and the mount-point case."
+
+[[evidence]]
+id = "E1"
+title = "E1: release workflow run 48252051265 at a0dcce4"
+text = """
+[Run 48252051265](https://github.com/Lychee-Technology/ltseq/actions/runs/48252051265)
+of `release.yml` built the abi3 wheels at `a0dcce4`, installed each into a
+clean virtual environment on its own platform, and ran the README Quickstart
+and the suite on CPython 3.13, 3.14 and 3.15; all 12 jobs succeeded and
+nothing was published. It predates `main`'s current head and the removal of
+the Intel macOS wheel (#481), so it is evidence for these cells but not for
+the release candidate. #328 records the tests deselected in it (the GIL
+heartbeat tests, followed up in #460).
+"""
+
+[[evidence]]
+id = "E2"
+title = "E2: ci.yml on every pull request and push"
+text = """
+`ci.yml` builds the extension from the checkout and runs the whole suite on
+Linux x86_64 (`ubuntu-latest`) and macOS arm64 (`macos-15`) with CPython 3.13
+and 3.14, on every pull request and push to `main`. The push run for `e5ca1f0`,
+[49049465919](https://github.com/Lychee-Technology/ltseq/actions/runs/49049465919),
+passed. Its `platform-skips` job fails when a test skips on macOS for a reason
+it does not skip for on Linux.
+"""
+
+[[evidence]]
+id = "E3"
+title = "E3: WSL2 by hand"
+text = """
+The owner's audit of 2026-12-12 in
+[#327](https://github.com/Lychee-Technology/ltseq/issues/327#issuecomment-7680622269)
+records WSL2 as verified by hand on the Linux filesystem. No log of that run
+is published, and no job repeats it.
+"""
+
+[rc]
+text = """
+**Pending.** No release candidate has been built. When one is, this section
+records its commit, package version, the wheel file names with their SHA-256
+hashes, the release-workflow run with each cell's result and every skipped
+test, and the independent reread recorded in #333. A cell becomes
+RC-verified only then, and the test refuses an RC-verified cell before this
+record lists the wheel hashes.
+"""

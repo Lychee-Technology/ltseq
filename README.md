@@ -37,6 +37,9 @@ Install Python and LTSeq inside Linux and keep data and the checkout under
 `~`, not `/mnt/c`. On mounted Windows drives, the writers cannot guarantee
 the same file permissions and atomic replacement as on a Linux filesystem.
 
+The [support matrix](https://github.com/Lychee-Technology/ltseq/blob/main/docs/reference/support.md)
+gives the evidence for each platform, Python version and install method.
+
 ### Installation
 
 Once the preview wheels are published on PyPI, `pip install ltseq` installs
@@ -96,6 +99,8 @@ doesn't appear in the result.
   or run the [example scripts](https://github.com/Lychee-Technology/ltseq/tree/main/examples) from any directory.
 - Read the [user guide](https://github.com/Lychee-Technology/ltseq/blob/main/docs/USER_MODEL.md)
   and [API documentation](https://github.com/Lychee-Technology/ltseq/blob/main/docs/api.md).
+  For the installed package, see the [API reference](https://github.com/Lychee-Technology/ltseq/blob/main/docs/reference/api.md)
+  and the [known limitations](https://github.com/Lychee-Technology/ltseq/blob/main/docs/reference/limitations.md).
   The [changelog](https://github.com/Lychee-Technology/ltseq/blob/main/CHANGELOG.md) records changes since the archived reference.
 - See the [contribution guide](https://github.com/Lychee-Technology/ltseq/blob/main/CONTRIBUTING.md)
   for building and testing, and the [benchmark guide](https://github.com/Lychee-Technology/ltseq/tree/main/benchmarks)
