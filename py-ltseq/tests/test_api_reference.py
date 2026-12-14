@@ -450,6 +450,57 @@ def test_call_shape_check_agrees_with_binding_every_call():
 
 
 # --------------------------------------------------------------------------
+# The package version
+
+
+def _distribution(site: Path, version: str, files: dict[str, str]) -> None:
+    info = site / f"ltseq-{version}.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: ltseq\nVersion: {version}\n", encoding="utf-8")
+    for name, text in files.items():
+        (site / name).parent.mkdir(parents=True, exist_ok=True)
+        (site / name).write_text(text, encoding="utf-8")
+    (info / "RECORD").write_text("".join(f"{name},,\n" for name in files), encoding="utf-8")
+
+
+def test_reference_version_is_the_imported_distributions(tmp_path, monkeypatch):
+    """The page states the installed distribution's version and fails on one the checkout does not state (R2-F2)."""
+    checkout = api_reference.checkout_version()
+    wheel = tmp_path / "wheel"
+    _distribution(wheel, "0.0.1", {"ltseq/__init__.py": ""})
+    module = wheel / "ltseq" / "__init__.py"
+    assert api_reference.installed_version(module, [str(wheel)]) == "0.0.1"
+    with pytest.raises(SystemExit, match=rf"is version 0\.0\.1, .*states {re.escape(checkout)}"):
+        api_reference.package_version(module, [str(wheel)])
+    # The release workflow links the checkout's package to the wheel's.
+    link = tmp_path / "checkout" / "ltseq"
+    link.parent.mkdir()
+    link.symlink_to(wheel / "ltseq")
+    assert api_reference.installed_version(link / "__init__.py", [str(wheel)]) == "0.0.1"
+
+    # An editable install names the source directory in a .pth file.
+    editable = tmp_path / "editable"
+    source = tmp_path / "src"
+    (source / "ltseq").mkdir(parents=True)
+    (source / "ltseq" / "__init__.py").write_text("", encoding="utf-8")
+    _distribution(editable, checkout, {"ltseq.pth": f"{source}\n"})
+    assert api_reference.package_version(source / "ltseq" / "__init__.py", [str(editable)]) == checkout
+
+    # A distribution that did not install the imported files does not label them.
+    with pytest.raises(SystemExit, match="no installed distribution"):
+        api_reference.installed_version(source / "ltseq" / "__init__.py", [str(wheel)])
+
+    # build() reads it through the same check: an older wheel on the path fails.
+    monkeypatch.setattr(api_reference, "installed_version", lambda module_file, path=None: "0.0.1")
+    with pytest.raises(SystemExit, match=r"is version 0\.0\.1"):
+        api_reference.build(CONFIG)
+
+
+def test_reference_states_the_imported_package_version(model):
+    assert model.version == ltseq.__version__ == api_reference.checkout_version()
+
+
+# --------------------------------------------------------------------------
 # Examples
 
 

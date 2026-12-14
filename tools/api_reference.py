@@ -23,7 +23,9 @@ Two pages under ``docs/reference/`` are generated, never edited by hand:
 structure, links and examples.
 
 The generator imports whichever ``ltseq`` is on ``sys.path``: the checkout's
-built package in CI, the installed wheel in the release workflow. It uses the
+built package in CI, the installed wheel in the release workflow. The version
+on the page is that distribution's, from its metadata, and the generator fails
+when it is not the version the checkout's ``pyproject.toml`` states. It uses the
 standard library only, and its output does not depend on the Python version.
 """
 
@@ -34,6 +36,7 @@ import ast
 import difflib
 import enum
 import importlib
+import importlib.metadata
 import inspect
 import re
 import sys
@@ -720,8 +723,67 @@ def load_config() -> dict:
     return tomllib.loads(API_CONFIG.read_text(encoding="utf-8"))
 
 
-def _package_version() -> str:
+def checkout_version() -> str:
+    """The version the checkout's ``pyproject.toml`` states."""
     return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+
+
+def _provides(dist: importlib.metadata.Distribution, module_file: Path) -> bool:
+    """Whether ``dist`` installed the package whose ``__init__.py`` is ``module_file``.
+
+    A wheel's RECORD lists ``ltseq/__init__.py``; an editable install
+    (``maturin develop``) lists a ``.pth`` file naming the directory the
+    package is imported from. Paths are compared resolved, so a link to the
+    installed package (the release workflow's) counts as that package.
+    """
+    target = module_file.resolve()
+    for file in dist.files or []:
+        if str(file) == "ltseq/__init__.py":
+            if Path(dist.locate_file(file)).resolve() == target:
+                return True
+        elif file.suffix == ".pth":
+            pth = Path(dist.locate_file(file))
+            if not pth.is_file():
+                continue
+            for line in pth.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line and not line.startswith(("#", "import ")) and (
+                    (pth.parent / line / "ltseq" / "__init__.py").resolve() == target
+                ):
+                    return True
+    return False
+
+
+def installed_version(module_file: Path, path: list[str] | None = None) -> str:
+    """The version in the metadata of the distribution that installed the imported ``ltseq``.
+
+    ``module_file`` is the imported ``ltseq/__init__.py``; ``path`` is where
+    to look for distributions (``sys.path`` by default). Fails when no
+    distribution, or more than one version, provides that file: a source
+    tree put on ``sys.path`` has no version to state.
+    """
+    found = importlib.metadata.distributions(name="ltseq", **({} if path is None else {"path": path}))
+    versions = sorted({dist.version for dist in found if _provides(dist, module_file)})
+    if len(versions) != 1:
+        what = "no installed distribution" if not versions else f"distributions of versions {', '.join(versions)}"
+        raise SystemExit(f"the imported ltseq ({module_file}) comes from {what}; install it (maturin develop, "
+                         "or the wheel) before generating or checking the reference")
+    return versions[0]
+
+
+def package_version(module_file: Path, path: list[str] | None = None) -> str:
+    """The imported package's version, which must be the one the checkout states.
+
+    The page is labelled with the installed distribution's version, read from
+    its metadata, never with the checkout's: a wheel of another version whose
+    public names did not change must not pass as this commit's package.
+    """
+    installed, checkout = installed_version(module_file, path), checkout_version()
+    if installed != checkout:
+        raise SystemExit(f"the imported ltseq ({module_file}) is version {installed}, the checkout's "
+                         f"pyproject.toml states {checkout}; generate and check the reference with this "
+                         "commit's package installed")
+    return installed
 
 
 def _overload_text(name: str, node: ast.FunctionDef) -> str:
@@ -894,7 +956,7 @@ def build(config: dict | None = None) -> Model:
         planned.append(Planned(row, name, resolve_v05_name(name) is not None))
 
     model = Model(
-        version=_package_version(),
+        version=package_version(package_dir / "__init__.py"),
         namespaces=namespaces,
         excluded=config.get("exclude", []),
         removed=config.get("removed", []),
