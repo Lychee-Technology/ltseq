@@ -22,6 +22,9 @@ spec.loader.exec_module(node_ids)
 pytest_make_collect_report = node_ids.pytest_make_collect_report
 """
 
+# The long ID is given with `ids=`: from pytest 9.2 an auto-generated ID
+# replaces a str or bytes value longer than 100 characters with the argument's
+# name and index, while an explicit ID is kept whole in every version.
 TESTS = {
     "function": """
 import pytest
@@ -31,7 +34,7 @@ def test_short():
     pass
 
 
-@pytest.mark.parametrize("value", ["fits", "x" * {length}])
+@pytest.mark.parametrize("value", [1, 2], ids=["fits", "x" * {length}])
 def test_param(value):
     pass
 """,
@@ -44,13 +47,13 @@ class TestInClass:
     def test_short(self):
         pass
 
-    @pytest.mark.parametrize("value", ["fits", b"y" * {length}])
+    @pytest.mark.parametrize("value", [1, 2], ids=["fits", "y" * {length}])
     def test_param(self, value):
         pass
 """,
 }
 
-# The characters a node ID adds to a value of the given length, per kind.
+# The characters a node ID adds to a parameter ID of the given length, per kind.
 PREFIX = {"function": len("test_ids.py::test_param[]"), "method": len("test_ids.py::TestInClass::test_param[]")}
 COLLECTOR = {"function": "test_ids.py", "method": "test_ids.py::TestInClass"}
 

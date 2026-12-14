@@ -6,7 +6,9 @@ with a 10 MB `bytes` value and no `ids=`, and the GitHub Actions runner
 stopped responding while it processed the 10-million-character line: the
 job ran until GitHub's 6-hour limit, no per-test timeout could fire (the
 test had finished, and pytest was printing its result), and no log was
-kept. Locally the same run passed.
+kept. Locally the same run passed. (From pytest 9.2 an auto-generated ID
+no longer holds a str or bytes value longer than 100 characters, but an ID
+from `ids=`, an ID function or the lock's pytest 9.1 still can.)
 
 So a module or class that collects a test whose node ID is longer than
 `MAX_NODE_ID` fails to collect instead, with the error reported under the
