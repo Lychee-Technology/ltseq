@@ -349,6 +349,106 @@ def test_parity_check_checks_overloads_next_to_an_implementation():
     assert [k for k, _ in _compare(bad, g)] == ["overload"]
 
 
+def test_parity_check_checks_variadic_overloads():
+    """`*args` / `**kwargs` in an overload allow unboundedly many calls; all must bind (R2-F1)."""
+
+    def f(a=0, b=0):
+        pass
+
+    [(kind, detail)] = _compare("@overload\ndef f(*args): ...", f)
+    assert kind == "overload" and "(arg, arg, arg)" in detail
+
+    def g(*, _overload_extra_keyword=None):
+        pass
+
+    [(kind, detail)] = _compare("@overload\ndef f(**kwargs): ...", g)
+    assert kind == "overload" and "other=arg" in detail
+    # Mixed kinds: a keyword the runtime binds twice once it is passed by position.
+
+    def h(x, **kwargs):
+        pass
+
+    assert _compare("@overload\ndef f(x, **kwargs): ...", h) == []
+    assert [k for k, _ in _compare("@overload\ndef f(__x, **kwargs): ...", h)] == ["overload"]
+    assert _compare("@overload\ndef f(*args, **kwargs): ...", lambda *a, **k: None) == []
+    # The stated-default check still runs next to the call-shape check.
+    assert [k for k, _ in _compare("@overload\ndef f(*args, a=1): ...", lambda *args, a=0: None)] == ["overload"]
+
+
+def _shapes(names: str):
+    """Every parameter list of up to two positional and one keyword-only
+    parameter, with or without `*args` and `**kwargs`, named from `names`."""
+    P = inspect.Parameter
+    positional_kinds = [(P.POSITIONAL_ONLY, False), (P.POSITIONAL_ONLY, True),
+                        (P.POSITIONAL_OR_KEYWORD, False), (P.POSITIONAL_OR_KEYWORD, True)]
+    for count in range(3):
+        for kinds in __import__("itertools").product(positional_kinds, repeat=count):
+            # Python's order: positional-only first, then no required after a default.
+            if [k for k, _ in kinds] != sorted(k for k, _ in kinds):
+                continue
+            if any(kinds[i][1] and not kinds[i + 1][1] for i in range(count - 1)):
+                continue
+            for var in (False, True):
+                for keyword in (None, False, True):
+                    for var_kw in (False, True):
+                        params = [(names[i], k, d) for i, (k, d) in enumerate(kinds)]
+                        if var:
+                            params.append(("args", P.VAR_POSITIONAL, False))
+                        if keyword is not None:
+                            params.append((names[count], P.KEYWORD_ONLY, keyword))
+                        if var_kw:
+                            params.append(("kwargs", P.VAR_KEYWORD, False))
+                        yield params
+
+
+def _function(params):
+    """A real function with these parameters: Python's binding, not `inspect.Signature.bind`'s,
+    which accepts a positional-only parameter with a default passed by keyword."""
+    signature = inspect.Signature([
+        inspect.Parameter(n, k, default=None if d else inspect.Parameter.empty) for n, k, d in params
+    ])
+    scope: dict = {}
+    exec(f"def f{signature}: pass", scope)
+    return scope["f"]
+
+
+def _binds(function, count: int, keywords) -> bool:
+    try:
+        function(*[0] * count, **dict.fromkeys(keywords, 0))
+    except TypeError:
+        return False
+    return True
+
+
+def test_call_shape_check_agrees_with_binding_every_call():
+    """`refused_call` against calls Python makes, for every pair of small signatures.
+
+    Every call is enumerated up to equivalence: positional counts past the
+    longest signature behave alike, and so do keyword names neither signature
+    names (`other`). So "no refused call" must mean that no call is refused.
+    """
+    import itertools
+
+    overloads = list(_shapes("abc"))
+    runtimes = list(_shapes("bac"))
+    names = ["a", "b", "c", "args", "kwargs", "other"]
+    keyword_sets = [s for r in range(len(names) + 1) for s in itertools.combinations(names, r)]
+    checked = 0
+    for over in overloads:
+        over_sig = _function(over)
+        accepted = [(n, ks) for n in range(5) for ks in keyword_sets if _binds(over_sig, n, ks)]
+        for run in runtimes:
+            run_sig = _function(run)
+            refused = [(n, ks) for n, ks in accepted if not _binds(run_sig, n, ks)]
+            got = api_reference.refused_call(api_reference.CallShape.of(over), api_reference.CallShape.of(run))
+            assert (got is None) == (not refused), (over, run, got, refused[:3])
+            if got is not None:
+                n, ks, _ = got
+                assert _binds(over_sig, n, ks) and not _binds(run_sig, n, ks), (over, run, got)
+            checked += 1
+    assert checked > 10_000
+
+
 # --------------------------------------------------------------------------
 # Examples
 

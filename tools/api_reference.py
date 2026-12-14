@@ -480,60 +480,132 @@ def _default_problems(
     return problems
 
 
-_ARG = object()
+@dataclass(frozen=True)
+class CallShape:
+    """The calls a signature accepts, as a structure rather than as examples.
 
-
-def _overload_calls(
-    params: list[tuple[str, inspect._ParameterKind, ast.expr | None]],
-) -> list[tuple[str, tuple, dict]]:
-    """Representative calls an overload accepts: (description, args, kwargs).
-
-    The fewest arguments; every argument by keyword where the overload allows it;
-    every argument by position where it allows it (plus one extra positional and
-    one extra keyword argument when it takes ``*args`` / ``**kwargs``).
+    A call is a number of positional arguments and a set of keyword names.
+    ``positional`` is (name, positional-only, required) per parameter that can
+    take a positional argument, in order; ``keyword_only`` is (name, required).
+    The names of ``*args`` and ``**kwargs`` themselves are never keyword
+    names: Python binds such a keyword to ``**kwargs`` or refuses it.
     """
-    P = inspect.Parameter
-    required = [(n, k) for n, k, d in params if d is None and k not in (P.VAR_POSITIONAL, P.VAR_KEYWORD)]
-    minimal = (
-        tuple(_ARG for _, k in required if k in (P.POSITIONAL_ONLY, P.POSITIONAL_OR_KEYWORD)),
-        {n: _ARG for n, k in required if k is P.KEYWORD_ONLY},
-    )
-    by_keyword = (
-        tuple(_ARG for _, k, _ in params if k is P.POSITIONAL_ONLY),
-        {n: _ARG for n, k, _ in params if k in (P.POSITIONAL_OR_KEYWORD, P.KEYWORD_ONLY)},
-    )
-    positional = [_ARG for _, k, _ in params if k in (P.POSITIONAL_ONLY, P.POSITIONAL_OR_KEYWORD)]
-    if any(k is P.VAR_POSITIONAL for _, k, _ in params):
-        positional.append(_ARG)
-    keywords = {n: _ARG for n, k, _ in params if k is P.KEYWORD_ONLY}
-    if any(k is P.VAR_KEYWORD for _, k, _ in params):
-        keywords["_overload_extra_keyword"] = _ARG
-    by_position = (tuple(positional), keywords)
 
-    def show(args: tuple, kwargs: dict) -> str:
-        return "(" + ", ".join(["arg"] * len(args) + [f"{n}=arg" for n in kwargs]) + ")"
+    positional: tuple[tuple[str, bool, bool], ...]
+    var_positional: bool
+    keyword_only: tuple[tuple[str, bool], ...]
+    var_keyword: bool
 
-    calls = []
-    for args, kwargs in (minimal, by_keyword, by_position):
-        text = show(args, kwargs)
-        if text not in [c[0] for c in calls]:
-            calls.append((text, args, kwargs))
-    return calls
+    @classmethod
+    def of(cls, params: list[tuple[str, inspect._ParameterKind, bool]]) -> CallShape:
+        """From (name, kind, has_default) triples, as ``stub_parameters`` returns them."""
+        P = inspect.Parameter
+        return cls(
+            positional=tuple((n, k is P.POSITIONAL_ONLY, not d) for n, k, d in params
+                             if k in (P.POSITIONAL_ONLY, P.POSITIONAL_OR_KEYWORD)),
+            var_positional=any(k is P.VAR_POSITIONAL for _, k, _ in params),
+            keyword_only=tuple((n, not d) for n, k, d in params if k is P.KEYWORD_ONLY),
+            var_keyword=any(k is P.VAR_KEYWORD for _, k, _ in params),
+        )
+
+    def names(self) -> set[str]:
+        return {n for n, _, _ in self.positional} | {n for n, _ in self.keyword_only}
+
+    def keywords_with(self, n: int) -> tuple[frozenset[str], frozenset[str], bool] | None:
+        """The keyword names a call with ``n`` positional arguments must and may pass.
+
+        ``None`` when no call with ``n`` positional arguments binds (too many
+        without ``*args``, or a required positional-only parameter left
+        unfilled). Otherwise (required, names, open): every name in
+        ``required`` must be passed; when ``open`` is false the call may pass
+        exactly the names in ``names``, and when it is true (``**kwargs``) it
+        may pass any name except those in ``names``, the parameters already
+        bound by position that a keyword would bind twice.
+
+        Every call with ``n`` positional arguments and keywords ``K`` binds
+        if and only if ``required <= K`` and ``K`` is allowed as above: the
+        rules of Python's binding, not a sample of calls.
+        """
+        if n > len(self.positional) and not self.var_positional:
+            return None
+        bound, rest = self.positional[:n], self.positional[n:]
+        if any(positional_only and required for _, positional_only, required in rest):
+            return None
+        required = frozenset(
+            [name for name, positional_only, req in rest if req and not positional_only]
+            + [name for name, req in self.keyword_only if req]
+        )
+        if self.var_keyword:
+            return required, frozenset(name for name, positional_only, _ in bound if not positional_only), True
+        allowed = frozenset(
+            [name for name, positional_only, _ in rest if not positional_only] + [name for name, _ in self.keyword_only]
+        )
+        return required, allowed, False
+
+
+def refused_call(accepted: CallShape, runtime: CallShape) -> tuple[int, tuple[str, ...], str] | None:
+    """A call ``accepted`` allows and ``runtime`` refuses, or ``None`` if there is none.
+
+    The call is (number of positional arguments, keyword names, why the
+    runtime refuses it). It is derived from the binding rules, not checked
+    with ``inspect.Signature.bind``, which accepts a positional-only
+    parameter with a default passed by keyword (Python 3.13). The check is
+    complete: beyond ``max(len(positional)) + 1`` positional arguments both
+    shapes treat every count alike (all positional parameters bound, the rest
+    in ``*args``), so the counts up to that bound cover every call; for each
+    count, the keyword sets one shape accepts are exactly those between its
+    required names and its allowed names (``CallShape.keywords_with``), so
+    ``runtime`` accepts all of ``accepted``'s if and only if it requires no
+    more names and allows no fewer.
+    """
+    top = max(len(accepted.positional), len(runtime.positional)) + 1
+    counts = range(top + 1) if accepted.var_positional else range(len(accepted.positional) + 1)
+    for n in counts:
+        mine = accepted.keywords_with(n)
+        if mine is None:
+            continue
+        need, names, open_ = mine
+        theirs = runtime.keywords_with(n)
+        if theirs is None:
+            if n > len(runtime.positional) and not runtime.var_positional:
+                why = f"it takes at most {len(runtime.positional)} positional arguments"
+            else:
+                missing = next(name for name, positional_only, required in runtime.positional[n:]
+                               if positional_only and required)
+                why = f"it requires `{missing}` by position"
+            return n, tuple(sorted(need)), why
+        their_need, their_names, their_open = theirs
+        if not their_need <= need:
+            return n, tuple(sorted(need)), f"it requires the keyword `{min(their_need - need)}`"
+        # A name the overload allows and the runtime does not.
+        if open_ and not their_open:
+            taken = accepted.names() | runtime.names() | names
+            extra = next(f"other{'_' * i}" for i in range(len(taken) + 1) if f"other{'_' * i}" not in taken)
+        elif open_ and their_open:
+            extra = min(their_names - names, default=None)
+        elif their_open:
+            extra = min(names & their_names, default=None)
+        else:
+            extra = min(names - their_names, default=None)
+        if extra is not None:
+            return n, tuple(sorted(need | {extra})), f"it does not take the keyword `{extra}` there"
+    return None
 
 
 def _overload_problems(
     runtime: list[inspect.Parameter], node: ast.FunctionDef, drop_first: bool
 ) -> list[str]:
-    """How one overload's calls disagree with the runtime signature."""
+    """How one overload disagrees with the runtime signature: a call it allows that the
+    runtime refuses (``refused_call``), and each default it states that differs."""
     params = _stub_parameters_with_defaults(node, drop_first)
     shown = _describe([(n, k, d is not None) for n, k, d in params])
-    signature = inspect.Signature(runtime)
     problems = []
-    for text, args, kwargs in _overload_calls(params):
-        try:
-            signature.bind(*args, **kwargs)
-        except TypeError as exc:
-            problems.append(f"overload {shown} allows the call {text}, the runtime refuses it ({exc})")
+    runtime_shape = CallShape.of([(p.name, p.kind, p.default is not inspect.Parameter.empty) for p in runtime])
+    refused = refused_call(CallShape.of([(n, k, d is not None) for n, k, d in params]), runtime_shape)
+    if refused is not None:
+        count, keywords, why = refused
+        text = "(" + ", ".join(["arg"] * count + [f"{k}=arg" for k in keywords]) + ")"
+        problems.append(f"overload {shown} allows the call {text}, the runtime refuses it ({why})")
     problems += _default_problems(params, {p.name: p for p in runtime}, f"overload {shown}")
     return problems
 
@@ -1129,7 +1201,8 @@ def render_api(model: Model) -> str:
       "of #146; the test fails on any mismatch not recorded there, and on a recorded one that is gone. "
       "The comparison covers each parameter's name, kind and order and whether it has a default; any "
       "default value a stub states (`...` states none), which must equal the runtime's; and, for each "
-      "`@overload`, the calls it allows, which the runtime signature must accept.")
+      "`@overload`, every call it allows, which the runtime signature must accept: any number of positional "
+      "arguments, any keyword names and their mix, checked from the binding rules rather than from sample calls.")
     w("")
     w("| Name | Mismatch | Detail | Why |")
     w("|---|---|---|---|")
