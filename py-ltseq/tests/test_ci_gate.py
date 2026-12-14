@@ -67,7 +67,8 @@ def test_any_other_result_of_any_job_fails(monkeypatch, capsys, job, result):
 
 
 def test_a_failed_job_and_the_job_it_skipped_both_fail_the_gate(monkeypatch, capsys):
-    # platform-skips needs build-and-test, so GitHub skips it when that fails.
+    # A job GitHub skipped because one it needs failed, such as platform-skips
+    # if its `if: ${{ !cancelled() }}` were dropped.
     status, out = run(monkeypatch, capsys, needs_with(build_and_test="failure", platform_skips="skipped"))
     assert status == 1
     assert "build-and-test: failure -- FAIL" in out

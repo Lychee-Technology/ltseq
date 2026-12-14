@@ -118,6 +118,10 @@ jobs:
         # (#476), so each version is tested.
         python-version: ["3.13", "3.14", "3.15"]
     runs-on: ${{ inputs.os }}
+    # The suite runs serially here, so a test that hits the per-test limit
+    # (pyproject.toml) ends the run with its stacks in the log; this caps a
+    # hang that limit misses (#456; AGENTS.md, Testing).
+    timeout-minutes: 120
     steps:
       # The checkout supplies the tests, the README and the Quickstart
       # runner; the package under test comes from the wheel.

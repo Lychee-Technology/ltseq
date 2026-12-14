@@ -27,6 +27,7 @@ import pytest
 from ltseq._testing import pinned_engine
 
 from . import layouts
+from .node_ids import pytest_make_collect_report  # noqa: F401  (a hook: refuse overlong test IDs, #456)
 
 
 @pytest.fixture(params=list(layouts.ENGINE_LAYOUTS.values()), ids=list(layouts.ENGINE_LAYOUTS))
