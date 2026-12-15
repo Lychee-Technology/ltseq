@@ -92,6 +92,15 @@ testpaths = ["py-ltseq/tests"]
 pythonpath = ["."] # Ensure tests can find the current directory
 # The memory harness is slow; run it with `-m memory` (CI job memory-harness).
 addopts = ["-m", "not memory"]
+# A test still running after faulthandler_timeout seconds (setup and teardown
+# included) gets every thread's Python stack dumped to stderr and its process
+# ended (#456). Under pytest-xdist the worker dies, xdist fails that test by
+# name and starts a new worker, and the run goes on; run serially, the run
+# ends there. The limits and the reasons for them are in AGENTS.md, Testing.
+# `-o faulthandler_timeout=0` turns it off, for a debugger pytest does not
+# start (pytest's own --pdb and breakpoint() already cancel it).
+faulthandler_timeout = 600
+faulthandler_exit_on_timeout = true
 markers = [
     "memory: peak-memory harness runs (py-ltseq/tests/memory), deselected by default",
 ]

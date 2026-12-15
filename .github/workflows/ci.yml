@@ -29,6 +29,11 @@ jobs:
       matrix:
         python-version: ["3.13", "3.14"]
     runs-on: ubuntu-latest
+    # Caps what a hang the per-test limit (pyproject.toml) misses can cost
+    # (#456). A cold cargo cache brought a whole run to 48 min in #472's
+    # measurement, and a hung test ends at the per-test limit, well inside
+    # this one. The limits and their reasons are in AGENTS.md, Testing.
+    timeout-minutes: 90
     env:
       # uv uses this interpreter for the venv, not another one on the runner.
       UV_PYTHON: ${{ matrix.python-version }}
@@ -215,6 +220,8 @@ jobs:
       matrix:
         python-version: ["3.13", "3.14"]
     runs-on: macos-15
+    # As in build-and-test (#456).
+    timeout-minutes: 90
     env:
       UV_PYTHON: ${{ matrix.python-version }}
     steps:
@@ -339,7 +346,12 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.13", "3.14"]
+    # It compares skips, so it runs even when a suite job failed (a test that
+    # hit the per-test limit included, #456), as long as both reports were
+    # uploaded; a missing report fails its download.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
@@ -360,6 +372,9 @@ jobs:
     # Peak-memory harness (#274): each run reads an input of ten budgets in a
     # process of its own, so it runs beside the main job, not inside it.
     runs-on: ubuntu-latest
+    # As in build-and-test (#456). It builds no Rust tests, and the harness
+    # itself takes under a minute.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -452,6 +467,7 @@ jobs:
     needs: [build-and-test, macos, platform-skips, memory-harness]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
