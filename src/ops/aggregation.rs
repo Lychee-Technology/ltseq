@@ -318,18 +318,6 @@ fn pyexpr_to_agg_plan(
             };
             Ok(AggPlan::Plain(agg_fn::first_value(col_expr, order)))
         }
-        // mode keeps the legacy behavior (FIRST_VALUE ordered ascending —
-        // i.e. min, not a true statistical mode). Real mode semantics are
-        // deferred per issue #91 risk 3.
-        "mode" => {
-            let Some(PyExpr::Column(col_name)) = on.as_deref() else {
-                return Err(validation_error!("mode requires a column reference"));
-            };
-            let col_expr = user_column(col_name, schema)?;
-            let sort = SortExpr::new(col_expr.clone(), true, false);
-            let agg = agg_fn::first_value(col_expr, vec![sort]);
-            Ok(AggPlan::Plain(agg))
-        }
         // skew via the moment formula, composed from native aggregates over
         // hidden aliases: (E[x³] - 3·E[x²]·E[x] + 2·E[x]³) / stddev_pop(x)³.
         // Values are cast to Float64 up front to avoid integer overflow.

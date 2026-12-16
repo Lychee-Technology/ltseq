@@ -72,6 +72,8 @@ Literal values in lambdas are typed (#145). They used to be sent to the engine a
 
 ### Fixed
 
+- `mode()` in an aggregation raises `ValueError` (`Unknown aggregate function: mode`) when the plan is built, instead of returning the group's minimum (#535). No documentation listed `mode()`, but the engine accepted it: `LTSeq.from_dict({"v": [1.0, 4.0, 4.0, 8.0]}).agg(m=lambda g: g.v.mode())` gave `1.0`, where the mode is `4.0`. This covers `agg()` with and without `by=`, and `group_by().agg()`; `group_ordered(...)` never had a `mode`. A query that used `mode()` to get the minimum should call `min()`. For a mode, count the values with `group_by("v").agg(n=lambda g: g.count())` and take the one with the largest count; #510 tracks a real `mode()`.
+
 - The scripts in `examples/` find their data next to the script, regardless of the working directory (#326).
 
 - On CPython 3.15, an `is None` / `is not None` check that LTSeq cannot rewrite to a null check raises `TypeError` again, as on 3.13 and 3.14 (#477). 3.15 loads `None` with a new opcode, so the check was not detected; it ran in Python as a constant `False`, and combined with a predicate it silently changed the result: `(r.a > 0) | (r.a is None)` in a `functools.partial` dropped the null rows. A lambda written in the call was not affected, since its check is rewritten.

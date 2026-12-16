@@ -1,7 +1,7 @@
 """Tests for Phase 4.1: Statistical Aggregation Functions.
 
-Tests median(), percentile(p), variance(), var(), std(), stddev(), and mode()
-aggregate functions.
+Tests the median(), percentile(p), variance(), var(), std() and stddev()
+aggregate functions, and that the unsupported mode() is refused.
 """
 
 import math
@@ -12,7 +12,7 @@ from decimal import Decimal
 import pyarrow as pa
 import pytest
 
-from ltseq import LTSeq
+from ltseq import LTSeq, count_if, sum_if
 
 
 class TestMedian:
@@ -374,3 +374,160 @@ class TestPercentileArgument:
     def test_percentile_rejects_non_literal_p(self, hundred):
         with pytest.raises(ValueError, match=r"percentile\(\) p must be a literal number"):
             hundred.agg(v=lambda g: g.x.percentile(g.x))
+
+
+# mode() is not supported (#535). The engine used to accept it and return the
+# group's minimum, so every case here expects a refusal, whatever the values:
+# a result that equals the true mode would be as wrong to return as any other.
+MODE_REFUSED = "Unknown aggregate function: mode"
+
+MODE_VALUES = {
+    # The unique mode, 4.0, is not the minimum.
+    "mode_above_min": pa.array([1.0, 4.0, 4.0, 8.0]),
+    "mode_is_min": pa.array([2, 2, 5], pa.int64()),
+    "all_equal": pa.array([7, 7, 7], pa.int64()),
+    "all_distinct": pa.array([3, 1, 2], pa.int64()),
+    "tie": pa.array([1, 1, 2, 2], pa.int64()),
+    "with_nulls": pa.array([None, 3, 3, 1, None, None], pa.int64()),
+    "all_null": pa.array([None, None], pa.int64()),
+    "empty": pa.array([], pa.int64()),
+    "strings": pa.array(["a", "b", "b"]),
+}
+
+
+def _mode_table(values):
+    return LTSeq.from_arrow(
+        pa.table({"g": pa.array([i % 2 for i in range(len(values))], pa.int64()), "v": values})
+    )
+
+
+# Every way to put an aggregate call in front of the engine's agg().
+MODE_AGGREGATIONS = {
+    "agg": lambda t: t.agg(m=lambda g: g.v.mode()),
+    "agg_by": lambda t: t.agg(by=lambda r: r.g, m=lambda g: g.v.mode()),
+    "agg_by_computed": lambda t: t.agg(by=lambda r: r.g + 1, m=lambda g: g.v.mode()),
+    "group_by_name": lambda t: t.group_by("g").agg(m=lambda g: g.v.mode()),
+    "group_by_lambda": lambda t: t.group_by(lambda r: r.g).agg(m=lambda g: g.v.mode()),
+    "sorted": lambda t: t.sort("v").agg(m=lambda g: g.v.mode()),
+    "beside_min": lambda t: t.agg(lo=lambda g: g.v.min(), m=lambda g: g.v.mode()),
+    "beside_staged": lambda t: t.agg(k=lambda g: g.g.top_k(1), m=lambda g: g.v.mode()),
+    "with_argument": lambda t: t.agg(m=lambda g: g.v.mode(1)),
+    "with_keyword": lambda t: t.agg(m=lambda g: g.v.mode(dropna=True)),
+    "on_a_call": lambda t: t.agg(m=lambda g: g.v.fill_null(g.v).mode()),
+    "over_filtered": lambda t: t.filter(lambda r: r.g == 0).agg(m=lambda g: g.v.mode()),
+    "engine_dict": lambda t: t._inner.agg(
+        None,
+        {"m": {"type": "Call", "func": "mode", "args": [], "kwargs": {}, "on": {"type": "Column", "name": "v"}}},
+    ),
+    "engine_dict_free_function": lambda t: t._inner.agg(
+        None,
+        {"m": {"type": "Call", "func": "mode", "args": [{"type": "Column", "name": "v"}], "kwargs": {}, "on": None}},
+    ),
+}
+
+
+class TestModeIsRefused:
+    """mode() raises ValueError while the plan is built; nothing is returned."""
+
+    @pytest.mark.parametrize("values", MODE_VALUES)
+    @pytest.mark.parametrize("aggregation", MODE_AGGREGATIONS)
+    def test_every_aggregation_refuses_mode(self, aggregation, values):
+        t = _mode_table(MODE_VALUES[values])
+        with pytest.raises(ValueError, match=MODE_REFUSED):
+            MODE_AGGREGATIONS[aggregation](t)
+
+    def test_issue_example(self):
+        t = LTSeq.from_dict({"v": [1.0, 4.0, 4.0, 8.0]})
+        with pytest.raises(ValueError, match=MODE_REFUSED):
+            t.agg(result=lambda g: g.v.mode())
+
+    def test_partition_map_refuses_mode(self):
+        """PartitionedTable.map reports any failure of its function as a RuntimeError."""
+        parts = _mode_table(MODE_VALUES["mode_above_min"]).partition(by=lambda r: r.g)
+        with pytest.raises(RuntimeError, match=MODE_REFUSED):
+            parts.map(lambda t: t.agg(m=lambda g: g.v.mode())).to_list()
+
+    def test_linked_column_refuses_mode(self):
+        left = LTSeq.from_dict({"id": [1, 2, 3, 4]})
+        right = LTSeq.from_dict({"id": [1, 2, 3, 4], "v": [1.0, 4.0, 4.0, 8.0]})
+        linked = left.link(right, on=lambda a, b: a.id == b.id, as_="r")
+        with pytest.raises(ValueError, match=MODE_REFUSED):
+            linked.to_ltseq().agg(m=lambda g: g.r.v.mode())
+
+    @pytest.mark.parametrize("method", ["agg", "derive", "filter"])
+    def test_group_ordered_has_no_mode(self, method):
+        groups = _mode_table(MODE_VALUES["mode_above_min"]).sort("g").group_ordered(lambda r: r.g)
+        mapper = {
+            "agg": lambda g: {"m": g.mode("v")},
+            "derive": lambda g: {"m": g.mode("v")},
+            "filter": lambda g: g.mode("v") > 0,
+        }[method]
+        with pytest.raises(AttributeError, match="mode"):
+            getattr(groups, method)(mapper)
+
+    @pytest.mark.parametrize(
+        "method, message",
+        [("agg", MODE_REFUSED), ("derive", "Unknown group aggregate: 'mode'")],
+    )
+    def test_group_ordered_engine_refuses_mode(self, method, message):
+        """The proxy offers no mode(); the engine refuses one built by hand too."""
+        from ltseq.grouping.expr import GroupAggExpr
+
+        groups = _mode_table(MODE_VALUES["mode_above_min"]).sort("g").group_ordered(lambda r: r.g)
+        with pytest.raises(ValueError, match=message):
+            getattr(groups, method)(lambda g: {"m": GroupAggExpr("mode", "v")})
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            lambda t: t.derive(m=lambda r: r.v.mode()),
+            lambda t: t.select(lambda r: r.v.mode()),
+            lambda t: t.filter(lambda r: r.v.mode() == 4.0),
+            lambda t: t.derive(m=lambda r: r.v.rolling(2).mode()),
+            lambda t: t.agg(by=lambda r: r.v.mode(), n=lambda g: g.count()),
+            lambda t: t.agg(n=lambda g: count_if(g.v.mode() == 4.0)),
+            lambda t: t.agg(n=lambda g: sum_if(g.v > 0, g.v.mode())),
+            lambda t: t.pivot(index="k", columns="g", values="v", agg_fn="mode"),
+        ],
+        ids=["derive", "select", "filter", "rolling", "group_key", "count_if", "sum_if", "pivot"],
+    )
+    def test_other_positions_refuse_mode(self, query):
+        t = LTSeq.from_dict({"k": [1, 2, 3, 4], "g": [0, 0, 1, 1], "v": [1.0, 4.0, 4.0, 8.0]}).sort("k")
+        with pytest.raises(ValueError, match="(?i)mode"):
+            query(t)
+
+    def test_min_and_the_other_aggregates_are_unchanged(self):
+        """Expected values worked out by hand from a: [1, 4, 4, 8, NULL], b: [2, 2, 5], c: [NULL]."""
+        t = LTSeq.from_dict(
+            {
+                "i": list(range(9)),
+                "g": ["a"] * 5 + ["b"] * 3 + ["c"],
+                "v": [4.0, 1.0, 4.0, 8.0, None, 5.0, 2.0, 2.0, None],
+            }
+        ).sort("i")
+        rows = t.group_by("g").agg(
+            lo=lambda g: g.v.min(),
+            hi=lambda g: g.v.max(),
+            total=lambda g: g.v.sum(),
+            mean=lambda g: g.v.mean(),
+            mid=lambda g: g.v.median(),
+            n=lambda g: g.v.count(),
+            rows=lambda g: g.count(),
+            first=lambda g: g.v.first(),
+            last=lambda g: g.v.last(),
+        ).sort("g").to_dicts()
+        assert rows == [
+            {"g": "a", "lo": 1.0, "hi": 8.0, "total": 17.0, "mean": 4.25, "mid": 4.0,
+             "n": 4, "rows": 5, "first": 4.0, "last": None},
+            {"g": "b", "lo": 2.0, "hi": 5.0, "total": 9.0, "mean": 3.0, "mid": 2.0,
+             "n": 3, "rows": 3, "first": 5.0, "last": 2.0},
+            {"g": "c", "lo": None, "hi": None, "total": None, "mean": None, "mid": None,
+             "n": 0, "rows": 1, "first": None, "last": None},
+        ]
+        assert t.agg(lo=lambda g: g.v.min()).to_dicts() == [{"lo": 1.0}]
+
+    def test_counting_gives_the_mode(self):
+        """The workaround the known-limitations page gives."""
+        t = LTSeq.from_dict({"v": [1.0, 4.0, 4.0, 8.0]})
+        counts = t.group_by("v").agg(n=lambda g: g.count())
+        assert counts.sort("n", "v", descending=[True, False]).head(1).to_dicts() == [{"v": 4.0, "n": 2}]
