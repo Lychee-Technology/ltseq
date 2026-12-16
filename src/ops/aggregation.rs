@@ -60,10 +60,10 @@ fn pyexpr_to_agg_plan(
         | "stddev" | "std" => {
             let col_expr = match on.as_deref() {
                 Some(PyExpr::Column(col_name)) => user_column(col_name, schema)?,
-                _ if func == "count" => {
-                    // count() without a specific column → count(*)
-                    lit(1i64)
-                }
+                // g.count() is called on nothing and counts the group's rows.
+                // Any other receiver falls through to the error: counting
+                // rows would ignore its NULLs (#536).
+                None if func == "count" => lit(1i64),
                 _ => {
                     return Err(validation_error!(
                         "Aggregate '{}' requires a column reference",

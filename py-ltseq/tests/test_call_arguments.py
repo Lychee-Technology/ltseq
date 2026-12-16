@@ -4,7 +4,8 @@
 call is recorded as written and the engine binds its arguments. These tests pin
 that binding. A value has one result whether it is passed by position or by
 name, and the engine refuses what it would otherwise ignore: an unknown
-keyword, a value given twice, an extra positional argument.
+keyword, a value given twice, an extra positional argument, the receiver of a
+function that is not a method.
 
 Every expected result is worked out by hand from the documented meaning, or by
 plain Python over the rows, never by running another LTSeq form.
@@ -15,7 +16,19 @@ import threading
 import pyarrow as pa
 import pytest
 
-from ltseq import LTSeq, if_else, row_number
+from ltseq import (
+    LTSeq,
+    avg_if,
+    count_if,
+    dense_rank,
+    if_else,
+    max_if,
+    min_if,
+    ntile,
+    rank,
+    row_number,
+    sum_if,
+)
 
 N = None
 
@@ -217,6 +230,8 @@ SEQUENCE = ["shift", "diff", "cum_sum", "cum_min", "cum_max"]
 PLAIN_AGGREGATES = ["sum", "mean", "avg", "min", "max", "count", "median", "std", "stddev", "var", "variance",
                     "first", "last", "skew"]
 CLOSERS = ["mean", "sum", "min", "max", "count", "std"]
+RANKINGS = ["row_number()", "rank()", "dense_rank()", "ntile(2)"]
+CONDITIONALS = ["count_if(g.k > 1)", *(f"{f}_if(g.k > 1, g.k)" for f in ("sum", "avg", "min", "max"))]
 
 REFUSED_WINDOWS = [
     # Unknown keywords.
@@ -265,9 +280,12 @@ REFUSED_WINDOWS = [
     # partition_by from both the call and .over(); Python refuses it.
     ("r.v.shift(n=1, partition_by='g').over(partition_by='g')", "mutually exclusive"),
     ("r.v.rolling(window=2, partition_by='g').sum().over(partition_by='g')", "mutually exclusive"),
-    # Ranking functions take no argument beyond ntile's bucket count.
-    ("r.v.ntile(2, 3).over(order_by='k')", r"ntile\(\) takes at most 1 positional argument, got 2"),
-    ("r.v.row_number(by='g').over(order_by='k')", r"row_number\(\) got an unexpected keyword argument 'by'"),
+    # Ranking functions are not methods: they rank by order_by, never by a receiver.
+    *((f"r.v.{call}.over(order_by='k')", rf"{call.split('(')[0]}\(\) is a function, not a method")
+      for call in RANKINGS),
+    ("(r.v + 1).abs().rank().over(order_by='k')", r"rank\(\) is a function, not a method"),
+    ("r.v.rolling(2).rank().over(order_by='k')", r"rank\(\) is a function, not a method"),
+    ("r.v - r.v.rank().over(order_by='k')", r"rank\(\) is a function, not a method"),
     # Row functions take no keywords through the catch-all.
     ("r.v.gcd(r.k, where=r.k > 1)", r"gcd\(\) got an unexpected keyword argument 'where'"),
 ]
@@ -302,7 +320,12 @@ REFUSED_AGGREGATES = [
     ("g.v.covar(g.k, where=g.k > 1)", r"covar\(\) got an unexpected keyword argument 'where'"),
     ("g.g.concat_agg(delimiter='-')", r"concat_agg\(\) got an unexpected keyword argument 'delimiter'"),
     ("g.g.concat_agg('-', '+')", r"concat_agg\(\) takes at most 1 positional argument, got 2"),
-    ("g.v.count_if(g.v > 1, where=g.k > 1)", r"count_if\(\) got an unexpected keyword argument 'where'"),
+    # Conditional aggregates are not methods: they read their arguments only.
+    *((f"{on}.{call}", rf"{call.split('(')[0]}\(\) is a function, not a method")
+      for on in ("g.v", "g.v.abs()") for call in CONDITIONALS),
+    # A receiver count() cannot aggregate counted the group's rows.
+    *((f"{on}.count()", "'count' requires a column reference")
+      for on in ("g.v.abs()", "g.v.cast('float64')", "g.v.shift(1)", "g.v.rolling(2)")),
 ]
 
 
@@ -312,6 +335,41 @@ def test_aggregate_call_refuses_what_it_would_ignore(t, form, message, aggregati
     refused = TypeError if form.startswith("g.count(") else ValueError
     with pytest.raises(refused, match=message):
         AGGREGATIONS[aggregation](t, _form(form))
+
+
+def test_count_never_counts_the_rows_of_a_receiver_it_cannot_read():
+    """`g.v.abs().count()` gave 3 here, the rows, where two values are not NULL (#536)."""
+    t = LTSeq.from_dict({"g": ["a", "a", "a"], "v": [1, None, 3]})
+    for aggregate in AGGREGATIONS.values():
+        with pytest.raises(ValueError, match="'count' requires a column reference"):
+            aggregate(t, lambda g: g.v.abs().count())
+        # The rows of the group, and the values of a column that are not NULL.
+        assert list(aggregate(t, lambda g: g.count()).values()) == [3]
+        assert list(aggregate(t, lambda g: g.v.count()).values()) == [2]
+    # An expression is counted once it is a column.
+    derived = t.derive(w=lambda r: r.v.abs())
+    assert derived.agg(out=lambda g: g.w.count()).to_dicts() == [{"out": 2}]
+
+
+def test_conditional_aggregates_as_functions(t):
+    # k > 1 keeps v = 2, 4, 8, 16.
+    aggs = {
+        "n": lambda g: count_if(g.k > 1),
+        "total": lambda g: sum_if(g.k > 1, g.v),
+        "mean": lambda g: avg_if(g.k > 1, g.v),
+        "low": lambda g: min_if(g.k > 1, g.v),
+        "high": lambda g: max_if(g.k < 5, g.v),
+    }
+    assert t.agg(**aggs).to_dicts() == [{"n": 4, "total": 30, "mean": 7.5, "low": 2, "high": 8}]
+
+
+def test_ranking_functions_rank_by_order_by():
+    # By b the rows are k = 2, 3, 4, 1; a would give another order.
+    t = LTSeq.from_dict({"k": [1, 2, 3, 4], "a": [1, 2, 3, 4], "b": [9, 5, 5, 7]}).sort("k")
+    assert _out(t, lambda r: rank().over(order_by="b")) == [4, 1, 1, 3]
+    assert _out(t, lambda r: dense_rank().over(order_by="b")) == [3, 1, 1, 2]
+    assert _out(t, lambda r: row_number().over(order_by="b", descending=True))[0] == 1
+    assert _out(t, lambda r: ntile(2).over(order_by="b")) == [2, 1, 1, 2]
 
 
 def test_every_operation_that_takes_an_expression_refuses_an_unknown_keyword(t):

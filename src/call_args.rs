@@ -47,13 +47,31 @@ fn signature(func: &str, is_method: bool) -> Option<Signature> {
         "top_k" => of(1, Some("k"), &[]),
         // Also what closes a `rolling(window)`.
         "sum" | "mean" | "avg" | "min" | "max" | "count" | "median" | "std" | "stddev" | "var"
-        | "variance" | "first" | "last" | "row_number" | "rank" | "dense_rank" => of(0, None, &[]),
-        // Python binds the keywords of these free functions; their method
-        // forms are undocumented and take none.
+        | "variance" | "first" | "last" => of(0, None, &[]),
+        "row_number" | "rank" | "dense_rank" => of(0, None, &[]),
+        // Free functions only (`takes_no_receiver`), whose keywords Python binds.
         "ntile" | "count_if" => of(1, None, &[]),
         "sum_if" | "avg_if" | "min_if" | "max_if" => of(2, None, &[]),
         "skew" => of(receiver, None, &[]),
         "corr" | "covar" | "concat_agg" => of(1 + receiver, None, &[]),
+        _ => None,
+    }
+}
+
+/// The correct form of a function that is never a method, or `None` for any
+/// other. Its planner reads the arguments only, so what `r.a.rank()` or
+/// `g.a.sum_if(cond, g.b)` is called on would be ignored.
+fn takes_no_receiver(func: &str) -> Option<&'static str> {
+    match func {
+        "row_number" => Some("row_number()"),
+        "rank" => Some("rank()"),
+        "dense_rank" => Some("dense_rank()"),
+        "ntile" => Some("ntile(n)"),
+        "count_if" => Some("count_if(predicate)"),
+        "sum_if" => Some("sum_if(predicate, column)"),
+        "avg_if" => Some("avg_if(predicate, column)"),
+        "min_if" => Some("min_if(predicate, column)"),
+        "max_if" => Some("max_if(predicate, column)"),
         _ => None,
     }
 }
@@ -73,6 +91,12 @@ pub fn check<'a>(
     let Some(signature) = signature(func, is_method) else {
         return Ok(());
     };
+    if let (true, Some(form)) = (is_method, takes_no_receiver(func)) {
+        return Err(format!(
+            "{func}() is a function, not a method: what it is called on would be ignored; \
+             write {form}"
+        ));
+    }
     if positional > signature.positional {
         let most = match signature.positional {
             0 => "no positional arguments".to_string(),
@@ -235,6 +259,25 @@ mod tests {
             check("skew", true, 1, none()),
             Err("skew() takes no positional arguments, got 1".to_string())
         );
+    }
+
+    #[test]
+    fn a_function_that_is_no_method_refuses_a_receiver() {
+        for (func, args) in [
+            ("row_number", 0),
+            ("rank", 0),
+            ("dense_rank", 0),
+            ("ntile", 1),
+            ("count_if", 1),
+            ("sum_if", 2),
+            ("avg_if", 2),
+            ("min_if", 2),
+            ("max_if", 2),
+        ] {
+            assert_eq!(check(func, false, args, std::iter::empty()), Ok(()));
+            let refused = checked(func, args, &[]).expect_err(func);
+            assert!(refused.contains("is a function, not a method"), "{refused}");
+        }
     }
 
     #[test]
