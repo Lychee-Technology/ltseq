@@ -385,9 +385,10 @@ class NestedTable:
         if isinstance(expr, GroupCountExpr):
             return CallExpr("count", (), {}, on=ColumnExpr(group_id)).serialize()
         if isinstance(expr, GroupRowColumnExpr):
-            # first/last row value, ordered by the in-group row number
+            # first/last row value, ordered by the in-group row number. The
+            # name is the engine's own: g.col.first() takes no order column.
             return CallExpr(
-                expr._row_type,
+                f"__{expr._row_type}__",
                 (ColumnExpr(rn),),
                 {},
                 on=ColumnExpr(expr._column),

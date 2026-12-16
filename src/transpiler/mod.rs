@@ -1132,7 +1132,16 @@ fn lower_node(py_expr: PyExpr, rx: &Resolver<'_>) -> Result<Expr, LtseqError> {
         PyExpr::Literal(value) => Ok(lit(value.to_scalar_value())),
         PyExpr::BinOp { op, left, right } => parse_binop_expr(&op, *left, *right, rx),
         PyExpr::UnaryOp { op, operand } => parse_unaryop_expr(&op, *operand, rx),
-        PyExpr::Call { func, on, args, .. } => parse_call_expr(&func, on.map(|on| *on), args, rx),
+        PyExpr::Call {
+            func,
+            on,
+            args,
+            kwargs,
+        } => {
+            let lowered = parse_call_expr(&func, on.map(|on| *on), args, rx)?;
+            crate::call_args::refuse_keywords(&func, &kwargs)?;
+            Ok(lowered)
+        }
         PyExpr::Alias { expr, alias } => {
             let inner = pyexpr_to_datafusion_inner(*expr, rx)?;
             Ok(inner.alias(alias))

@@ -129,8 +129,11 @@ fn eval_expr(
             func,
             args,
             on,
-            kwargs: _,
-        } => eval_call(func, args, on.as_deref(), batch, name_to_idx),
+            kwargs,
+        } => {
+            crate::call_args::refuse_keywords(func, kwargs).map_err(|e| e.to_string())?;
+            eval_call(func, args, on.as_deref(), batch, name_to_idx)
+        }
 
         PyExpr::Window { .. } => {
             Err("Window expressions not supported in search_pattern predicates".to_string())
