@@ -647,7 +647,7 @@ def test_every_active_limitation_has_every_field_in_order():
 
 def test_resolved_issues_are_not_active_limitations():
     active = " ".join(_limitations().values())
-    for issue in ("#296", "#297", "#317"):
+    for issue in ("#296", "#297", "#317", "#535"):
         assert issue not in active, f"{issue} is resolved and must not be an active limitation"
 
 

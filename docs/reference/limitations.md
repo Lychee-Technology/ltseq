@@ -104,14 +104,14 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 
 ### Expression names outside the reference
 
-- **Affects:** any method called on a column or a call result that the [reference](api.md) does not list, such as `r.v.mode()`.
+- **Affects:** any method name that the [reference](api.md) does not list, called on a column (`r.v.foobar()`) or on the result of another call (`r.v.shift(1).foobar()`). `foobar` stands for any such name.
 - **Precondition:** a name not starting with `_`. `ColumnExpr` and `CallExpr` capture every such name as a call (the catch-all), and the engine decides when the plan is built whether it knows it.
-- **Behavior:** an unknown name raises `ValueError` when the plan is built. But the engine also accepts names the reference does not list, and one of them is wrong without saying so: `g.v.mode()` in an aggregation returns the group's **minimum**, not its most frequent value (on `[1.0, 4.0, 4.0, 8.0]` it returns `1.0`). The source keeps this as legacy behavior, deferred per #91; v0.5 adds a true `Expr.mode()`.
-- **Workaround:** use only the names the reference lists. For a mode, count with `group_by(...).agg(n=lambda g: g.count())` and pick the largest count.
-- **Class:** defect, **needs triage** under #321 G1: no documentation advertises `mode()`, but the call is accepted and returns a wrong result silently.
-- **Owner:** #91 (legacy behavior), #321 (triage).
-- **Evidence:** `src/ops/aggregation.rs` ("mode keeps the legacy behavior ... i.e. min"); reproduced on `e5ca1f0`, 2026-12-13.
-- **Checked:** `e5ca1f0`, 2026-12-13.
+- **Behavior:** an unknown name raises `ValueError` when the plan is built, not where it is written. The engine also accepts a few names the reference does not list as methods, such as `g.v.skew()`, `g.v.corr(g.w)` and `g.s.concat_agg("-")`, the method forms of listed functions.
+- **Workaround:** use only the names the reference lists, in the form it lists them.
+- **Class:** deliberate: the catch-all is how `r.col.method()` is captured (the `ColumnExpr.__getattr__` docstring).
+- **Owner:** #509 (the closed set of method names planned for v0.5).
+- **Evidence:** `src/ops/aggregation.rs` (`pyexpr_to_agg_plan`); `test_statistical_aggs.py`.
+- **Checked:** `0c08ee3` with `mode()` removed, 2026-12-16.
 
 ### Window and aggregate arguments passed by keyword
 
@@ -199,3 +199,4 @@ These were limitations or defects of earlier versions and no longer apply. They 
 - **A sort or window after an offset `slice` (#339).** Fixed: they work on the slice's rows (CHANGELOG, Unreleased → Fixed).
 - **Writers truncating the destination first (#259).** Fixed by #320; what remains is the [file writers](#file-writers) entry.
 - **Unstable sort, NULL first in descending sorts (#268, #402, #273).** The sort is stable and puts NULL last in both directions by default, configurable with `nulls_last`.
+- **`mode()` returning the minimum (#535).** `g.v.mode()` in an aggregation returned the group's minimum without an error: `1.0` on `[1.0, 4.0, 4.0, 8.0]`. It now raises `ValueError` (`Unknown aggregate function: mode`) when the plan is built, as any other name the engine does not know does. LTSeq has no mode aggregate; #510 tracks adding one. Until then, count the values with `group_by("v").agg(n=lambda g: g.count())` and take the one with the largest count.

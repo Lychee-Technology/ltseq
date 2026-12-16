@@ -101,7 +101,6 @@ BARE_AGGREGATES = {
     "count": lambda c: c.count(),
     "first": lambda c: c.first(),
     "last": lambda c: c.last(),
-    "mode": lambda c: c.mode(),
     "skew": lambda c: c.skew(),
     "top_k": lambda c: c.top_k(2),
 }
