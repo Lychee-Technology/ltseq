@@ -104,7 +104,7 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 
 ### Expression names outside the reference
 
-- **Affects:** any method called on a column or a call result that the [reference](api.md) does not list, such as `r.v.nope()`.
+- **Affects:** any method name that the [reference](api.md) does not list, called on a column (`r.v.foobar()`) or on the result of another call (`r.v.shift(1).foobar()`). `foobar` stands for any such name.
 - **Precondition:** a name not starting with `_`. `ColumnExpr` and `CallExpr` capture every such name as a call (the catch-all), and the engine decides when the plan is built whether it knows it.
 - **Behavior:** an unknown name raises `ValueError` when the plan is built, not where it is written. The engine also accepts a few names the reference does not list as methods, such as `g.v.skew()`, `g.v.corr(g.w)` and `g.s.concat_agg("-")`, the method forms of listed functions.
 - **Workaround:** use only the names the reference lists, in the form it lists them.
