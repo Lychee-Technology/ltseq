@@ -399,10 +399,10 @@ The names the engine accepts that way are listed as *catch-all*.
 |---|---|---|---|
 | `avg()` | catch-all | planned removal in v0.5 (MERGE → `Expr.mean()` (§14.2) (in this package)) | In an aggregation (`agg`, `group_by().agg`): the mean, as `mean()`. |
 | `count()` | catch-all | kept in v0.5 | In an aggregation (`agg`, `group_by().agg`): the number of non-NULL values. |
-| `cum_max()` | catch-all | kept in v0.5 | Running maximum. A window in table order; needs a declared order (`sort` or `assume_sorted`). |
-| `cum_min()` | catch-all | kept in v0.5 | Running minimum. A window in table order; needs a declared order (`sort` or `assume_sorted`). |
-| `cum_sum()` | catch-all | kept in v0.5 | Running sum. A window in table order; needs a declared order (`sort` or `assume_sorted`). |
-| `diff(n=1, /, *, partition_by=None)` | catch-all | kept in v0.5 | The value minus the value `n` rows earlier; `partition_by` restarts it per group. A window in table order; needs a declared order (`sort` or `assume_sorted`). Pass `n` by position: `diff(n=2)` is ignored and differences over one row; see [known limitations](limitations.md#window-and-aggregate-arguments-passed-by-keyword). |
+| `cum_max(*, partition_by=None)` | catch-all | kept in v0.5 | Running maximum; `partition_by` restarts it per group. A window in table order; needs a declared order (`sort` or `assume_sorted`). |
+| `cum_min(*, partition_by=None)` | catch-all | kept in v0.5 | Running minimum; `partition_by` restarts it per group. A window in table order; needs a declared order (`sort` or `assume_sorted`). |
+| `cum_sum(*, partition_by=None)` | catch-all | kept in v0.5 | Running sum; `partition_by` restarts it per group. A window in table order; needs a declared order (`sort` or `assume_sorted`). |
+| `diff(n=1, *, partition_by=None)` | catch-all | kept in v0.5 | The value minus the value `n` rows earlier; `partition_by` restarts it per group. A window in table order; needs a declared order (`sort` or `assume_sorted`). |
 | `dt` | property | kept in v0.5 | Temporal accessor for datetime operations (r.col.dt.year, etc.) |
 | `first()` | catch-all | changes in v0.5 (REDESIGN → `Expr.first()` (§14.2)) | In an aggregation (`agg`, `group_by().agg`): the group's first value in table order; needs a declared order. |
 | `last()` | catch-all | changes in v0.5 (REDESIGN → `Expr.last()` (§14.2)) | In an aggregation (`agg`, `group_by().agg`): the group's last value in table order; needs a declared order. |
@@ -411,16 +411,16 @@ The names the engine accepts that way are listed as *catch-all*.
 | `median()` | catch-all | kept in v0.5 | In an aggregation (`agg`, `group_by().agg`): the median. |
 | `min()` | catch-all | kept in v0.5 | In an aggregation (`agg`, `group_by().agg`): the minimum. |
 | `over(*args, **kwargs)` | method | no v0.5 row | A bare column is never a window expression — `.over()` needs a window function first (ranking or sequence). Guard here so `r.age.over(...)` raises a clear ValueError instead of being turned into a generic ``CallExpr("over")`` by ``__getattr__``. *Note:* Always raises `ValueError`: call `.over()` on a ranking or sequence function, not on a bare column. |
-| `percentile(p, /)` | catch-all | planned removal in v0.5 (REDESIGN → `Expr.quantile(q)` (§14.2) (not in this package)) | In an aggregation (`agg`, `group_by().agg`): an approximate `p` quantile, `p` in [0, 1]. Pass `p` by position: `percentile(p=0.9)` is ignored and gives the median; see [known limitations](limitations.md#window-and-aggregate-arguments-passed-by-keyword). |
-| `rolling(window, /, *, partition_by=None)` | catch-all | changes in v0.5 (REDESIGN → `Expr.rolling()` (§10.1)) | A sliding window of the current row and the `window - 1` before it, closed by `.mean()`, `.sum()`, `.min()`, `.max()`, `.count()` or `.std()`; `partition_by` restarts it per group. A window in table order; needs a declared order (`sort` or `assume_sorted`). Pass `window` by position: `rolling(window=2)` raises `ValueError`; see [known limitations](limitations.md#window-and-aggregate-arguments-passed-by-keyword). |
+| `percentile(p=0.5)` | catch-all | planned removal in v0.5 (REDESIGN → `Expr.quantile(q)` (§14.2) (not in this package)) | In an aggregation (`agg`, `group_by().agg`): an approximate `p` quantile, `p` in [0, 1]; without `p`, the median. |
+| `rolling(window, *, partition_by=None)` | catch-all | changes in v0.5 (REDESIGN → `Expr.rolling()` (§10.1)) | A sliding window of the current row and the `window - 1` before it, closed by `.mean()`, `.sum()`, `.min()`, `.max()`, `.count()` or `.std()`; `partition_by` restarts it per group. A window in table order; needs a declared order (`sort` or `assume_sorted`). |
 | `s` | property | planned removal in v0.5 (MERGE → `.str` (§8.6) (in this package)) | String accessor for string operations (r.col.s.contains, etc.) |
 | `serialize()` | method | planned removal in v0.5 (REMOVE) | Serialize to dict: {"type": "Column", "name": self.name} |
-| `shift(n=1, /, *, default=None, partition_by=None)` | catch-all | kept in v0.5 | The value `n` rows earlier (later for negative `n`); `default` fills rows with no such row, `partition_by` restarts it per group. A window in table order; needs a declared order (`sort` or `assume_sorted`). Pass `n` by position: `shift(n=2)` is ignored and shifts by one; see [known limitations](limitations.md#window-and-aggregate-arguments-passed-by-keyword). |
+| `shift(n=1, *, default=None, partition_by=None)` | catch-all | kept in v0.5 | The value `n` rows earlier (later for negative `n`); `default` fills rows with no such row, `partition_by` restarts it per group. A window in table order; needs a declared order (`sort` or `assume_sorted`). |
 | `std()` | catch-all | kept in v0.5 | In an aggregation (`agg`, `group_by().agg`): the sample standard deviation. |
 | `stddev()` | catch-all | planned removal in v0.5 (MERGE → `Expr.std()` (§14.2) (in this package)) | In an aggregation (`agg`, `group_by().agg`): the sample standard deviation, as `std()`. |
 | `str` | property | kept in v0.5 | Alias for .s, matching the Pandas/Polars .str accessor convention. |
 | `sum()` | catch-all | kept in v0.5 | In an aggregation (`agg`, `group_by().agg`): the sum. |
-| `top_k(k, /)` | catch-all | planned removal in v0.5 (REMOVE) | In an aggregation (`agg`, `group_by().agg`): the `k` largest values as one string, joined by `;`. Pass `k` by position: `top_k(k=2)` is ignored and gives every value; see [known limitations](limitations.md#window-and-aggregate-arguments-passed-by-keyword). |
+| `top_k(k=10)` | catch-all | planned removal in v0.5 (REMOVE) | In an aggregation (`agg`, `group_by().agg`): the `k` largest values as one string, joined by `;`. |
 | `var()` | catch-all | kept in v0.5 | In an aggregation (`agg`, `group_by().agg`): the sample variance. |
 | `variance()` | catch-all | planned removal in v0.5 (MERGE → `Expr.var()` (§14.2) (in this package)) | In an aggregation (`agg`, `group_by().agg`): the sample variance, as `var()`. |
 
@@ -438,7 +438,7 @@ Reached as the result of a call such as `r.v.shift(1)` or `r.v.rolling(3)`; like
 | `over(partition_by=None, order_by=None, descending=None, desc=None, nulls_last=True)` | method | changes in v0.5 (REDESIGN → `Expr.over()` (§10.4)) | Apply a window specification to this expression. |
 | `s` | property | planned removal in v0.5 (MERGE → `.str` (§8.6) (in this package)) | String accessor for chaining string operations on CallExpr results. |
 | `serialize()` | method | planned removal in v0.5 (REMOVE) | Serialize to dict with recursive serialization of args/kwargs/on. |
-| `shift(n=1, /, *, default=None, partition_by=None)` | catch-all | kept in v0.5 | Shifts a window's or call's result, as `ColumnExpr.shift` (`n` by position only). |
+| `shift(n=1, *, default=None, partition_by=None)` | catch-all | kept in v0.5 | Shifts a window's or call's result, as `ColumnExpr.shift`. |
 | `std()` | catch-all | kept in v0.5 | Closes `rolling(window)`: the window's sample standard deviation. |
 | `str` | property | kept in v0.5 | Alias for .s, matching the Pandas/Polars .str accessor convention. |
 | `sum()` | catch-all | kept in v0.5 | Closes `rolling(window)`: the window's sum. |
@@ -818,12 +818,8 @@ Where the shipped `.pyi` stubs and the runtime disagree, the runtime is what run
 | `CallExpr.first` | stub-only | declared in the stubs, absent at runtime | Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).first()` with `ValueError` (see known limitations). |
 | `CallExpr.last` | stub-only | declared in the stubs, absent at runtime | Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).last()` with `ValueError` (see known limitations). |
 | `CallExpr.median` | stub-only | declared in the stubs, absent at runtime | Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).median()` with `ValueError` (see known limitations). |
-| `CallExpr.shift` | signature | reference (n=, /, *, default=, partition_by=), stub (n=, *, default=, partition_by=) | The stub lets `n` be passed by keyword, so a type checker accepts it, but the engine reads `n` only by position: `shift(n=2)` is ignored and shifts by one (see known limitations). The reference shows `n` as positional-only. |
 | `CallExpr.var` | stub-only | declared in the stubs, absent at runtime | Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).var()` with `ValueError` (see known limitations). |
-| `ColumnExpr.diff` | signature | reference (n=, /, *, partition_by=), stub (n=, *, partition_by=) | The stub lets `n` be passed by keyword, so a type checker accepts it, but the engine reads `n` only by position: `diff(n=2)` is ignored and differences over one row (see known limitations). The reference shows `n` as positional-only. |
 | `ColumnExpr.over` | missing-in-stub | defined at runtime, absent from the stubs | A guard that always raises `ValueError`; left out of the stub, so `r.col.over()` does not type-check. |
-| `ColumnExpr.rolling` | signature | reference (window, /, *, partition_by=), stub (window, *, partition_by=) | The stub lets `window` be passed by keyword, so a type checker accepts it, but the engine reads `window` only by position: `rolling(window=2)` raises `ValueError` (see known limitations). The reference shows `window` as positional-only. |
-| `ColumnExpr.shift` | signature | reference (n=, /, *, default=, partition_by=), stub (n=, *, default=, partition_by=) | The stub lets `n` be passed by keyword, so a type checker accepts it, but the engine reads `n` only by position: `shift(n=2)` is ignored and shifts by one (see known limitations). The reference shows `n` as positional-only. |
 | `Expr.__neg__` | missing-in-stub | defined at runtime, absent from the stubs | Raises `NotImplementedError`; left out of the stub on purpose so that `-r.x` and `r.x ** 2` do not type-check (`expr/base.pyi`). Not a defect. |
 | `Expr.__pow__` | missing-in-stub | defined at runtime, absent from the stubs | Raises `NotImplementedError`; left out of the stub on purpose so that `-r.x` and `r.x ** 2` do not type-check (`expr/base.pyi`). Not a defect. |
 | `Expr.__rpow__` | missing-in-stub | defined at runtime, absent from the stubs | Raises `NotImplementedError`; left out of the stub on purpose so that `-r.x` and `r.x ** 2` do not type-check (`expr/base.pyi`). Not a defect. |

@@ -6,7 +6,7 @@
 //! two stages: hidden aggregate parts in the Aggregate node, combined by a
 //! post-aggregation projection.
 
-use crate::error::{validation_error, LtseqError};
+use crate::error::{validation_error, LtseqError, PyExprError};
 use crate::transpiler::{min_max, narrow_decimals, Resolver};
 use crate::types::{arg, dict_to_py_expr, Arg, PyExpr};
 use crate::LTSeqTable;
@@ -43,7 +43,7 @@ fn user_column(name: &str, schema: &ArrowSchema) -> Result<Expr, LtseqError> {
 /// Every supported aggregate maps to a native plan — there is no fallback.
 ///
 /// `table_order` is the input's declared order (its `sort_specs`), which
-/// `first` and `last` read when no order column is passed.
+/// `first` and `last` read.
 fn pyexpr_to_agg_plan(
     py_expr: &PyExpr,
     schema: &ArrowSchema,
@@ -60,10 +60,10 @@ fn pyexpr_to_agg_plan(
         | "stddev" | "std" => {
             let col_expr = match on.as_deref() {
                 Some(PyExpr::Column(col_name)) => user_column(col_name, schema)?,
-                _ if func == "count" => {
-                    // count() without a specific column → count(*)
-                    lit(1i64)
-                }
+                // g.count() is called on nothing and counts the group's rows.
+                // Any other receiver falls through to the error: counting
+                // rows would ignore its NULLs (#536).
+                None if func == "count" => lit(1i64),
                 _ => {
                     return Err(validation_error!(
                         "Aggregate '{}' requires a column reference",
@@ -284,34 +284,25 @@ fn pyexpr_to_agg_plan(
             })
         }
         // First/last row value within each group, NULL included, in table
-        // order. NestedTable.agg passes its in-group row number (__rn__) as
-        // args[0]; group_by().agg() and LTSeq.agg() pass nothing and read the
-        // input's declared order (#314), which `agg_impl` has already
-        // required. "last" is first_value over the reversed order.
-        "first" | "last" => {
+        // order. group_by().agg() and LTSeq.agg() read the input's declared
+        // order (#314), which `agg_parsed` has already required.
+        // NestedTable.agg names the column holding its in-group row number:
+        // `__first__`/`__last__`, which no lambda can write, so that a user's
+        // `g.v.first(g.w)` is an argument too many rather than an order
+        // (#536). "last" is first_value over the reversed order.
+        "first" | "last" | "__first__" | "__last__" => {
             let Some(PyExpr::Column(col_name)) = on.as_deref() else {
                 return Err(validation_error!("{} requires a column reference", func));
             };
             let col_expr = user_column(col_name, schema)?;
             let order: Vec<SortExpr> = match args.first() {
-                Some(PyExpr::Column(name)) if !name.is_empty() => {
+                Some(PyExpr::Column(name)) if func.starts_with("__") => {
                     vec![SortExpr::new(user_column(name, schema)?, true, false)]
                 }
                 None if !table_order.is_empty() => table_order.to_vec(),
-                None => {
-                    return Err(validation_error!(
-                        "{}() requires a declared row order",
-                        func
-                    ))
-                }
-                Some(_) => {
-                    return Err(validation_error!(
-                    "{}() takes no arguments in agg(); it reads each group's rows in table order",
-                    func
-                ))
-                }
+                _ => return Err(validation_error!("{}() requires a row order", func)),
             };
-            let order = if func == "first" {
+            let order = if matches!(func.as_str(), "first" | "__first__") {
                 order
             } else {
                 order.iter().map(SortExpr::reverse).collect()
@@ -364,12 +355,18 @@ fn pyexpr_to_agg_plan(
 }
 
 /// Whether `py_expr` is a `first` or `last` aggregate that reads the input's
-/// row order rather than an order column passed by `NestedTable.agg`.
+/// row order rather than the order column `NestedTable.agg` names.
 fn reads_table_order(py_expr: &PyExpr) -> bool {
-    matches!(
-        py_expr,
-        PyExpr::Call { func, args, .. } if (func == "first" || func == "last") && args.is_empty()
-    )
+    matches!(py_expr, PyExpr::Call { func, .. } if func == "first" || func == "last")
+}
+
+/// The error for an expression that does not deserialize. A refused argument
+/// is the user's to correct, so its message stands alone.
+fn parse_error(what: &str, err: PyExprError) -> LtseqError {
+    LtseqError::Validation(match err {
+        PyExprError::Arguments(message) => message,
+        err => format!("Failed to parse{what}: {err}"),
+    })
 }
 
 /// The error for a `first` or `last` aggregate over a table without a
@@ -415,10 +412,7 @@ pub fn agg_impl(
     // A later failure drops the expressions already parsed on a guarded stack.
     let group_expr = crate::stack::Parsed::new(
         group_expr
-            .map(|dict| {
-                dict_to_py_expr(&dict)
-                    .map_err(|e| LtseqError::Validation(format!("Failed to parse group: {}", e)))
-            })
+            .map(|dict| dict_to_py_expr(&dict).map_err(|e| parse_error(" group", e)))
             .transpose()?,
     );
     let mut aggs = crate::stack::Parsed::new(Vec::with_capacity(agg_dict.len()));
@@ -431,8 +425,7 @@ pub fn agg_impl(
             .cast::<PyDict>()
             .map_err(|_| LtseqError::TypeMismatch("Agg value must be dict".into()))?;
 
-        let py_expr = dict_to_py_expr(val_dict)
-            .map_err(|e| LtseqError::Validation(format!("Failed to parse: {}", e)))?;
+        let py_expr = dict_to_py_expr(val_dict).map_err(|e| parse_error("", e))?;
         aggs.push((key_str, py_expr));
     }
     let (group_expr, aggs) = (group_expr.into_inner(), aggs.into_inner());

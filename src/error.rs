@@ -62,6 +62,8 @@ pub enum PyExprError {
     InvalidLiteral(String),
     /// An expression deeper than the limit given (`crate::stack`).
     TooDeep(usize),
+    /// A call whose arguments its function does not take (`crate::call_args`).
+    Arguments(String),
 }
 
 impl fmt::Display for PyExprError {
@@ -77,6 +79,7 @@ impl fmt::Display for PyExprError {
                  build it from shallower parts (for example, a balanced tree of `|` \
                  rather than a chain)"
             ),
+            PyExprError::Arguments(msg) => write!(f, "{}", msg),
         }
     }
 }

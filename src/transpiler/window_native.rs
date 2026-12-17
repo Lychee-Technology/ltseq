@@ -11,6 +11,9 @@
 //! - `cum_sum` → `sum(col) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`
 //! - `PyExpr::Window` (row_number, rank, dense_rank, ntile) → corresponding window UDFs
 //!
+//! `crate::call_args` has bound the arguments: the value is in `args` however it
+//! was passed, and `kwargs` holds only options the function takes.
+//!
 //! All window functions support an optional `partition_by` kwarg:
 //! - `shift(n, partition_by="col")` — single column name as string
 //! - `shift(n, partition_by=r.col)` — single column as expression
@@ -420,30 +423,6 @@ fn convert_rolling_agg(
                 ));
             }
 
-            // Validate kwargs: partition_by is the only supported one.
-            // Silently ignoring min_periods (or a typo) produces results
-            // that look right but aren't what the caller asked for.
-            for key in inner_kwargs.keys() {
-                match key.as_str() {
-                    "partition_by" => {}
-                    "min_periods" => {
-                        return Err(transpile_error!(
-                            "rolling() does not support min_periods; LTSeq rolling \
-                             uses SQL partial-frame semantics (the window start is \
-                             clipped at the first row, so early rows aggregate over \
-                             fewer than window_size rows)"
-                        ))
-                    }
-                    other => {
-                        return Err(transpile_error!(
-                            "rolling() got an unexpected keyword argument '{}'; \
-                             supported: partition_by",
-                            other
-                        ))
-                    }
-                }
-            }
-
             // Get the column being aggregated
             let col_expr =
                 super::lower_expr(super::receiver(inner_on.as_deref(), "rolling")?.clone(), rx)?;
@@ -663,8 +642,7 @@ fn synthesize_seq_call(
                 on: ron,
             }) = on.as_deref()
             {
-                let mut new_kwargs = rkwargs.clone();
-                new_kwargs.insert("partition_by".to_string(), pb);
+                let new_kwargs = with_partition_by(rf, rkwargs, pb)?;
                 let new_rolling = PyExpr::Call {
                     func: rf.clone(),
                     args: rargs.clone(),
@@ -683,8 +661,7 @@ fn synthesize_seq_call(
                 ))
             }
         } else {
-            let mut new_kwargs = kwargs.clone();
-            new_kwargs.insert("partition_by".to_string(), pb);
+            let new_kwargs = with_partition_by(func, kwargs, pb)?;
             Ok(PyExpr::Call {
                 func: func.clone(),
                 args: args.clone(),
@@ -695,6 +672,25 @@ fn synthesize_seq_call(
     } else {
         Err(transpile_error!("Window must wrap a function call"))
     }
+}
+
+/// `kwargs` with the partition of an `.over()` wrapper added. `.over()` refuses
+/// a call that has its own `partition_by` in Python; this keeps one from
+/// silently replacing the other in an expression built another way.
+fn with_partition_by(
+    func: &str,
+    kwargs: &HashMap<String, PyExpr>,
+    partition_by: PyExpr,
+) -> Result<HashMap<String, PyExpr>, LtseqError> {
+    if kwargs.contains_key("partition_by") {
+        return Err(transpile_error!(
+            "{func}() received both .over(partition_by=) and partition_by= kwarg; \
+             they are mutually exclusive — use one or the other"
+        ));
+    }
+    let mut kwargs = kwargs.clone();
+    kwargs.insert("partition_by".to_string(), partition_by);
+    Ok(kwargs)
 }
 
 /// `x.cast(t)` whose input may be a window expression (#312): the window

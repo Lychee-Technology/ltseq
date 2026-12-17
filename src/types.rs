@@ -552,6 +552,25 @@ enum Shell {
 }
 
 impl Shell {
+    /// Check a Call's arguments, given one parsed value per child slot. Takes
+    /// the children by reference: `walk` still holds them, so an error drops
+    /// them on a stack deep enough.
+    fn check(&self, children: &[Option<PyExpr>]) -> Result<(), PyExprError> {
+        let Shell::Call { func, args, kwargs } = self else {
+            return Ok(());
+        };
+        // `on` is the last child.
+        let is_method = matches!(children.last(), Some(Some(_)));
+        let values = children.iter().skip(*args).map(Option::as_ref);
+        crate::call_args::check(
+            func,
+            is_method,
+            *args,
+            kwargs.iter().map(String::as_str).zip(values),
+        )
+        .map_err(PyExprError::Arguments)
+    }
+
     /// The node, given one parsed value per child slot, in slot order.
     fn build(self, children: Vec<Option<PyExpr>>) -> Result<PyExpr, PyExprError> {
         let mut children = Children(children.into_iter());
@@ -580,18 +599,20 @@ impl Shell {
                 alias,
             },
             Shell::Call { func, args, kwargs } => {
-                let args = (0..args)
+                let mut args = (0..args)
                     .map(|_| children.required().map(|arg| *arg))
                     .collect::<Result<Vec<_>, _>>()?;
-                let kwargs = kwargs
+                let mut kwargs = kwargs
                     .into_iter()
                     .map(|name| children.required().map(|value| (name, *value)))
                     .collect::<Result<HashMap<_, _>, _>>()?;
+                let on = children.optional()?;
+                crate::call_args::bind(&func, on.is_some(), &mut args, &mut kwargs);
                 PyExpr::Call {
                     func,
                     args,
                     kwargs,
-                    on: children.optional()?,
+                    on,
                 }
             }
         })
@@ -821,6 +842,7 @@ fn walk<'py>(
                 }
                 Some(Child::Absent) => top.parsed.push(None),
                 None => {
+                    top.shell.check(&top.parsed)?;
                     if let Some(node) = open.pop() {
                         done = Some(node.shell.build(node.parsed)?);
                     }

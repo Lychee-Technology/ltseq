@@ -186,19 +186,105 @@ def test_catch_all_names_run(dyn):
     assert dyn["name"] not in vars(owner), f"{dyn['namespace']}.{dyn['name']} is a real member; drop it from [[dynamic]]"
 
 
-@pytest.mark.parametrize("dyn", CONFIG.get("dynamic", []), ids=lambda d: f"{d['namespace']}.{d['name']}")
-def test_catch_all_calls_show_how_the_engine_reads_arguments(dyn):
-    """The engine reads a catch-all call's values by position and its options by name.
+# A value for every argument a catch-all call documents, none of them a default,
+# and names such a call might be given by mistake.
+ARGUMENTS = {"n": 2, "window": 2, "p": 0.9, "k": 2, "default": 0, "partition_by": "g"}
+STRAY_KEYWORDS = {"periods": 2, "by": "g", "where": True}
 
-    So a documented call may not have a positional-or-keyword parameter: one
-    would advertise `shift(n=2)`, which the engine ignores (known limitations).
+
+def _catch_all_result(dyn, args, kwargs):
+    """The column the `smoke` of ``dyn`` computes once its call is given these arguments."""
+    import ast
+
+    tree = ast.parse(dyn["smoke"], mode="eval")
+    call = next(n for n in ast.walk(tree)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == dyn["name"])
+    call.args = [ast.Constant(a) for a in args]
+    call.keywords = [ast.keyword(k, ast.Constant(v)) for k, v in kwargs.items()]
+    t = LTSeq.from_dict({"k": [3, 1, 2, 4], "g": ["a", "a", "b", "b"], "v": [2.0, 1.0, 4.0, 8.0]})
+    code = compile(ast.fix_missing_locations(tree), "<smoke>", "eval")
+    rows = eval(code, {"t": t, "s": t.sort("k")}).to_dicts()
+    return sorted((row["out"] for row in rows), key=repr) if "group_by" in dyn["smoke"] else [r["out"] for r in rows]
+
+
+def _call_problems(dyn) -> list[str]:
+    """Where the `call` documented for a catch-all name and the engine disagree.
+
+    The signature is a Python one, so Python says which calls it binds: those
+    must run, every other must be refused, and an argument must change the
+    result, which a value the engine ignores does not.
     """
-    node = api_reference.dynamic_call(dyn["call"])
-    assert node.name == dyn["name"]
-    assert node.args.args == [], (
-        f"{dyn['call']}: mark values positional-only (before `/`) and options keyword-only (after `*`)"
+    scope: dict = {}
+    exec(f"def {dyn['call']}: pass", scope)
+    function = scope[dyn["name"]]
+    params = inspect.signature(function).parameters.values()
+    values = [ARGUMENTS[p.name] for p in params if p.kind is not p.KEYWORD_ONLY and p.name in ARGUMENTS]
+    keywords = ARGUMENTS | STRAY_KEYWORDS
+    problems, results = [], {}
+    for count in range(3):
+        args = (values + [1, 1])[:count]
+        for name in (None, *keywords):
+            kwargs = {} if name is None else {name: keywords[name]}
+            try:
+                function(*args, **kwargs)
+                documented = True
+            except TypeError:
+                documented = False
+            try:
+                results[count, name] = _catch_all_result(dyn, args, kwargs)
+                runs = True
+            except (TypeError, ValueError):
+                runs = False
+            if documented != runs:
+                call = ", ".join([*map(repr, args), *(f"{k}={v!r}" for k, v in kwargs.items())])
+                problems.append(f"{dyn['name']}({call}): documented {documented}, runs {runs}")
+    for p in params:
+        required = any(q.default is q.empty for q in params if q is not p)
+        with_it, without = results.get((int(required), p.name)), results.get((int(required), None))
+        if with_it is not None and with_it == without:
+            problems.append(f"{p.name}= does not change the result")
+        if p.kind is p.POSITIONAL_OR_KEYWORD and results.get((0, p.name)) != results.get((1, None)):
+            problems.append(f"{p.name} by position and by name differ")
+    return problems
+
+
+@pytest.mark.parametrize("dyn", CONFIG.get("dynamic", []), ids=lambda d: f"{d['namespace']}.{d['name']}")
+def test_catch_all_calls_bind_as_documented(dyn):
+    """The documented signature is the one the engine binds (#536)."""
+    assert api_reference.dynamic_call(dyn["call"]).name == dyn["name"]
+    assert _call_problems(dyn) == []
+
+
+@pytest.mark.parametrize(
+    "name, wrong, problem",
+    [
+        ("shift", "shift(n=1, /, *, default=None, partition_by=None)", "shift(n=2): documented False, runs True"),
+        ("shift", "shift(periods=1, *, default=None, partition_by=None)", "shift(periods=2): documented True, runs False"),
+        ("shift", "shift(n=1, default=None, *, partition_by=None)", "shift(2, 0): documented True, runs False"),
+        ("shift", "shift(n=1, *, default=None)", "shift(partition_by='g'): documented False, runs True"),
+        ("shift", "shift(n=1, *, default=None, partition_by=None, **kwargs)", "shift(where=True): documented True, runs False"),
+        ("rolling", "rolling(window=3, *, partition_by=None)", "rolling(): documented True, runs False"),
+        ("percentile", "percentile(p)", "percentile(): documented False, runs True"),
+        ("top_k", "top_k()", "top_k(k=2): documented False, runs True"),
+        ("sum", "sum(*, where=None)", "sum(where=True): documented True, runs False"),
+    ],
+)
+def test_the_catch_all_check_catches_a_wrong_signature(name, wrong, problem):
+    dyn = next(d for d in CONFIG["dynamic"] if d["namespace"] == "ColumnExpr" and d["name"] == name)
+    assert problem in _call_problems(dyn | {"call": wrong})
+
+
+def test_the_catch_all_check_catches_an_ignored_argument(monkeypatch):
+    """An engine that ran `shift(n=2)` as `shift()`, as before #536, fails the check."""
+    run = _catch_all_result
+    monkeypatch.setitem(
+        globals(), "_catch_all_result",
+        lambda dyn, args, kwargs: run(dyn, args, {k: v for k, v in kwargs.items() if k != "n"}),
     )
-    assert node.args.vararg is None and node.args.kwarg is None
+    dyn = next(d for d in CONFIG["dynamic"] if d["namespace"] == "ColumnExpr" and d["name"] == "shift")
+    problems = _call_problems(dyn)
+    assert "n= does not change the result" in problems
+    assert "n by position and by name differ" in problems
 
 
 # Each documented catch-all form with its result on WINDOW_DATA, worked out by
@@ -209,14 +295,18 @@ WINDOW_FORMS = [
     ("r.v.shift()", [None, 1, 2, 4, 8]),
     ("r.v.shift(1)", [None, 1, 2, 4, 8]),
     ("r.v.shift(2)", [None, None, 1, 2, 4]),
+    ("r.v.shift(n=2)", [None, None, 1, 2, 4]),
     ("r.v.shift(-1)", [2, 4, 8, 16, None]),
     ("r.v.shift(1, default=0)", [0, 1, 2, 4, 8]),
     ("r.v.shift(1, partition_by='g')", [None, 1, 2, None, 8]),
     ("r.v.shift(2, default=0, partition_by='g')", [0, 0, 1, 0, 0]),
     ("r.v.diff()", [None, 1, 2, 4, 8]),
     ("r.v.diff(2)", [None, None, 3, 6, 12]),
+    ("r.v.diff(n=2)", [None, None, 3, 6, 12]),
     ("r.v.diff(1, partition_by='g')", [None, 1, 2, None, 8]),
     ("r.v.rolling(2).sum()", [1, 3, 6, 12, 24]),
+    ("r.v.rolling(window=2).sum()", [1, 3, 6, 12, 24]),
+    ("r.v.cum_sum(partition_by='g')", [1, 3, 7, 8, 24]),
     ("r.v.rolling(3).max()", [1, 2, 4, 8, 16]),
     ("r.v.rolling(3).count()", [1, 2, 3, 3, 3]),
     ("r.v.rolling(2, partition_by='g').sum()", [1, 3, 6, 8, 24]),
@@ -647,7 +737,7 @@ def test_every_active_limitation_has_every_field_in_order():
 
 def test_resolved_issues_are_not_active_limitations():
     active = " ".join(_limitations().values())
-    for issue in ("#296", "#297", "#317", "#535"):
+    for issue in ("#296", "#297", "#317", "#535", "#536"):
         assert issue not in active, f"{issue} is resolved and must not be an active limitation"
 
 

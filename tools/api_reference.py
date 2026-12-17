@@ -794,7 +794,7 @@ def _overload_text(name: str, node: ast.FunctionDef) -> str:
 
 
 def dynamic_call(call: str) -> ast.FunctionDef:
-    """A `[[dynamic]]` entry's `call`, such as ``shift(n=1, /, *, default=None)``, as a def."""
+    """A `[[dynamic]]` entry's `call`, such as ``shift(n=1, *, default=None)``, as a def."""
     node = ast.parse(f"def {call}: ...").body[0]
     assert isinstance(node, ast.FunctionDef)
     return node
