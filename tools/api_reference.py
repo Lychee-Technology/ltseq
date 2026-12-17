@@ -31,8 +31,10 @@ standard library only, and its output does not depend on the Python version.
 
 from __future__ import annotations
 
+import abc
 import argparse
 import ast
+import builtins
 import difflib
 import enum
 import importlib
@@ -297,8 +299,10 @@ def stub_class(stubs: dict[str, StubModule], cls: type) -> StubClass | None:
     return found[0] if len(found) == 1 else None
 
 
-def stub_member(stubs: dict[str, StubModule], klass: StubClass, name: str) -> StubDef | None:
-    """A member of a stub class or of its stub bases."""
+def _stub_lineage(stubs: dict[str, StubModule], klass: StubClass) -> tuple[list[StubClass], list[str]]:
+    """A stub class with its stub bases, nearest first, and the names of the bases no stub declares."""
+    lineage: list[StubClass] = []
+    outside: list[str] = []
     seen: set[str] = set()
     todo = [klass]
     while todo:
@@ -306,8 +310,7 @@ def stub_member(stubs: dict[str, StubModule], klass: StubClass, name: str) -> St
         if current.name in seen:
             continue
         seen.add(current.name)
-        if name in current.members:
-            return current.members[name]
+        lineage.append(current)
         for base in current.bases:
             base_name = base.rsplit(".", 1)[-1]
             here = stubs.get(current.module)
@@ -317,7 +320,14 @@ def stub_member(stubs: dict[str, StubModule], klass: StubClass, name: str) -> St
             others = [m.classes[base_name] for m in stubs.values() if base_name in m.classes]
             if len(others) == 1:
                 todo.append(others[0])
-    return None
+            else:
+                outside.append(base_name)
+    return lineage, outside
+
+
+def stub_member(stubs: dict[str, StubModule], klass: StubClass, name: str) -> StubDef | None:
+    """A member of a stub class or of its stub bases."""
+    return next((c.members[name] for c in _stub_lineage(stubs, klass)[0] if name in c.members), None)
 
 
 # --------------------------------------------------------------------------
@@ -658,7 +668,7 @@ def _describe(params: list[tuple[str, inspect._ParameterKind, bool]]) -> str:
 class Mismatch:
     member: str  # e.g. "LTSeq.sort", "ltseq.gcd"
     kind: str  # "signature", "default", "overload", "kind", "missing-in-stub", "stub-only", "no-stub-class",
-    # "stub-export", "runtime-export"
+    # "constructor", "stub-export", "runtime-export"
     detail: str
 
 
@@ -694,6 +704,75 @@ def compare_member(qualname: str, kind: Kind, obj: object, stub: StubDef | None)
     if problems:
         found.append(Mismatch(qualname, "overload", "; ".join(problems)))
     return found
+
+
+CONSTRUCTORS = ("__new__", "__init__")
+
+
+def _constructor_owner(cls: type) -> type:
+    """The class whose ``__init__`` or ``__new__`` runs when ``cls`` is called."""
+    return next(k for k in cls.__mro__ if any(name in vars(k) for name in CONSTRUCTORS))
+
+
+def _stub_abstract(stubs: dict[str, StubModule], klass: StubClass) -> set[str]:
+    """The abstract methods for which a checker refuses to create a stub class; none without an ``ABC`` base."""
+    lineage, outside = _stub_lineage(stubs, klass)
+    if "ABC" not in outside:
+        return set()
+    declared = {name: stub_member(stubs, klass, name) for c in lineage for name in c.members}
+    return {name for name, d in declared.items()
+            if d is not None and any("abstractmethod" in _decorators(n) for n in [d.node, *d.overloads] if n)}
+
+
+def compare_constructor(stubs: dict[str, StubModule], cls: type, klass: StubClass) -> list[Mismatch]:
+    """The calls that create ``cls`` against those its stub allows, declared or not.
+
+    A checker gives a class without a declared constructor the one it
+    inherits, in the end ``object``'s, which takes no arguments. So what is
+    compared is the constructor each side ends up with, and one the stub
+    leaves out is compared as the one it thereby declares. A class that is
+    abstract on one side only is a mismatch too: one side refuses every call.
+    """
+    qualname = f"{cls.__name__}.__init__"
+    abstract, stub_abstract = set(getattr(cls, "__abstractmethods__", ())), _stub_abstract(stubs, klass)
+    if abstract != stub_abstract:
+        return [Mismatch(qualname, "constructor", f"abstract methods: runtime {sorted(abstract) or 'none'}, "
+                                                  f"stub {sorted(stub_abstract) or 'none'}")]
+    owner = _constructor_owner(cls)
+    declared = [d for d in (stub_member(stubs, klass, name) for name in CONSTRUCTORS) if d is not None]
+    if not declared:
+        bases: list[type] = []
+        for name in _stub_lineage(stubs, klass)[1]:
+            base = getattr(builtins, name, None) or getattr(abc, name, None)
+            if not isinstance(base, type):
+                return [Mismatch(qualname, "constructor", f"the stub declares none and inherits from `{name}`, "
+                                                          "whose constructor the check cannot read")]
+            bases.append(base)
+        implicit = next((o for o in map(_constructor_owner, bases) if o is not object), object)
+        if implicit is owner:
+            return []
+        if implicit is not object:
+            return [Mismatch(qualname, "constructor", f"runtime {owner.__name__}'s, the stub declares none and "
+                                                      f"inherits {implicit.__name__}'s")]
+    if owner is object:
+        runtime: list[inspect.Parameter] | None = []  # `object.__init__` prints `*args`, and refuses any
+    else:
+        try:
+            runtime = list(inspect.signature(cls).parameters.values())
+        except (TypeError, ValueError):
+            return [Mismatch(qualname, "constructor", "the runtime gives no signature to compare")]
+    if not declared:
+        got = [(p.name, p.kind, p.default is not inspect.Parameter.empty) for p in runtime]
+        if not got:
+            return []
+        return [Mismatch(qualname, "constructor", f"runtime {_describe(got)}, the stub declares none, "
+                                                  "which a checker reads as ()")]
+
+    def construct() -> None: ...
+
+    construct.__signature__ = inspect.Signature(runtime)  # type: ignore[attr-defined]
+    return [Mismatch(qualname, "constructor", m.detail)
+            for d in declared for m in compare_member(qualname, Kind.METHOD, construct, d)]
 
 
 def compare_exports(qualname: str, module: object, stub: StubModule) -> list[Mismatch]:
@@ -805,14 +884,14 @@ def _refuses_every_call(constructor: StubDef) -> bool:
     return all(node is not None and requires_never(node) for node in nodes)
 
 
-def _compare_constructor(qualname: str, cls: type, stub: StubClass) -> list[Mismatch]:
+def _compare_native_constructor(qualname: str, cls: type, stub: StubClass) -> list[Mismatch]:
     """A native class's constructor against its stub's.
 
     A class without ``#[new]`` cannot be created from Python. Its stub must say
     so: a checker gives a class that declares no constructor one without
     arguments, ``object``'s.
     """
-    declared = [stub.members[name] for name in ("__new__", "__init__") if name in stub.members]
+    declared = [stub.members[name] for name in CONSTRUCTORS if name in stub.members]
     if "__new__" not in vars(cls):
         if any(_refuses_every_call(d) for d in declared):
             return []
@@ -833,8 +912,8 @@ def compare_native_class(qualname: str, cls: type, stub: StubClass) -> list[Mism
     found = [m for name, (kind, obj) in members.items()
              for m in _compare_native(f"{qualname}.{name}", kind, obj, stub.members.get(name))]
     found += [Mismatch(f"{qualname}.{name}", "stub-only", "declared in the stub, absent from the extension")
-              for name in stub.members if name not in members and name not in ("__new__", "__init__")]
-    return found + _compare_constructor(f"{qualname}.__new__", cls, stub)
+              for name in stub.members if name not in members and name not in CONSTRUCTORS]
+    return found + _compare_native_constructor(f"{qualname}.__new__", cls, stub)
 
 
 def native_mismatches(stubs: dict[str, StubModule]) -> list[Mismatch]:
@@ -1062,6 +1141,11 @@ def build(config: dict | None = None) -> Model:
                 value = getattr(obj, name)
                 if inspect.isclass(value):
                     kind, sig = Kind.CLASS, name
+                    # Here as well as under the class's own namespace: an
+                    # exception has none.
+                    exported = stub_class(stubs, value)
+                    if exported is not None:
+                        mismatches += compare_constructor(stubs, value, exported)
                 elif callable(value):
                     kind = Kind.FUNCTION
                     sig = render_signature(name, value, kind)
@@ -1099,6 +1183,7 @@ def build(config: dict | None = None) -> Model:
                 entries.append(Entry(name, kind, render_signature(name, value, kind), summary(value),
                                      row_for(qual, patterns, name), notes.get(qual, ""), overloads))
             if klass is not None:
+                mismatches += compare_constructor(stubs, obj, klass)
                 # A name the stub declares and the class reaches only through
                 # its catch-all is listed in [[dynamic]], so it is no ghost.
                 allowed = {d["name"] for d in dynamic.get(ns["id"], [])} | {
@@ -1436,6 +1521,8 @@ def render_api(model: Model) -> str:
     w("Where the shipped `.pyi` stubs and the runtime disagree, the runtime is what runs and this page "
       "describes it. Each mismatch below is deliberate and recorded in `api.toml`, with why; the test fails "
       "on any mismatch not recorded there, and on a recorded one that is gone. "
+      "A class is compared by the constructor it ends up with: where the stub declares none, a checker accepts a "
+      "call without arguments, so that is a mismatch when the runtime requires one or the class is abstract. "
       "The comparison covers each parameter's name, kind and order and whether it has a default; any "
       "default value a stub states (`...` states none), which must equal the runtime's; and, for each "
       "`@overload`, every call it allows, which the runtime signature must accept: any number of positional "

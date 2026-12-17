@@ -37,7 +37,7 @@ The expression DSL is dynamic by design ([ADR 0007](0007-lambda-dsl-schemaproxy.
 ## Consequences
 
 - Full IDE autocomplete and mypy/pyright support over a runtime that remains fully dynamic.
-- Stubs are hand-maintained: every new public method must be added in (at least) the mixin, the stub, and the docs, a standing synchronization cost. Since #146 tests check the result: `test_api_reference.py` holds the public stubs to the runtime, with the deliberate differences recorded in `docs/reference/api.toml`, and `test_stub_parity.py` holds `ltseq_core.pyi` to the built extension with none allowed. They compare names, parameters, defaults and method kinds, not types.
+- Stubs are hand-maintained: every new public method must be added in (at least) the mixin, the stub, and the docs, a standing synchronization cost. Since #146 tests check the result: `test_api_reference.py` holds the public stubs to the runtime, with the deliberate differences recorded in `docs/reference/api.toml`, and `test_stub_parity.py` holds `ltseq_core.pyi` to the built extension with none allowed. They compare names, parameters, defaults, method kinds and the constructor of every class, whether the stub declares it or leaves it implicit, not types.
 
 ## Sources
 

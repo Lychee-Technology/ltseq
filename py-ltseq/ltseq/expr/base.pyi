@@ -1,3 +1,4 @@
+from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from contextlib import AbstractContextManager
 from datetime import date
@@ -17,9 +18,10 @@ _IsInValue = bool | int | float | str | Decimal | date | SupportsIndex | Support
 
 # An expression may be at most 1000 levels deep; an operation given a deeper
 # one raises ValueError (#335). See `Expr`'s docstring.
-class Expr:
+class Expr(ABC):
     @staticmethod
     def _coerce(value: Any) -> Expr: ...
+    @abstractmethod
     def serialize(self) -> dict[str, Any]: ...
 
     # Arithmetic
@@ -84,6 +86,7 @@ def if_else(condition: Expr, true_value: Any, false_value: Any) -> CallExpr: ...
 
 # `when(cond, value)` is a finished branch, `when(cond)` waits for `.then(value)`.
 class WhenChain:
+    def __init__(self, branches: list[tuple[Expr, Any]]) -> None: ...
     @overload
     def when(self, condition: Expr) -> _WhenThen: ...
     @overload
@@ -94,6 +97,7 @@ class WhenChain:
     def otherwise(self, default: Any) -> CallExpr: ...
 
 class _WhenThen:
+    def __init__(self, branches: list[tuple[Expr, Any]], pending_condition: Expr) -> None: ...
     def then(self, value: Any) -> WhenChain: ...
 
 @overload

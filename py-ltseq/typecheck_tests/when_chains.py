@@ -8,7 +8,7 @@
 from typing import assert_type
 
 from ltseq import ColumnExpr, LTSeq, when
-from ltseq.expr import CallExpr, WhenChain
+from ltseq.expr import CallExpr, Expr, WhenChain
 
 
 def both_spellings(c: ColumnExpr) -> None:
@@ -17,6 +17,19 @@ def both_spellings(c: ColumnExpr) -> None:
     assert_type(when(c > 1, "a").when(c > 2, "b").otherwise("c"), CallExpr)
     assert_type(when(c > 1).then("a").when(c > 2).then("b").otherwise("c"), CallExpr)
     assert_type(when(c > 1, "a").when(c > 2).then("b").otherwise("c"), CallExpr)
+
+
+def a_chain_made_directly(c: ColumnExpr) -> None:
+    """`when()` is the documented way; the class takes its finished branches."""
+    branches: list[tuple[Expr, object]] = [(c > 1, "a")]
+    assert_type(WhenChain(branches).otherwise("b"), CallExpr)
+    assert_type(WhenChain(branches=branches), WhenChain)
+    WhenChain()  # pyright: ignore[reportCallIssue]
+
+
+def the_abstract_base() -> None:
+    """`Expr` is abstract: creating one raises `TypeError`."""
+    Expr()  # pyright: ignore[reportAbstractUsage]
 
 
 def a_branch_without_a_value(c: ColumnExpr) -> None:

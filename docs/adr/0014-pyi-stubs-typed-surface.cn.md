@@ -37,7 +37,7 @@
 ## 影响与取舍
 
 - 在完全动态的运行时之上获得完整的 IDE 自动补全与 mypy/pyright 支持。
-- Stubs 是手工维护的：每个新公开方法至少要同步 mixin、stub 与文档三处，一项持续的同步成本。自 #146 起由测试检查结果：`test_api_reference.py` 比对公开 stub 与运行时，有意保留的差异记录在 `docs/reference/api.toml`；`test_stub_parity.py` 比对 `ltseq_core.pyi` 与构建出的扩展，不允许任何差异。它们比较名称、参数、默认值和方法种类，不比较类型。
+- Stubs 是手工维护的：每个新公开方法至少要同步 mixin、stub 与文档三处，一项持续的同步成本。自 #146 起由测试检查结果：`test_api_reference.py` 比对公开 stub 与运行时，有意保留的差异记录在 `docs/reference/api.toml`；`test_stub_parity.py` 比对 `ltseq_core.pyi` 与构建出的扩展，不允许任何差异。它们比较名称、参数、默认值、方法种类，以及每个类的构造函数（无论 stub 显式声明还是省略），不比较类型。
 
 ## 来源
 

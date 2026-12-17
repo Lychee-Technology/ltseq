@@ -30,7 +30,7 @@ import pytest
 
 import ltseq
 from ltseq import LTSeq, ltseq_core, when
-from ltseq.expr import ColumnExpr
+from ltseq.expr import ColumnExpr, Expr, WhenChain
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = Path(ltseq.__file__).resolve().parent
@@ -232,7 +232,12 @@ def _python_stub_problems() -> dict[str, str]:
             if cls is None:
                 problems[f"{module_name}.{class_name}"] = "absent at run time"
                 continue
+            # Compared whether or not the stub declares one, so not among the members below.
+            problems |= {f"{module_name}.{m.member}": m.detail
+                         for m in api_reference.compare_constructor(STUBS, cls, klass)}
             for name, declared in klass.members.items():
+                if name in api_reference.CONSTRUCTORS:
+                    continue
                 qualname = f"{module_name}.{class_name}.{name}"
                 raw = inspect.getattr_static(cls, name, None)
                 if raw is None:
@@ -263,6 +268,100 @@ def test_the_python_check_catches_a_ghost(monkeypatch):
     assert {"ltseq.aggregation.GroupBy.stateful_scan", "ltseq.aggregation.gone", "ltseq.aggregation.Gone"} <= set(
         _python_stub_problems()
     )
+
+
+def _class_and_stub(runtime: str, stub: str):
+    """The last class of some package source, and its stub."""
+    scope = {"__name__": "ltseq.fake"}
+    exec("import abc\nfrom abc import ABC, abstractmethod\n" + runtime, scope)
+    classes = {
+        node.name: api_reference.StubClass(node.name, "ltseq.fake", [ast.unparse(b) for b in node.bases],
+                                           api_reference._collect_defs(node.body, in_class=True))
+        for node in ast.parse(stub).body if isinstance(node, ast.ClassDef)
+    }
+    name = list(classes)[-1]
+    return {"ltseq.fake": api_reference.StubModule("ltseq.fake", {}, classes, None)}, scope[name], classes[name]
+
+
+TAKES_X = "class C:\n    def __init__(self, x): ...\n"
+NO_ARGUMENTS = "class C:\n    def __init__(self): ...\n"
+EMPTY = "class C: ...\n"
+ABSTRACT = "class C(ABC):\n    @abstractmethod\n    def f(self): ...\n"
+
+
+@pytest.mark.parametrize(
+    "runtime, stub",
+    [
+        (EMPTY, EMPTY),
+        (EMPTY, NO_ARGUMENTS),
+        (NO_ARGUMENTS, EMPTY),
+        (TAKES_X, TAKES_X),
+        (TAKES_X, "class C:\n    def __new__(cls, x) -> C: ...\n"),
+        (TAKES_X + "class D(C): ...\n", TAKES_X + "class D(C): ...\n"),
+        ("class C(Exception): ...\n", "class C(Exception): ...\n"),
+        (ABSTRACT, ABSTRACT),
+        (ABSTRACT + "class D(C):\n    def f(self): ...\n", ABSTRACT + "class D(C):\n    def f(self): ...\n"),
+    ],
+)
+def test_the_constructor_check_accepts(runtime, stub):
+    stubs, cls, klass = _class_and_stub(runtime, stub)
+    assert api_reference.compare_constructor(stubs, cls, klass) == []
+
+
+@pytest.mark.parametrize(
+    "runtime, stub, detail",
+    [
+        # What a checker makes of a class without a constructor: `C()`.
+        (TAKES_X, EMPTY, "runtime (x), the stub declares none"),
+        (TAKES_X.replace("x", "x=1"), EMPTY, "runtime (x=), the stub declares none"),
+        ("class C:\n    def __new__(cls, x): ...\n", EMPTY, "runtime (x), the stub declares none"),
+        # Inherited on one side, or on both from classes that differ.
+        (TAKES_X + "class D(C): ...\n", TAKES_X + "class D: ...\n", "runtime (x), the stub declares none"),
+        ("class C: ...\nclass D:\n    def __init__(self, y): ...\n", TAKES_X + "class D(C): ...\n",
+         "runtime (y), stub (x)"),
+        ("class C(Exception): ...\n", EMPTY, "no signature"),
+        (TAKES_X, "class C(Exception): ...\n", "inherits Exception's"),
+        (TAKES_X, "class C(Unknown): ...\n", "inherits from `Unknown`"),
+        # `object.__init__` prints `(*args, **kwargs)` and takes none.
+        (EMPTY, "class C:\n    def __init__(self, *args, **kwargs): ...\n", "runtime (), stub (*args, **kwargs)"),
+        (EMPTY, TAKES_X, "runtime (), stub (x)"),
+        # Abstract on one side only.
+        (ABSTRACT, "class C:\n    def f(self): ...\n", "runtime ['f'], stub none"),
+        (ABSTRACT, ABSTRACT.replace("(ABC)", ""), "runtime ['f'], stub none"),
+        (ABSTRACT + "class D(C):\n    def f(self): ...\n", ABSTRACT + "class D(C): ...\n", "runtime none, stub ['f']"),
+    ],
+)
+def test_the_constructor_check_catches(runtime, stub, detail):
+    stubs, cls, klass = _class_and_stub(runtime, stub)
+    [found] = api_reference.compare_constructor(stubs, cls, klass)
+    assert found.kind == "constructor"
+    assert detail in found.detail
+
+
+NEEDS_ARGUMENTS = sorted(
+    (module, name)
+    for module, stub in STUBS.items() if module != api_reference.NATIVE_MODULE
+    for name, klass in stub.classes.items() if "__init__" in klass.members
+    and any(not has_default for _, _, has_default in
+            api_reference.stub_parameters(klass.members["__init__"].node, drop_first=True))
+)
+
+
+@pytest.mark.parametrize("module, name", NEEDS_ARGUMENTS, ids=[f"{m}.{n}" for m, n in NEEDS_ARGUMENTS])
+def test_dropping_any_stub_constructor_is_caught(monkeypatch, module, name):
+    """For every class that requires arguments, not only those a review has named."""
+    monkeypatch.delitem(STUBS[module].classes[name].members, "__init__")
+    assert f"{module}.{name}.__init__" in _python_stub_problems()
+
+
+def test_the_reference_compares_the_constructors_of_public_classes(monkeypatch):
+    """The same check in the comparison `api.toml` records exceptions for."""
+    stubs = api_reference.load_stubs(PACKAGE)
+    del stubs["ltseq.expr.base"].classes["WhenChain"].members["__init__"]
+    stubs["ltseq.exceptions"].classes["SortRequiredError"].bases[:] = []
+    monkeypatch.setattr(api_reference, "load_stubs", lambda package: stubs)
+    found = {(m.member, m.kind) for m in api_reference.build(CONFIG).mismatches}
+    assert {("WhenChain.__init__", "constructor"), ("SortRequiredError.__init__", "constructor")} <= found
 
 
 @pytest.mark.parametrize(
@@ -362,6 +461,15 @@ def test_calls_the_stub_refuses_raise():
         when(ColumnExpr("v") > 1, "a").then("b")
     with pytest.raises(ValueError, match="only for window expressions"):
         ColumnExpr("v").over(partition_by="g")
+
+
+def test_classes_the_stub_gives_no_zero_argument_constructor_refuse_one():
+    with pytest.raises(TypeError, match="branches"):
+        WhenChain()
+    with pytest.raises(TypeError, match="abstract"):
+        Expr()
+    chain = WhenChain([(ColumnExpr("v") > 1, "a")])
+    assert chain.otherwise("b").serialize() == when(ColumnExpr("v") > 1, "a").otherwise("b").serialize()
 
 
 def test_both_when_spellings_give_the_same_result():
