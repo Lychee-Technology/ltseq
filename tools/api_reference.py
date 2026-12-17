@@ -697,19 +697,29 @@ def compare_member(qualname: str, kind: Kind, obj: object, stub: StubDef | None)
 
 
 def compare_exports(qualname: str, module: object, stub: StubModule) -> list[Mismatch]:
-    """The names a stub lets a user import against the names the module binds."""
+    """The names a stub lets a user import against the names the module binds.
+
+    Where the stub has no ``__all__`` this can read, the module's ``__all__``
+    is held to the names the stub exports without one. A name it only imports
+    (``from .expr import ColumnExpr``) is not among them, so losing the list
+    is reported name by name.
+    """
     found: dict[str, Mismatch] = {}
     runtime_all = getattr(module, "__all__", None)
     for name in sorted(stub.names):
         if not hasattr(module, name):
             found[name] = Mismatch(f"{qualname}.{name}", "stub-export",
                                    f"importable according to the stub, not importable from {qualname}")
-    if stub.all is not None and runtime_all is not None:
-        for name in sorted(set(stub.all) - set(runtime_all)):
+    if runtime_all is not None:
+        for name in sorted(set(stub.all or ()) - set(runtime_all)):
             found.setdefault(name, Mismatch(f"{qualname}.{name}", "stub-export",
                                             f"in the stub's __all__, not in the __all__ of {qualname}"))
-        for name in sorted(set(runtime_all) - set(stub.all)):
-            found[name] = Mismatch(f"{qualname}.{name}", "runtime-export", "in __all__, not in the stub's __all__")
+        if stub.all is None:
+            exported, where = stub.names, "exported by the stub, which has no __all__"
+        else:
+            exported, where = set(stub.all), "in the stub's __all__"
+        for name in sorted(set(runtime_all) - exported):
+            found[name] = Mismatch(f"{qualname}.{name}", "runtime-export", f"in __all__, not {where}")
     return list(found.values())
 
 

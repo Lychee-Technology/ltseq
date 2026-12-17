@@ -22,6 +22,7 @@ import ast
 import importlib
 import importlib.util
 import inspect
+import shutil
 import sys
 from pathlib import Path
 
@@ -289,6 +290,32 @@ def test_the_export_check_catches_both_directions(tmp_path):
     module.__all__ = ["kept", "new"]
     found = {(m.member, m.kind) for m in api_reference.compare_exports("fake", module, stub)}
     assert found == {("fake.ghost", "stub-export"), ("fake.Alias", "stub-export"), ("fake.new", "runtime-export")}
+
+
+@pytest.mark.parametrize(
+    "module, lost, kept",
+    [
+        ("ltseq", {"ColumnExpr", "when", "if_else", "GroupBy"}, {"LTSeq", "LTSeqError"}),
+        ("ltseq.expr", {"ColumnExpr", "when", "gcd", "LiteralExpr"}, set()),
+    ],
+)
+def test_the_export_check_catches_a_stub_that_loses_its_all(tmp_path, module, lost, kept):
+    """Without `__all__`, the names a stub imports are private to it (PEP 484): a checker refuses each import."""
+    package = tmp_path / "ltseq"
+    shutil.copytree(PACKAGE, package, ignore=lambda folder, names: [
+        n for n in names if not n.endswith(".pyi") and not (Path(folder) / n).is_dir()])
+    path = package.joinpath(*module.split(".")[1:], "__init__.pyi")
+    source = path.read_text(encoding="utf-8")
+    [listed] = [n for n in ast.parse(source).body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "__all__"]
+    lines = source.splitlines(keepends=True)
+    path.write_text("".join(lines[: listed.lineno - 1] + lines[listed.end_lineno :]), encoding="utf-8")
+
+    found = {(m.member, m.kind) for m in api_reference.compare_exports(
+        module, importlib.import_module(module), api_reference.load_stubs(package)[module])}
+    recorded = {(r["member"], r["kind"]) for r in CONFIG["stub_mismatch"]}
+    unrecorded = found - recorded  # what `test_stub_mismatches_are_exactly_the_recorded_ones` fails on
+    assert {(f"{module}.{name}", "runtime-export") for name in lost} <= unrecorded
+    assert not {(f"{module}.{name}", "runtime-export") for name in kept} & found
 
 
 # --------------------------------------------------------------------------
