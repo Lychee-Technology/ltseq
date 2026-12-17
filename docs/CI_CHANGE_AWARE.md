@@ -12,7 +12,8 @@ design and the evidence against adopting one.
 This page records what was done, after the fact:
 
 - `ci.yml` has a `ci-gate` job that passes only when every other job
-  succeeded. It is not required by anything yet.
+  succeeded. Since 2026-12-17 it is the one check `main` requires
+  ("Required" below).
 - No job is skipped on any change. Every job of `ci.yml` is an approved
   gate, so a skip policy needs the owner's approval, and the evidence below
   says the saving would be small. That is the no-go.
@@ -68,11 +69,23 @@ push (#438) should still start the gate, which fails: a superseded commit
 then shows a failed `ci-gate` beside its cancelled jobs. That is the price
 of the `always()` above.
 
-**Not required yet.** The repository has no rulesets and `main` has no
-branch protection (#434's collection, `docs/CI_CONCURRENCY.md`), so no
-check is required. Requiring `ci-gate` is a ruleset change, which #433's
-guardrails leave to the owner. Until then the gate is a summary on each
-run, and its table in the run's step summary shows each job's result.
+**Required.** When this page was written the repository had no rulesets
+and `main` had no branch protection (#434's collection,
+`docs/CI_CONCURRENCY.md`), so no check was required, and #433's guardrails
+left requiring `ci-gate` to the owner. On 2026-12-17 the owner required it
+alone, through the ruleset `main: require ci-gate` (id 29856371):
+
+- it applies to the default branch and names `ci-gate` as reported by
+  GitHub Actions, so a check of that name from another app does not count;
+- it does not require a pull request's branch to be up to date with
+  `main`;
+- it has no bypass list, so an administrator cannot merge past a failing
+  gate either. Merging anyway means disabling the ruleset for that merge.
+
+A pull request merges only once `ci-gate` passes, and a direct push to
+`main` is refused unless its commit already has a passing `ci-gate`. The
+jobs' own checks are not required, so adding, removing or renaming a job
+needs no ruleset change, only the gate's two lists.
 
 ## Why no job is skipped
 
@@ -231,15 +244,15 @@ measure once someone proposes the job.
   job is one result for all its entries (`failure` if any failed); that is
   GitHub's documented behaviour, not seen here.
 - How a required `ci-gate` treats a cancelled run, a re-run and a
-  close-and-reopen. Testing it means requiring the check, which is the
-  owner's call (`docs/CI_CONCURRENCY.md` gives the same steps for the jobs'
-  own checks).
+  close-and-reopen. Now that it is required, any pull request can test this
+  with the steps in `docs/CI_CONCURRENCY.md` ("Required checks").
 
 ## Decisions for the owner
 
 1. Whether to require `ci-gate`, alone or beside the jobs' own checks. As
    the only required check it lets jobs be added or renamed without a
    ruleset change, because the gate's lists move with the workflow.
+   Decided on 2026-12-17: `ci-gate` alone ("Required" above).
 2. Whether any job may skip on a documentation-only change. The
    recommendation is no, for now: at one or two pull requests a month the
    saving is small, and the history shows checks starting to read pages
