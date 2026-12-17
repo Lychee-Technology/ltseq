@@ -21,6 +21,7 @@ class _GroupCount(_SchemaAttr):
     """``g.count``: ``g.count()`` counts the group's rows; ``g.count.sum()``
     (a column named ``count``) and ``g.count.v`` (a ``count_v`` column of a
     link with ``as_="count"``) read columns."""
+    def __init__(self, linked: NestedSchemaProxy | None) -> None: ...
     def __call__(self) -> CallExpr: ...
 
 

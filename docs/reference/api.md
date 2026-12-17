@@ -545,8 +545,8 @@ Reached as the result of `when(cond, value)`, ended by `.otherwise(default)`.
 | Name | Kind | v0.5 | Description |
 |---|---|---|---|
 | `otherwise(default)` | method | no v0.5 row | Close the chain with a default value and return the expression. |
-| `then(value)` | method | planned removal in v0.5 (REMOVE) | *Note:* `when(cond).then(value)` is the two-step spelling of `when(cond, value)`. |
-| `when(condition, value=<unset>)` | method | no v0.5 row | Add another branch: .when(cond, value) or .when(cond).then(value). |
+| `then(value)` | method | planned removal in v0.5 (REMOVE) | *Note:* Always raises `TypeError`: a `WhenChain`'s last branch already has its value. In the two-step spelling `when(cond).then(value)`, `then` is called on what `when(cond)` returns, which is not a `WhenChain` yet. |
+| `when(condition, value=<unset>)` | method | no v0.5 row | Add another branch: .when(cond, value) or .when(cond).then(value). *Typed overloads:* `when(condition: Expr) -> _WhenThen`; `when(condition: Expr, value: Any) -> WhenChain` |
 
 ## Linked-table proxy
 
@@ -811,28 +811,16 @@ Names starting with `_`, and dunder methods other than operators and container o
 
 ## Stub mismatches
 
-Where the shipped `.pyi` stubs and the runtime disagree, the runtime is what runs and this page describes it. Each mismatch below is recorded in `api.toml`, with why, and left for the stub work of #146; the test fails on any mismatch not recorded there, and on a recorded one that is gone. The comparison covers each parameter's name, kind and order and whether it has a default; any default value a stub states (`...` states none), which must equal the runtime's; and, for each `@overload`, every call it allows, which the runtime signature must accept: any number of positional arguments, any keyword names and their mix, checked from the binding rules rather than from sample calls.
+Where the shipped `.pyi` stubs and the runtime disagree, the runtime is what runs and this page describes it. Each mismatch below is deliberate and recorded in `api.toml`, with why; the test fails on any mismatch not recorded there, and on a recorded one that is gone. A class is compared by the constructor it ends up with: where the stub declares none, a checker accepts a call without arguments, so that is a mismatch when the runtime requires one or the class is abstract. The comparison covers each parameter's name, kind and order and whether it has a default; any default value a stub states (`...` states none), which must equal the runtime's; and, for each `@overload`, every call it allows, which the runtime signature must accept: any number of positional arguments, any keyword names and their mix, checked from the binding rules rather than from sample calls.
 
 | Name | Mismatch | Detail | Why |
 |---|---|---|---|
-| `CallExpr.first` | stub-only | declared in the stubs, absent at runtime | Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).first()` with `ValueError` (see known limitations). |
-| `CallExpr.last` | stub-only | declared in the stubs, absent at runtime | Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).last()` with `ValueError` (see known limitations). |
-| `CallExpr.median` | stub-only | declared in the stubs, absent at runtime | Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).median()` with `ValueError` (see known limitations). |
-| `CallExpr.var` | stub-only | declared in the stubs, absent at runtime | Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).var()` with `ValueError` (see known limitations). |
-| `ColumnExpr.over` | missing-in-stub | defined at runtime, absent from the stubs | A guard that always raises `ValueError`; left out of the stub, so `r.col.over()` does not type-check. |
 | `Expr.__neg__` | missing-in-stub | defined at runtime, absent from the stubs | Raises `NotImplementedError`; left out of the stub on purpose so that `-r.x` and `r.x ** 2` do not type-check (`expr/base.pyi`). Not a defect. |
 | `Expr.__pow__` | missing-in-stub | defined at runtime, absent from the stubs | Raises `NotImplementedError`; left out of the stub on purpose so that `-r.x` and `r.x ** 2` do not type-check (`expr/base.pyi`). Not a defect. |
 | `Expr.__rpow__` | missing-in-stub | defined at runtime, absent from the stubs | Raises `NotImplementedError`; left out of the stub on purpose so that `-r.x` and `r.x ** 2` do not type-check (`expr/base.pyi`). Not a defect. |
-| `ltseq.char` | stub-export | in the stub's __all__, not importable from ltseq | `from ltseq import char` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only. |
-| `ltseq.concat_ws` | stub-export | in the stub's __all__, not importable from ltseq | `from ltseq import concat_ws` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only. |
-| `ltseq.Cursor` | stub-export | in the stub's __all__, not importable from ltseq | `from ltseq import Cursor` type-checks and raises `ImportError`; the class is reached as the result of `LTSeq.scan`. |
-| `ltseq.factorial` | stub-export | in the stub's __all__, not importable from ltseq | `from ltseq import factorial` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only. |
-| `ltseq.gcd` | stub-export | in the stub's __all__, not importable from ltseq | `from ltseq import gcd` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only. |
-| `ltseq.lcm` | stub-export | in the stub's __all__, not importable from ltseq | `from ltseq import lcm` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only. |
-| `ltseq.LiteralExpr` | stub-export | in the stub's __all__, not importable from ltseq | `from ltseq import LiteralExpr` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only. |
-| `ltseq.LookupExpr` | stub-export | in the stub's __all__, not importable from ltseq | `from ltseq import LookupExpr` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only. |
-| `ltseq.NestedSchemaProxy` | stub-export | in the stub's __all__, not importable from ltseq | `from ltseq import NestedSchemaProxy` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only. |
-| `ltseq.SQLPartitionedTable` | stub-export | in the stub's __all__, not importable from ltseq | `from ltseq import SQLPartitionedTable` type-checks and raises `ImportError`; the class is reached as the result of `LTSeq.partition`. |
-| `LTSeq.stateful_scan` | stub-only | declared in the stubs, absent at runtime | Removed from the package in 38f4176, before the review baseline; only the stub still declares it. |
-| `ltseq.str_char` | stub-export | in the stub's __all__, not importable from ltseq | `from ltseq import str_char` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only. |
-| `WhenChain.then` | missing-in-stub | defined at runtime, absent from the stubs | The stub declares `then` only on `_WhenThen`, what `when(cond)` without a value returns; at runtime `WhenChain` has it too. |
+| `ltseq.AsofStrategy` | stub-export | importable according to the stub, not importable from ltseq | A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it. |
+| `ltseq.Compression` | stub-export | importable according to the stub, not importable from ltseq | A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it. |
+| `ltseq.JoinHow` | stub-export | importable according to the stub, not importable from ltseq | A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it. |
+| `ltseq.JoinStrategy` | stub-export | importable according to the stub, not importable from ltseq | A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it. |
+| `ltseq.PivotAggFn` | stub-export | importable according to the stub, not importable from ltseq | A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it. |
+| `WhenChain.__init__` | constructor | runtime (branches), stub (never, /) | The stub refuses every direct call; start a chain with `when()`. The runtime accepts a list of branches, an empty one included, and `WhenChain([]).otherwise(x)` returns `x` itself, not the expression `otherwise()` is declared to return. A chain from `when()` always has a branch. Not a defect. |

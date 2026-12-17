@@ -54,6 +54,10 @@ class WhenChain:
     Finish the chain with .otherwise() to get an expression. Internally the
     chain folds into nested if_else calls, so it rides the existing native
     CASE WHEN transpilation.
+
+    Start a chain with when(), which gives it its first branch. Creating one
+    directly is not supported, and the stub refuses it: without a branch there
+    is nothing to fold, and .otherwise() returns the default unchanged.
     """
 
     def __init__(self, branches: "list[tuple[Expr, Any]]"):

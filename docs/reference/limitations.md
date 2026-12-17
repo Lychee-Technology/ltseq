@@ -116,24 +116,13 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 ### Rolling aggregates other than mean, sum, min, max, count and std
 
 - **Affects:** `r.v.rolling(n).var()`, `.median()`, `.first()` and `.last()`.
-- **Precondition:** none; the stubs declare these methods, so they type-check.
+- **Precondition:** none. A type checker accepts them, as it accepts any name the [catch-all](#expression-names-outside-the-reference) captures; the stubs do not declare them.
 - **Behavior:** they raise `ValueError` ("cannot take a window expression's result in the same derive yet") when the plan is built. Nothing wrong is returned.
 - **Workaround:** none in this package; v0.5 adds `Rolling.var()` (contract §10.1).
-- **Class:** defect (stubs): the stubs declare names the runtime refuses; see [stub mismatches](api.md#stub-mismatches).
-- **Owner:** #146.
-- **Evidence:** reproduced on `e5ca1f0`, 2026-12-13; `CallExpr.var`, `median`, `first` and `last` are recorded as stub-only in `api.toml`.
-- **Checked:** `e5ca1f0`, 2026-12-13.
-
-### Names the stubs export that ltseq does not
-
-- **Affects:** `from ltseq import gcd` (also `lcm`, `factorial`, `char`, `str_char`, `concat_ws`, `LiteralExpr`, `LookupExpr`, `NestedSchemaProxy`, `SQLPartitionedTable`, `Cursor`), and `LTSeq.stateful_scan`.
-- **Precondition:** none.
-- **Behavior:** the shipped `ltseq` stub exports these names, so a type checker accepts the import, but `ltseq` does not bind them and the import raises `ImportError`. `stateful_scan` was removed before the review baseline and only the stub declares it.
-- **Workaround:** import the functions and classes from `ltseq.expr` (`from ltseq.expr import gcd`); `Cursor` and `SQLPartitionedTable` are returned by `LTSeq.scan` and `LTSeq.partition`, and need no import.
-- **Class:** defect (stubs).
-- **Owner:** #146.
-- **Evidence:** [stub mismatches](api.md#stub-mismatches), which `test_api_reference.py` keeps equal to what the package and its stubs show.
-- **Checked:** `e5ca1f0`, 2026-12-13.
+- **Class:** deliberate: the engine runs the six aggregates named above over a window and refuses any other name with an error.
+- **Owner:** #509 (the closed set of method names planned for v0.5).
+- **Evidence:** `test_stub_parity.py` (`test_undeclared_rolling_aggregates_are_refused`).
+- **Checked:** `bd7eaca` with the stub declarations removed, 2026-12-17.
 
 ### Eager steps in lazy pipelines
 
@@ -158,3 +147,4 @@ These were limitations or defects of earlier versions and no longer apply. They 
 - **Unstable sort, NULL first in descending sorts (#268, #402, #273).** The sort is stable and puts NULL last in both directions by default, configurable with `nulls_last`.
 - **`mode()` returning the minimum (#535).** `g.v.mode()` in an aggregation returned the group's minimum without an error: `1.0` on `[1.0, 4.0, 4.0, 8.0]`. It now raises `ValueError` (`Unknown aggregate function: mode`) when the plan is built, as any other name the engine does not know does. LTSeq has no mode aggregate; #510 tracks adding one. Until then, count the values with `group_by("v").agg(n=lambda g: g.count())` and take the one with the largest count.
 - **Window and aggregate arguments passed by keyword (#536).** `shift(n=2)` shifted by one, `diff(n=2)` differenced over one row, `percentile(p=0.9)` gave the median, `top_k(k=2)` gave up to ten values and `rolling(window=2)` raised; a keyword the call does not take, such as `shift(periods=2)`, `cum_sum(by="g")` or `sum(where=...)`, was ignored. The value now counts the same by position or by name, and any argument the call does not take raises `ValueError`. So does a receiver the engine would ignore: `g.a.sum_if(...)` and `r.a.rank()` (`sum_if` and `rank` are functions, not methods), and `g.v.abs().count()`, which counted the rows.
+- **Names the stubs declared and the package lacked (#146).** A type checker accepted `from ltseq import gcd` (also `lcm`, `factorial`, `char`, `str_char`, `concat_ws`, `LiteralExpr`, `LookupExpr`, `NestedSchemaProxy`, `SQLPartitionedTable` and `Cursor`), which raises `ImportError`, and `LTSeq.stateful_scan`, which does not exist. The stubs no longer declare them, so a checker reports them. Import the functions and expression classes from `ltseq.expr`; `LTSeq.scan` returns the `Cursor` and `LTSeq.partition` the `SQLPartitionedTable`. What still differs, on purpose, is under [stub mismatches](api.md#stub-mismatches).

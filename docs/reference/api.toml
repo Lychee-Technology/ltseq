@@ -5,7 +5,7 @@
 # file holds only what neither can tell: which classes and namespaces are
 # public and how a user reaches them, which public-looking names are
 # internal, which names exist only through the expression catch-all, what was
-# removed since the review baseline, the stub mismatches left for #146, and
+# removed since the review baseline, the deliberate stub mismatches, and
 # the examples. Edit it, then run `python tools/api_reference.py`.
 #
 # Visibility rule: on a namespace below, every name not starting with `_` is
@@ -649,7 +649,7 @@ reason = "the catch-all of `ColumnExpr` and `CallExpr`, described in their secti
 
 [[not_a_name]]
 name = "LTSeq.stateful_scan"
-reason = "removed from the package in 38f4176, before the baseline; only the stub still declares it (see Stub mismatches)"
+reason = "removed from the package in 38f4176, before the baseline; the stub declared it until #146"
 
 [[not_a_name]]
 name = "Compression"
@@ -704,7 +704,7 @@ note = "The installed distribution's version, from its metadata (#328). The v0.5
 
 [[note]]
 member = "WhenChain.then"
-note = "`when(cond).then(value)` is the two-step spelling of `when(cond, value)`."
+note = "Always raises `TypeError`: a `WhenChain`'s last branch already has its value. In the two-step spelling `when(cond).then(value)`, `then` is called on what `when(cond)` returns, which is not a `WhenChain` yet."
 
 [[note]]
 member = "ColumnExpr.over"
@@ -735,33 +735,10 @@ member = "LTSeq.fold"
 note = "Runs a Python callback per row on a materialized table: the slow path ADR 0005 records."
 
 # --------------------------------------------------------------------------
-# Stub mismatches, left for #146. The test requires this list to equal what
-# the generator finds, so a fixed mismatch has to be removed here too.
-
-[[stub_mismatch]]
-member = "CallExpr.first"
-kind = "stub-only"
-reason = "Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).first()` with `ValueError` (see known limitations)."
-
-[[stub_mismatch]]
-member = "CallExpr.last"
-kind = "stub-only"
-reason = "Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).last()` with `ValueError` (see known limitations)."
-
-[[stub_mismatch]]
-member = "CallExpr.median"
-kind = "stub-only"
-reason = "Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).median()` with `ValueError` (see known limitations)."
-
-[[stub_mismatch]]
-member = "CallExpr.var"
-kind = "stub-only"
-reason = "Declared in the stub as a `rolling(n)` aggregate; the engine refuses `rolling(n).var()` with `ValueError` (see known limitations)."
-
-[[stub_mismatch]]
-member = "ColumnExpr.over"
-kind = "missing-in-stub"
-reason = "A guard that always raises `ValueError`; left out of the stub, so `r.col.over()` does not type-check."
+# Deliberate stub mismatches. The test requires this list to equal what the
+# generator finds, so a new mismatch is fixed in the stub, or recorded here
+# with the reason it is deliberate. The native extension's stub has no such
+# list: test_stub_parity.py allows it no mismatch.
 
 [[stub_mismatch]]
 member = "Expr.__neg__"
@@ -779,69 +756,34 @@ kind = "missing-in-stub"
 reason = "Raises `NotImplementedError`; left out of the stub on purpose so that `-r.x` and `r.x ** 2` do not type-check (`expr/base.pyi`). Not a defect."
 
 [[stub_mismatch]]
-member = "ltseq.char"
+member = "WhenChain.__init__"
+kind = "constructor"
+reason = "The stub refuses every direct call; start a chain with `when()`. The runtime accepts a list of branches, an empty one included, and `WhenChain([]).otherwise(x)` returns `x` itself, not the expression `otherwise()` is declared to return. A chain from `when()` always has a branch. Not a defect."
+
+[[stub_mismatch]]
+member = "ltseq.AsofStrategy"
 kind = "stub-export"
-reason = "`from ltseq import char` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+reason = "A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it."
 
 [[stub_mismatch]]
-member = "ltseq.concat_ws"
+member = "ltseq.Compression"
 kind = "stub-export"
-reason = "`from ltseq import concat_ws` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+reason = "A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it."
 
 [[stub_mismatch]]
-member = "ltseq.factorial"
+member = "ltseq.JoinHow"
 kind = "stub-export"
-reason = "`from ltseq import factorial` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+reason = "A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it."
 
 [[stub_mismatch]]
-member = "ltseq.gcd"
+member = "ltseq.JoinStrategy"
 kind = "stub-export"
-reason = "`from ltseq import gcd` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
+reason = "A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it."
 
 [[stub_mismatch]]
-member = "ltseq.lcm"
+member = "ltseq.PivotAggFn"
 kind = "stub-export"
-reason = "`from ltseq import lcm` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
-
-[[stub_mismatch]]
-member = "ltseq.LiteralExpr"
-kind = "stub-export"
-reason = "`from ltseq import LiteralExpr` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
-
-[[stub_mismatch]]
-member = "ltseq.LookupExpr"
-kind = "stub-export"
-reason = "`from ltseq import LookupExpr` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
-
-[[stub_mismatch]]
-member = "ltseq.NestedSchemaProxy"
-kind = "stub-export"
-reason = "`from ltseq import NestedSchemaProxy` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
-
-[[stub_mismatch]]
-member = "ltseq.str_char"
-kind = "stub-export"
-reason = "`from ltseq import str_char` type-checks and raises `ImportError`; the name is bound in `ltseq.expr` only."
-
-[[stub_mismatch]]
-member = "ltseq.Cursor"
-kind = "stub-export"
-reason = "`from ltseq import Cursor` type-checks and raises `ImportError`; the class is reached as the result of `LTSeq.scan`."
-
-[[stub_mismatch]]
-member = "ltseq.SQLPartitionedTable"
-kind = "stub-export"
-reason = "`from ltseq import SQLPartitionedTable` type-checks and raises `ImportError`; the class is reached as the result of `LTSeq.partition`."
-
-[[stub_mismatch]]
-member = "LTSeq.stateful_scan"
-kind = "stub-only"
-reason = "Removed from the package in 38f4176, before the review baseline; only the stub still declares it."
-
-[[stub_mismatch]]
-member = "WhenChain.then"
-kind = "missing-in-stub"
-reason = "The stub declares `then` only on `_WhenThen`, what `when(cond)` without a value returns; at runtime `WhenChain` has it too."
+reason = "A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it."
 
 # --------------------------------------------------------------------------
 # Examples. Each runs in test_api_reference.py and must print `expected`

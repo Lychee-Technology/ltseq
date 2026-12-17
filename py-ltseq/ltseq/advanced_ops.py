@@ -271,7 +271,7 @@ class SetOpsMixin(LTSeqLike):
 class AdvancedOpsMixin(LTSeqLike):
     """Mixin class providing advanced operations for LTSeq."""
 
-    def search_first(self, predicate: Callable) -> "LTSeq | None":
+    def search_first(self, predicate: Callable) -> "LTSeq":
         """
         Return the first matching row.
 

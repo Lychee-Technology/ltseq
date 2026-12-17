@@ -19,11 +19,8 @@ from .expr import (
     ColumnExpr,
     CallExpr,
     BinOpExpr,
-    LiteralExpr,
     UnaryOpExpr,
-    LookupExpr,
     SchemaProxy,
-    NestedSchemaProxy,
     if_else,
     when,
     count_if,
@@ -52,12 +49,6 @@ from .expr import (
     atan,
     atan2,
     rand,
-    gcd,
-    lcm,
-    factorial,
-    str_char,
-    char,
-    concat_ws,
     now,
     today,
     skew,
@@ -65,6 +56,8 @@ from .expr import (
     covar,
     concat_agg,
 )
+# Cursor and SQLPartitionedTable are imported for annotations only: `ltseq` does
+# not export them, so they are not in `__all__` and a checker refuses to import them.
 from .cursor import Cursor
 from .grouping.nested_table import NestedTable
 from .linking import LinkedTable
@@ -213,13 +206,7 @@ class LTSeq:
         *step_predicates: Callable[[SchemaProxy], Expr],
         partition_by: str | None = ...,
     ) -> int: ...
-    def search_first(self, predicate: Callable[[SchemaProxy], Expr]) -> "LTSeq | None": ...
-    def stateful_scan(
-        self,
-        func: Callable[[Any, dict[str, Any]], Any],
-        init: Any,
-        output_col: str = ...,
-    ) -> "LTSeq": ...
+    def search_first(self, predicate: Callable[[SchemaProxy], Expr]) -> "LTSeq": ...  # empty when no row matches
 
     # ------------------------------------------------------------------ joins
     def join(
@@ -337,18 +324,13 @@ __all__ = [
     "NestedTable",
     "LinkedTable",
     "PartitionedTable",
-    "SQLPartitionedTable",
     "GroupBy",
-    "Cursor",
     "SchemaProxy",
-    "NestedSchemaProxy",
     "Expr",
     "ColumnExpr",
-    "LiteralExpr",
     "BinOpExpr",
     "UnaryOpExpr",
     "CallExpr",
-    "LookupExpr",
     "if_else",
     "when",
     "count_if",
@@ -377,12 +359,6 @@ __all__ = [
     "atan",
     "atan2",
     "rand",
-    "gcd",
-    "lcm",
-    "factorial",
-    "str_char",
-    "char",
-    "concat_ws",
     "now",
     "today",
     "skew",
