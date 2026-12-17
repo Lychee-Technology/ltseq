@@ -34,3 +34,5 @@ tutorials/*/stock.csv
 tutorials/*/access_log.csv
 tutorials/*/access_log.parquet
 .ipynb_checkpoints/
+.autoforge
+
