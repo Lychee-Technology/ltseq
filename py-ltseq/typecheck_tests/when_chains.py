@@ -2,7 +2,8 @@
 """Both documented spellings of a `when` chain type-check; unfinished ones do not (#146).
 
 `when(cond, value)` is a finished branch, `when(cond)` waits for
-`.then(value)`. Each refused line below raises at run time.
+`.then(value)`. Each refused line below raises at run time, except where a
+test says otherwise.
 """
 
 from typing import assert_type
@@ -20,10 +21,15 @@ def both_spellings(c: ColumnExpr) -> None:
 
 
 def a_chain_made_directly(c: ColumnExpr) -> None:
-    """`when()` is the documented way; the class takes its finished branches."""
+    """Only `when()` makes a chain, so `otherwise()` always gives an expression.
+
+    `WhenChain()` raises. The runtime accepts the others, but the first one's
+    `otherwise(0)` is the `int` it was given: `.serialize()` would raise.
+    """
     branches: list[tuple[Expr, object]] = [(c > 1, "a")]
-    assert_type(WhenChain(branches).otherwise("b"), CallExpr)
-    assert_type(WhenChain(branches=branches), WhenChain)
+    WhenChain([]).otherwise(0).serialize()  # pyright: ignore[reportArgumentType]
+    WhenChain(branches)  # pyright: ignore[reportArgumentType]
+    WhenChain(branches=branches)  # pyright: ignore[reportCallIssue]
     WhenChain()  # pyright: ignore[reportCallIssue]
 
 

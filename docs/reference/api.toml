@@ -756,6 +756,11 @@ kind = "missing-in-stub"
 reason = "Raises `NotImplementedError`; left out of the stub on purpose so that `-r.x` and `r.x ** 2` do not type-check (`expr/base.pyi`). Not a defect."
 
 [[stub_mismatch]]
+member = "WhenChain.__init__"
+kind = "constructor"
+reason = "The stub refuses every direct call; start a chain with `when()`. The runtime accepts a list of branches, an empty one included, and `WhenChain([]).otherwise(x)` returns `x` itself, not the expression `otherwise()` is declared to return. A chain from `when()` always has a branch. Not a defect."
+
+[[stub_mismatch]]
 member = "ltseq.AsofStrategy"
 kind = "stub-export"
 reason = "A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it."

@@ -30,7 +30,7 @@ import pytest
 
 import ltseq
 from ltseq import LTSeq, ltseq_core, when
-from ltseq.expr import ColumnExpr, Expr, WhenChain
+from ltseq.expr import CallExpr, ColumnExpr, Expr, WhenChain
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = Path(ltseq.__file__).resolve().parent
@@ -207,6 +207,10 @@ TYPING_ONLY = {
     "ltseq.expr.proxy._SchemaAttr": "types `r.<alias>.<column>`; at run time `r.<name>` is a `ColumnExpr` or a proxy",
 }
 
+# Created at run time, refused by the stub, with the one difference allowed.
+# `api.toml` records why, and `typecheck_tests/when_chains.py` checks the refusal.
+FACTORY_ONLY = {"ltseq.expr.base.WhenChain.__init__": "runtime (branches), stub (never, /)"}
+
 
 def _python_stub_problems() -> dict[str, str]:
     """Every function, class, method and property of the Python stubs, private ones included,
@@ -254,7 +258,7 @@ def _python_stub_problems() -> dict[str, str]:
 
 def test_every_declaration_of_the_python_stubs_exists():
     problems = _python_stub_problems()
-    assert {k: v for k, v in problems.items() if k not in TYPING_ONLY} == {}
+    assert {k: v for k, v in problems.items() if k not in TYPING_ONLY} == FACTORY_ONLY
     assert set(TYPING_ONLY) <= set(problems), "an exception is gone: remove it from TYPING_ONLY"
 
 
@@ -350,8 +354,10 @@ NEEDS_ARGUMENTS = sorted(
 @pytest.mark.parametrize("module, name", NEEDS_ARGUMENTS, ids=[f"{m}.{n}" for m, n in NEEDS_ARGUMENTS])
 def test_dropping_any_stub_constructor_is_caught(monkeypatch, module, name):
     """For every class that requires arguments, not only those a review has named."""
+    constructor = f"{module}.{name}.__init__"
     monkeypatch.delitem(STUBS[module].classes[name].members, "__init__")
-    assert f"{module}.{name}.__init__" in _python_stub_problems()
+    # Not the difference an exception allows either.
+    assert _python_stub_problems().get(constructor) not in (None, FACTORY_ONLY.get(constructor))
 
 
 def test_the_reference_compares_the_constructors_of_public_classes(monkeypatch):
@@ -360,8 +366,9 @@ def test_the_reference_compares_the_constructors_of_public_classes(monkeypatch):
     del stubs["ltseq.expr.base"].classes["WhenChain"].members["__init__"]
     stubs["ltseq.exceptions"].classes["SortRequiredError"].bases[:] = []
     monkeypatch.setattr(api_reference, "load_stubs", lambda package: stubs)
-    found = {(m.member, m.kind) for m in api_reference.build(CONFIG).mismatches}
-    assert {("WhenChain.__init__", "constructor"), ("SortRequiredError.__init__", "constructor")} <= found
+    found = {m.member: m.detail for m in api_reference.build(CONFIG).mismatches if m.kind == "constructor"}
+    assert set(found) == {"WhenChain.__init__", "SortRequiredError.__init__"}
+    assert "the stub declares none" in found["WhenChain.__init__"]  # not the recorded exception
 
 
 @pytest.mark.parametrize(
@@ -468,8 +475,19 @@ def test_classes_the_stub_gives_no_zero_argument_constructor_refuse_one():
         WhenChain()
     with pytest.raises(TypeError, match="abstract"):
         Expr()
-    chain = WhenChain([(ColumnExpr("v") > 1, "a")])
-    assert chain.otherwise("b").serialize() == when(ColumnExpr("v") > 1, "a").otherwise("b").serialize()
+
+
+def test_only_a_chain_from_when_is_sure_to_give_an_expression():
+    """Why the stub refuses `WhenChain(...)`: a chain without a branch has nothing to fold."""
+    default = object()
+    assert WhenChain([]).otherwise(default) is default
+    with pytest.raises(AttributeError, match="serialize"):
+        WhenChain([]).otherwise(0).serialize()
+    v = ColumnExpr("v")
+    chains = [when(v > 1, "a"), when(v > 1).then("a"), when(v > 1, "a").when(v > 2, "b"),
+              when(v > 1, "a").when(v > 2).then("b")]
+    assert [type(chain) for chain in chains] == [WhenChain] * 4
+    assert [type(chain.otherwise(0)) for chain in chains] == [CallExpr] * 4
 
 
 def test_both_when_spellings_give_the_same_result():
