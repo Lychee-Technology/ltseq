@@ -776,6 +776,47 @@ def _compare_native(qualname: str, kind: Kind, obj: object, stub: StubDef | None
     return []
 
 
+def _refuses_every_call(constructor: StubDef) -> bool:
+    """Whether a stub constructor is one no call satisfies: it requires an argument of type ``Never``.
+
+    ``*args: Never`` and a ``Never`` parameter with a default do not count, for
+    both allow the call without arguments.
+    """
+
+    def requires_never(node: ast.FunctionDef) -> bool:
+        a = node.args
+        positional = a.posonlyargs + a.args
+        required = positional[1 : len(positional) - len(a.defaults)]  # without `cls` or `self`
+        required += [arg for arg, default in zip(a.kwonlyargs, a.kw_defaults) if default is None]
+        return any(arg.annotation is not None and ast.unparse(arg.annotation) in ("Never", "typing.Never")
+                   for arg in required)
+
+    nodes = constructor.overloads or [constructor.node]
+    return all(node is not None and requires_never(node) for node in nodes)
+
+
+def _compare_constructor(qualname: str, cls: type, stub: StubClass) -> list[Mismatch]:
+    """A native class's constructor against its stub's.
+
+    A class without ``#[new]`` cannot be created from Python. Its stub must say
+    so: a checker gives a class that declares no constructor one without
+    arguments, ``object``'s.
+    """
+    declared = [stub.members[name] for name in ("__new__", "__init__") if name in stub.members]
+    if "__new__" not in vars(cls):
+        if any(_refuses_every_call(d) for d in declared):
+            return []
+        return [Mismatch(qualname, "signature", "the extension has no constructor, the stub allows a call; "
+                                                "declare `def __new__(cls, never: Never, /)`")]
+    built = [(p.name, p.kind, p.default is not inspect.Parameter.empty)
+             for p in inspect.signature(cls).parameters.values()]
+    stated = stub_parameters(declared[0].node, drop_first=True) if declared and declared[0].node else None
+    if built == stated:
+        return []
+    shown = "none" if stated is None else _describe(stated)
+    return [Mismatch(qualname, "signature", f"runtime {_describe(built)}, stub {shown}")]
+
+
 def compare_native_class(qualname: str, cls: type, stub: StubClass) -> list[Mismatch]:
     """A native class against its stub, in both directions."""
     members = native_members(cls)
@@ -783,17 +824,7 @@ def compare_native_class(qualname: str, cls: type, stub: StubClass) -> list[Mism
              for m in _compare_native(f"{qualname}.{name}", kind, obj, stub.members.get(name))]
     found += [Mismatch(f"{qualname}.{name}", "stub-only", "declared in the stub, absent from the extension")
               for name in stub.members if name not in members and name not in ("__new__", "__init__")]
-    # A class without `#[new]` cannot be created from Python, and its stub declares no constructor.
-    declared = stub.members.get("__new__") or stub.members.get("__init__")
-    built = None
-    if "__new__" in vars(cls):
-        built = [(p.name, p.kind, p.default is not inspect.Parameter.empty)
-                 for p in inspect.signature(cls).parameters.values()]
-    stated = stub_parameters(declared.node, drop_first=True) if declared and declared.node else None
-    if built != stated:
-        shown = ["none" if params is None else _describe(params) for params in (built, stated)]
-        found.append(Mismatch(f"{qualname}.__new__", "signature", f"runtime {shown[0]}, stub {shown[1]}"))
-    return found
+    return found + _compare_constructor(f"{qualname}.__new__", cls, stub)
 
 
 def native_mismatches(stubs: dict[str, StubModule]) -> list[Mismatch]:

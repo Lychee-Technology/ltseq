@@ -6,7 +6,7 @@ every name, parameter and default against the built extension (#146). A default
 of `...` is one PyO3 does not render (`Vec::new()`, an empty list).
 """
 
-from typing import Any
+from typing import Any, Never
 
 
 # Test probes into the exactness facts of `src/transpiler/exact.rs`: the
@@ -22,6 +22,9 @@ def _engine_config() -> dict[str, int]: ...
 
 
 class LTSeqCursor:
+    # Not constructible: `scan_csv` and `scan_parquet` return one. Without this line a
+    # checker would assume a constructor without arguments.
+    def __new__(cls, never: Never, /) -> LTSeqCursor: ...
     def next_batch(self) -> Any | None: ...  # pyarrow.RecordBatch
     def get_schema(self) -> list[tuple[str, str]]: ...
     def get_column_names(self) -> list[str]: ...

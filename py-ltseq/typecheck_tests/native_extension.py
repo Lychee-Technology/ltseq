@@ -22,8 +22,17 @@ def keyword_calls(a: LTSeqTable, b: LTSeqTable) -> None:
     a.assume_sorted(sort_exprs=[E], desc_flags=[False])
     a.slice(offset=0, length=None)
     assert_type(LTSeqTable.from_csv("data.csv", has_header=False), LTSeqTable)
-    assert_type(LTSeqTable.scan_parquet("data.parquet"), LTSeqCursor)
+    assert_type(LTSeqTable(), LTSeqTable)
     assert_type(a.explain_plan(), tuple[str, str])
+
+
+def cursors(scanned: LTSeqCursor) -> None:
+    """A scan returns a cursor; nothing else creates one."""
+    assert_type(LTSeqTable.scan_csv("data.csv"), LTSeqCursor)
+    assert_type(LTSeqTable.scan_parquet("data.parquet"), LTSeqCursor)
+    assert_type(scanned.get_column_names(), list[str])
+    LTSeqCursor()  # pyright: ignore[reportCallIssue]
+    LTSeqCursor("data.csv")  # pyright: ignore[reportArgumentType]
 
 
 def names_the_extension_lacks(a: LTSeqTable) -> None:

@@ -129,10 +129,13 @@ def test_native_calls_bind_by_the_stubs_names(name):
 
 
 def test_the_cursor_has_no_constructor():
-    """Its stub declares none; a cursor comes from `scan_csv` or `scan_parquet`."""
-    with pytest.raises(TypeError, match="cannot create"):
-        ltseq_core.LTSeqCursor()
+    """Its stub declares one that no call satisfies; a cursor comes from `scan_csv` or `scan_parquet`."""
+    for args in ((), (object(),)):
+        with pytest.raises(TypeError, match="cannot create"):
+            ltseq_core.LTSeqCursor(*args)
 
+
+CURSOR_NEW = "def __new__(cls, never: Never, /) -> LTSeqCursor: ..."
 
 # Each drift #146 reported, put back into the stub: the check must name it.
 DRIFT = [
@@ -154,7 +157,14 @@ DRIFT = [
     ("avoid: list[str] = ...", "avoid: list[str] = []", ("LTSeqTable.group_id", "default")),
     ("    def __new__(cls) -> LTSeqTable: ...", "    def __new__(cls, path: str) -> LTSeqTable: ...",
      ("LTSeqTable.__new__", "signature")),
-    ("class LTSeqCursor:", "class LTSeqCursor:\n    def __init__(self) -> None: ...", ("LTSeqCursor.__new__", "signature")),
+    # Each of these lets a checker accept `LTSeqCursor()`; the first one by declaring no constructor.
+    (f"    {CURSOR_NEW}\n", "", ("LTSeqCursor.__new__", "signature")),
+    (CURSOR_NEW, "def __new__(cls) -> LTSeqCursor: ...", ("LTSeqCursor.__new__", "signature")),
+    (CURSOR_NEW, "def __init__(self) -> None: ...", ("LTSeqCursor.__new__", "signature")),
+    (CURSOR_NEW, "def __new__(cls, *args: Never) -> LTSeqCursor: ...", ("LTSeqCursor.__new__", "signature")),
+    (CURSOR_NEW, "def __new__(cls, never: Never = ..., /) -> LTSeqCursor: ...", ("LTSeqCursor.__new__", "signature")),
+    (CURSOR_NEW, "@overload\n    def __new__(cls) -> LTSeqCursor: ...\n    @overload\n    " + CURSOR_NEW,
+     ("LTSeqCursor.__new__", "signature")),
     ("class LTSeqCursor:", "class Cursor:", ("LTSeqCursor", "no-stub-class")),
     ("class LTSeqCursor:", "class Cursor: ...\n\n\nclass LTSeqCursor:", ("Cursor", "stub-only")),
     ("def _engine_config()", "def _engine()", ("_engine_config", "missing-in-stub")),
