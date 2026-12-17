@@ -149,7 +149,7 @@ What the runs show. GitHub names a run's group only when the run is cancelled, i
 - A superseded run is cancelled by a newer push while in progress, and the newer run completes (#663 and #664 by the pushes after them, #665 completing).
 - A re-run starts at once beside the pull request's run in progress and cancels nothing (#664 and #665, attempt 2).
 - A push during a re-run leaves the re-run running (#665, attempt 2, when `e1e56bf` was pushed).
-- A cancelled attempt's checks show cancelled on its commit (`242a888`). A re-run of the same commit replaces them under the same names (`8a874e9` now shows the re-run's success). The repository has no required checks: `main` has no branch protection and no rulesets, so how required checks treat a cancelled run was not tested.
+- A cancelled attempt's checks show cancelled on its commit (`242a888`). A re-run of the same commit replaces them under the same names (`8a874e9` now shows the re-run's success). The repository had no required checks then (`main` had no branch protection and no rulesets), so how required checks treat a cancelled run was not tested.
 
 Savings. #663 and #664 (attempt 1) used, before they were cancelled, 2.13 and 0.95 Linux runner minutes and 1.45 and 0.62 macOS minutes; rounded up per job, that is 3 and 2 minutes per run. A full run of the current block, #662 (`e1e50d5`), used 162 Linux and 124 macOS minutes with each job rounded up. Taking #662 as what a cancelled run would have used, each cancellation saved about 159 Linux and 122 macOS minutes. That compares with one run of another commit, so it is an estimate for one cancellation, not a rate. Across a pull request the saving depends on how often a push lands before the run ends.
 
@@ -199,24 +199,26 @@ to approve its runs.
    end `cancelled` with an annotation naming `CI-pull_request-<number>`,
    and C's run should complete.
 
-**Required checks.** `main` has no branch protection and no rulesets, so no
-check is required and how a required check treats a cancelled run was not
-tested. Testing it means marking `ci.yml`'s checks (the `build-and-test`
-and `macos` matrix entries, the memory harness and `platform-skips`) as
-required. On this repository that is a change to required-check policy,
-which #433's guardrails forbid without the maintainers' authorization; the
-alternative is a scratch repository with a copy of `ci.yml` and a ruleset
-requiring those checks, which a person with rights to create one has to set
-up. Either way:
+**Required checks.** When the runs above were made, `main` had no branch
+protection and no rulesets, so no check was required, and how a required
+check treats a cancelled run was not tested. Since 2026-12-17 `main`
+requires one check, `ci-gate` (`docs/CI_CHANGE_AWARE.md`, "Required"). It
+runs with `if: always()`, so a cancelled run still reports a failed
+`ci-gate` for its commit. That is the case to watch: the pull request's
+head must end with a passing gate from a later run of the same commit, not
+keep the failed one. No scratch repository or policy change is needed to
+test it any more. On any pull request:
 
-1. Push A, then B while A's run is in progress. A's run is cancelled; the
-   pull request's required checks should be B's and should pass when B's
-   run does.
+1. Push A, then B while A's run is in progress. A's run is cancelled, and
+   its `ci-gate` should fail on A only; the pull request's required check
+   should be B's and should pass when B's run does.
 2. Close and reopen the pull request while B's run is in progress. B's own
    run is cancelled by the reopen's run of the same commit; the required
-   checks should wait for that run and pass with it, not stay cancelled.
-3. Re-run a cancelled run of the head and record that its results satisfy
-   the required checks under the same names.
+   `ci-gate` should take the result of the reopen's run and pass with it,
+   not stay failed.
+3. Re-run a cancelled run of the head and record that its `ci-gate`
+   replaces the failed one under the same name and satisfies the
+   requirement.
 
 **A measured saving over many pull requests.** The figure above is one
 cancellation, estimated against one full run of another commit.

@@ -144,7 +144,8 @@ committed.
   48225588980 is one: its head changed only this page.
 - **Check names change,** for example from `wheels (cp, ubuntu-24.04,
   x86_64, 2_28)` and `test (cp, ubuntu-24.04, 3.13)` to `cp ubuntu-24.04 /
-  wheels` and `cp ubuntu-24.04 / test (3.13)`. No check is required
+  wheels` and `cp ubuntu-24.04 / test (3.13)`. No check was required
+  then, and the one required since, `ci-gate`, belongs to `ci.yml`
   (`docs/CI_CHANGE_AWARE.md`), so nothing gates on the old names, but a
   comparison with #434's baseline has to map one set onto the other.
 - **A failing abi3 job does not fail the run.** A throwaway manual run,

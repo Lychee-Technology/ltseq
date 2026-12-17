@@ -26,9 +26,10 @@ measured. Two decisions also sit outside this issue's guardrails:
   `build-and-test (3.13, 0)` … `(3.13, 3)` plus a merge job). If `main`'s
   protection requires the current names, a sharded workflow would need the
   required checks changed, which #433's guardrails reserve for the owner.
-  Whether any check is required is unknown: #434's collection read no
-  rulesets, and classic protection answered 404, which GitHub also returns
-  to a token without admin rights (`docs/CI_BASELINE.md`).
+  When this page was written it was unknown whether any check was
+  required. Since 2026-12-17 only `ci-gate` is
+  (`docs/CI_CHANGE_AWARE.md`), so sharded jobs need no ruleset change as
+  long as the gate's `needs` and `--expect` lists name them.
 - **Runner minutes.** #434 proposes, as a target, no increase in runner
   minutes per pull-request run. Sharding cannot meet it: every shard job
   repeats the fixed setup. Whether the wall-clock gain is worth those
