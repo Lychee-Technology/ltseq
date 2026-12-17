@@ -14,7 +14,7 @@ filtered: LTSeq = t.filter(lambda r: r.id > 0)
 nested_filtered: LTSeq = t.filter(lambda r: r.prod.name == "alpha")
 selected: LTSeq = t.select(lambda r: [r.id, r.value])
 derived: LTSeq = t.derive(double=lambda r: r.value * 2)
-first_match: LTSeq | None = t.search_first(lambda r: r.id == 1)
+first_match: LTSeq = t.search_first(lambda r: r.id == 1)
 
 grouped = t.group_by("id")
 groupby_obj: GroupBy = grouped

@@ -44,10 +44,9 @@ from .base import (
 )
 from .core_types import BinOpExpr, LiteralExpr, UnaryOpExpr
 from .lookup_expr import LookupExpr
-from .accessors import StringAccessor, TemporalAccessor
-from .types import CallExpr, ColumnExpr, WindowExpr
+from .types import CallExpr, ColumnExpr
 from .proxy import NestedSchemaProxy, SchemaProxy
-from .transforms import _lambda_to_expr
+from .transforms import _lambda_to_expr, _transform_lambda_for_none_checks
 
 __all__ = [
     "Expr",
@@ -56,10 +55,7 @@ __all__ = [
     "BinOpExpr",
     "UnaryOpExpr",
     "CallExpr",
-    "WindowExpr",
     "LookupExpr",
-    "StringAccessor",
-    "TemporalAccessor",
     "SchemaProxy",
     "NestedSchemaProxy",
     "if_else",
@@ -104,4 +100,5 @@ __all__ = [
     "covar",
     "concat_agg",
     "_lambda_to_expr",
+    "_transform_lambda_for_none_checks",
 ]

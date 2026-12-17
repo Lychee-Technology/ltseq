@@ -1,9 +1,9 @@
-from typing import TYPE_CHECKING, Callable, Literal
+from typing import TYPE_CHECKING, Callable
+
+from ._typing import JoinHow
 
 if TYPE_CHECKING:
     from .core import LTSeq
-
-JoinHow = Literal["inner", "left", "right", "full"]
 
 
 class LinkedTable:

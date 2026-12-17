@@ -18,8 +18,11 @@ use crate::types::{dict_to_py_expr, PyExpr};
 /// What a cast from one Arrow type to another can lose, named as the
 /// `CastClass` variant.
 #[pyfunction]
-pub(crate) fn _cast_class(from: PyArrowType<DataType>, to: PyArrowType<DataType>) -> String {
-    format!("{:?}", cast_class(&from.0, &to.0))
+pub(crate) fn _cast_class(
+    from_type: PyArrowType<DataType>,
+    to_type: PyArrowType<DataType>,
+) -> String {
+    format!("{:?}", cast_class(&from_type.0, &to_type.0))
 }
 
 /// Whether an Arrow type holds a literal, given as the Python literal
@@ -29,7 +32,7 @@ pub(crate) fn _cast_class(from: PyArrowType<DataType>, to: PyArrowType<DataType>
 #[pyfunction]
 pub(crate) fn _holds<'py>(
     py: Python<'py>,
-    to: PyArrowType<DataType>,
+    to_type: PyArrowType<DataType>,
     literal: &Bound<'py, PyDict>,
 ) -> PyResult<(String, Option<Bound<'py, PyAny>>, Option<String>)> {
     // Anything but a literal may be deep: it drops on a guarded stack.
@@ -47,7 +50,7 @@ pub(crate) fn _holds<'py>(
             .to_data()
             .into_pyarrow(py)
     };
-    Ok(match holds(&to.0, &value) {
+    Ok(match holds(&to_type.0, &value) {
         Holding::Exactly(held) => ("Exactly".into(), Some(array(held)?), None),
         Holding::Not(Placement::Between(floor)) => ("Between".into(), Some(array(floor)?), None),
         Holding::Not(Placement::Beyond(side)) => {

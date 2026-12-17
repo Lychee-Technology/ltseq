@@ -1,0 +1,336 @@
+"""The shipped `.pyi` stubs declare what the package has (#146).
+
+Two interfaces, checked apart because their names need not agree (the
+facade's `how` is the extension's `join_type`):
+
+- the public API. `test_api_reference.py` holds every public name and
+  signature to the stubs, with the deliberate differences in `api.toml`. Here:
+  the private and internal declarations that page leaves out, and the names
+  the stubs used to declare and the package never had.
+- the native extension, `ltseq_core`: every name, parameter, default and
+  static or instance method, in both directions, with no exception allowed.
+
+`tools/api_reference.py` does the comparing. The package tested is the one
+that is imported: the checkout's build in CI, the wheel in the release
+workflow. What a checker makes of the same calls is in
+`py-ltseq/typecheck_tests/`.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import importlib.util
+import inspect
+import sys
+from pathlib import Path
+
+import pytest
+
+import ltseq
+from ltseq import LTSeq, ltseq_core, when
+from ltseq.expr import ColumnExpr
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PACKAGE = Path(ltseq.__file__).resolve().parent
+
+_spec = importlib.util.spec_from_file_location("stub_parity_api_reference", REPO_ROOT / "tools" / "api_reference.py")
+api_reference = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = api_reference
+_spec.loader.exec_module(api_reference)
+
+CONFIG = api_reference.load_config()
+STUBS = api_reference.load_stubs(PACKAGE)
+Kind = api_reference.Kind
+
+
+# --------------------------------------------------------------------------
+# What is installed
+
+
+def test_the_installed_package_ships_every_stub():
+    """A wheel without its stubs or `py.typed` would type as `Any` and fail nothing else."""
+    assert (PACKAGE / "py.typed").is_file()
+    assert set(STUBS) == {
+        "ltseq",
+        "ltseq.aggregation",
+        "ltseq.cursor",
+        "ltseq.exceptions",
+        "ltseq.expr",
+        "ltseq.expr.accessors",
+        "ltseq.expr.base",
+        "ltseq.expr.core_types",
+        "ltseq.expr.lookup_expr",
+        "ltseq.expr.proxy",
+        "ltseq.expr.types",
+        "ltseq.grouping.nested_table",
+        "ltseq.linking",
+        "ltseq.ltseq_core",
+        "ltseq.partitioning",
+    }
+
+
+def test_the_stubs_and_the_extension_come_from_one_package():
+    assert Path(ltseq_core.__file__).resolve().parent == PACKAGE
+
+
+# --------------------------------------------------------------------------
+# The native extension
+
+
+def test_native_stub_matches_the_extension():
+    assert [f"{m.member}: {m.detail}" for m in api_reference.native_mismatches(STUBS)] == []
+
+
+def _native_calls() -> dict[str, tuple[object, list]]:
+    """Each native function and bound method that takes arguments, with its stub's parameters."""
+    stub = STUBS[api_reference.NATIVE_MODULE]
+    table = ltseq_core.LTSeqTable()
+    found = {name: (getattr(ltseq_core, name), d) for name, d in stub.functions.items()}
+    for name, d in stub.classes["LTSeqTable"].members.items():
+        if name != "__new__":
+            found[f"LTSeqTable.{name}"] = (getattr(table, name), d)
+    calls = {name: (function, api_reference.stub_parameters(d.node, drop_first=True))
+             for name, (function, d) in found.items()}
+    return {name: call for name, call in sorted(calls.items()) if call[1]}
+
+
+NATIVE_CALLS = _native_calls()
+
+
+def _binding_error(function, names: list[str]) -> str | None:
+    """Why the extension refuses these argument names, or None when it binds them.
+
+    Every argument is a bare `object()`, which no parameter converts, so a call
+    whose names bind fails on a value and runs nothing.
+    """
+    try:
+        function(**{name: object() for name in names})
+    except TypeError as e:
+        message = str(e)
+        return message if "keyword argument" in message or "required positional argument" in message else None
+    except (AttributeError, ValueError):
+        return None
+    return None
+
+
+@pytest.mark.parametrize("name", NATIVE_CALLS)
+def test_native_calls_bind_by_the_stubs_names(name):
+    """PyO3's own argument binding, not the signature text it prints, accepts what the stub says."""
+    function, params = NATIVE_CALLS[name]
+    every = [p for p, _, _ in params]
+    required = [p for p, _, has_default in params if not has_default]
+    assert _binding_error(function, every) is None
+    if required:
+        assert _binding_error(function, required) is None
+    for left_out in required:
+        assert _binding_error(function, [p for p in every if p != left_out]), f"{left_out} is not required"
+    assert _binding_error(function, [*every, "no_such_parameter"])
+
+
+def test_the_cursor_has_no_constructor():
+    """Its stub declares none; a cursor comes from `scan_csv` or `scan_parquet`."""
+    with pytest.raises(TypeError, match="cannot create"):
+        ltseq_core.LTSeqCursor()
+
+
+# Each drift #146 reported, put back into the stub: the check must name it.
+DRIFT = [
+    ("def slice(self, offset: int, length: int | None)", "def slice(self, offset: int = ..., length: int | None = ...)",
+     ("LTSeqTable.slice", "signature")),
+    ("def search_first(self, expr_dict:", "def search_first(self, predicate:", ("LTSeqTable.search_first", "signature")),
+    ("group_expr: dict[str, Any] | None, agg_dict: dict[str, dict[str, Any]]",
+     "agg_dict: dict[str, dict[str, Any]], group_expr: dict[str, Any] | None", ("LTSeqTable.agg", "signature")),
+    ("    @staticmethod\n    def from_parquet(path", "    @classmethod\n    def from_parquet(cls, path",
+     ("LTSeqTable.from_parquet", "kind")),
+    ("    @staticmethod\n    def from_parquet(path", "    def from_parquet(self, path", ("LTSeqTable.from_parquet", "kind")),
+    ("    def explain_plan(self)", "    def explain(self)", ("LTSeqTable.explain_plan", "missing-in-stub")),
+    ("    def rvs(self)", "    def drop_columns(self, cols: list[str]) -> LTSeqTable: ...\n    def rvs(self)",
+     ("LTSeqTable.drop_columns", "stub-only")),
+    ("def from_csv(path: str, has_header: bool = True)", "def from_csv(path: str, has_header: bool = False)",
+     ("LTSeqTable.from_csv", "default")),
+    ("def from_csv(path: str, has_header: bool = True)", "def from_csv(path: str, has_header: bool = ...)",
+     ("LTSeqTable.from_csv", "default")),
+    ("avoid: list[str] = ...", "avoid: list[str] = []", ("LTSeqTable.group_id", "default")),
+    ("    def __new__(cls) -> LTSeqTable: ...", "    def __new__(cls, path: str) -> LTSeqTable: ...",
+     ("LTSeqTable.__new__", "signature")),
+    ("class LTSeqCursor:", "class LTSeqCursor:\n    def __init__(self) -> None: ...", ("LTSeqCursor.__new__", "signature")),
+    ("class LTSeqCursor:", "class Cursor:", ("LTSeqCursor", "no-stub-class")),
+    ("class LTSeqCursor:", "class Cursor: ...\n\n\nclass LTSeqCursor:", ("Cursor", "stub-only")),
+    ("def _engine_config()", "def _engine()", ("_engine_config", "missing-in-stub")),
+    ("def _engine_config()", "def _engine()", ("_engine", "stub-only")),
+]
+
+
+@pytest.mark.parametrize("now, drifted, expected", DRIFT, ids=[f"{m}-{k}-{i}" for i, (_, _, (m, k)) in enumerate(DRIFT)])
+def test_the_native_check_catches_drift(tmp_path, now, drifted, expected):
+    source = (PACKAGE / "ltseq_core.pyi").read_text(encoding="utf-8")
+    assert source.count(now) == 1
+    package = tmp_path / "ltseq"
+    package.mkdir()
+    (package / "ltseq_core.pyi").write_text(source.replace(now, drifted), encoding="utf-8")
+    found = {(m.member, m.kind) for m in api_reference.native_mismatches(api_reference.load_stubs(package))}
+    assert expected in found
+
+
+def test_the_native_check_does_not_pass_an_unreadable_signature():
+    """A method PyO3 prints no signature for would otherwise compare as equal."""
+
+    class Opaque:
+        __signature__ = 1  # not a signature: `inspect.signature` raises
+
+        def __call__(self): ...
+
+    stub = api_reference._collect_defs(ast.parse("def f(x): ...").body, in_class=False)["f"]
+    assert api_reference.compare_member("f", Kind.FUNCTION, Opaque(), stub) == []
+    [found] = api_reference._compare_native("f", Kind.FUNCTION, Opaque(), stub)
+    assert found.detail == "the extension gives no signature to compare"
+
+
+# --------------------------------------------------------------------------
+# The Python modules' stubs
+
+# Declared for a checker, absent at run time.
+TYPING_ONLY = {
+    "ltseq.expr.accessors.DateDiffUnit": "the alias `dt.diff`'s unit is annotated with",
+    "ltseq.expr.proxy._SchemaAttr": "types `r.<alias>.<column>`; at run time `r.<name>` is a `ColumnExpr` or a proxy",
+}
+
+
+def _python_stub_problems() -> dict[str, str]:
+    """Every function, class, method and property of the Python stubs, private ones included,
+    against the module it describes. An attribute set in `__init__`, such as `BinOpExpr.op`, is
+    not on the class and is not compared."""
+    caught = {(d["namespace"], d["name"]) for d in CONFIG["dynamic"]}
+    problems: dict[str, str] = {}
+    for module_name, stub in STUBS.items():
+        if module_name == api_reference.NATIVE_MODULE:
+            continue
+        module = importlib.import_module(module_name)
+        if module_name not in ("ltseq", "ltseq.expr"):  # those two are on the reference page
+            problems |= {m.member: m.detail for m in api_reference.compare_exports(module_name, module, stub)}
+        for name, declared in stub.functions.items():
+            qualname = f"{module_name}.{name}"
+            if not hasattr(module, name):
+                problems[qualname] = "absent at run time"
+                continue
+            found = api_reference.compare_member(qualname, Kind.FUNCTION, getattr(module, name), declared)
+            problems |= {m.member: m.detail for m in found}
+        for class_name, klass in stub.classes.items():
+            cls = getattr(module, class_name, None)
+            if cls is None:
+                problems[f"{module_name}.{class_name}"] = "absent at run time"
+                continue
+            for name, declared in klass.members.items():
+                qualname = f"{module_name}.{class_name}.{name}"
+                raw = inspect.getattr_static(cls, name, None)
+                if raw is None:
+                    if (class_name, name) not in caught:
+                        problems[qualname] = "absent at run time"
+                    continue
+                kinds = {property: Kind.PROPERTY, classmethod: Kind.CLASSMETHOD, staticmethod: Kind.STATICMETHOD}
+                found = api_reference.compare_member(
+                    qualname, kinds.get(type(raw), Kind.METHOD), getattr(cls, name), declared
+                )
+                problems |= {m.member: m.detail for m in found}
+    return problems
+
+
+def test_every_declaration_of_the_python_stubs_exists():
+    problems = _python_stub_problems()
+    assert {k: v for k, v in problems.items() if k not in TYPING_ONLY} == {}
+    assert set(TYPING_ONLY) <= set(problems), "an exception is gone: remove it from TYPING_ONLY"
+
+
+def test_the_python_check_catches_a_ghost(monkeypatch):
+    ghost = ast.parse("class GroupBy:\n    def stateful_scan(self): ...\ndef gone(): ...\nclass Gone: ...\n")
+    stub = STUBS["ltseq.aggregation"]
+    members = api_reference._collect_defs(ghost.body[0].body, in_class=True)
+    monkeypatch.setitem(stub.classes["GroupBy"].members, "stateful_scan", members["stateful_scan"])
+    monkeypatch.setitem(stub.functions, "gone", api_reference._collect_defs(ghost.body, in_class=False)["gone"])
+    monkeypatch.setitem(stub.classes, "Gone", api_reference.StubClass("Gone", stub.name, [], {}))
+    assert {"ltseq.aggregation.GroupBy.stateful_scan", "ltseq.aggregation.gone", "ltseq.aggregation.Gone"} <= set(
+        _python_stub_problems()
+    )
+
+
+@pytest.mark.parametrize(
+    "source, importable",
+    [
+        ("from .cursor import Cursor\n", set()),  # private to the stub (PEP 484)
+        ("from .cursor import Cursor as Cursor\n", {"Cursor"}),
+        ("from .cursor import Cursor\n__all__ = ['Cursor']\n", {"Cursor"}),
+        ("JoinHow = str\n_Private = str\n", {"JoinHow"}),
+        ("__version__: str\nlimit: int\n", {"limit"}),
+        ("def f(): ...\nclass C: ...\ndef _g(): ...\n", {"f", "C"}),
+    ],
+)
+def test_a_stubs_importable_names(source, importable):
+    assert api_reference._importable(ast.parse(source)) == importable
+
+
+def test_the_export_check_catches_both_directions(tmp_path):
+    package = tmp_path / "fake"
+    package.mkdir()
+    (package / "__init__.pyi").write_text("from .a import kept, ghost\nAlias = int\n__all__ = ['kept', 'ghost']\n")
+    stub = api_reference.load_stubs(package)["fake"]
+    module = type(ast)("fake")
+    module.kept = module.new = 1
+    module.__all__ = ["kept", "new"]
+    found = {(m.member, m.kind) for m in api_reference.compare_exports("fake", module, stub)}
+    assert found == {("fake.ghost", "stub-export"), ("fake.Alias", "stub-export"), ("fake.new", "runtime-export")}
+
+
+# --------------------------------------------------------------------------
+# What #146 reported, at run time
+
+
+GHOST_EXPORTS = ["gcd", "lcm", "factorial", "str_char", "char", "concat_ws", "LiteralExpr", "LookupExpr", "Cursor",
+                 "SQLPartitionedTable", "NestedSchemaProxy"]
+
+
+@pytest.mark.parametrize("name", GHOST_EXPORTS)
+def test_ghost_exports_stay_out_of_both_sides(name):
+    """The stub lost these names; the package does not gain them (#146)."""
+    assert not hasattr(ltseq, name)
+    assert name not in STUBS["ltseq"].names
+
+
+def test_stateful_scan_is_gone_from_both_sides():
+    assert not hasattr(LTSeq, "stateful_scan")
+    assert "stateful_scan" not in STUBS["ltseq"].classes["LTSeq"].members
+
+
+@pytest.mark.parametrize("name", ["var", "median", "first", "last"])
+def test_undeclared_rolling_aggregates_are_refused(name):
+    assert name not in STUBS["ltseq.expr.types"].classes["CallExpr"].members
+    t = LTSeq.from_dict({"k": [1, 2, 3], "v": [1.0, 2.0, 4.0]}).sort("k")
+    with pytest.raises(ValueError):
+        t.derive(out=lambda r: getattr(r.v.rolling(2), name)()).to_dicts()
+
+
+def test_search_first_returns_an_empty_table_when_no_row_matches():
+    t = LTSeq.from_dict({"k": [1, 2, 3], "v": [10, 20, 30]}).sort("k")
+    assert t.search_first(lambda r: r.v > 15).to_dicts() == [{"k": 2, "v": 20}]
+    missing = t.search_first(lambda r: r.v > 99)
+    assert isinstance(missing, LTSeq)
+    assert (missing.count(), missing.columns) == (0, ["k", "v"])
+    # The inline annotation says so too.
+    assert inspect.signature(LTSeq.search_first).return_annotation == "LTSeq"
+
+
+def test_calls_the_stub_refuses_raise():
+    """`WhenChain.then` and `ColumnExpr.over` are declared to take `Never`: no call is valid."""
+    with pytest.raises(TypeError, match="already received its value"):
+        when(ColumnExpr("v") > 1, "a").then("b")
+    with pytest.raises(ValueError, match="only for window expressions"):
+        ColumnExpr("v").over(partition_by="g")
+
+
+def test_both_when_spellings_give_the_same_result():
+    t = LTSeq.from_dict({"k": [1, 2, 3], "v": [1, 2, 3]}).sort("k")
+    rows = t.derive(
+        a=lambda r: when(r.v > 2, "high").when(r.v > 1, "mid").otherwise("low"),
+        b=lambda r: when(r.v > 2).then("high").when(r.v > 1).then("mid").otherwise("low"),
+    ).to_dicts()
+    assert [row["a"] for row in rows] == [row["b"] for row in rows] == ["low", "mid", "high"]
