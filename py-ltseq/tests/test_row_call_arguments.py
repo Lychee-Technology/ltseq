@@ -177,3 +177,92 @@ def test_engine_refuses_an_extra_argument_to_a_free_function(t):
     ):
         with pytest.raises(ValueError, match=message):
             t._inner.derive({"o": call})
+
+
+# `between` and `pct_change` write their receiver more than once, so they pin
+# each rand() in it to one draw (#298). Pinning replaced every math_rand call
+# by a draw, receiver and arguments dropped, before the engine could refuse
+# it (R1-F1 of #541's review): `r.a.math_rand(42).between(0, 1)` gave True.
+def _free_rand(*args, **kwargs):
+    from ltseq.expr.base import Expr
+    from ltseq.expr.types import CallExpr
+
+    return CallExpr(
+        "math_rand",
+        tuple(Expr._coerce(a) for a in args),
+        {k: Expr._coerce(v) for k, v in kwargs.items()},
+        on=None,
+    )
+
+
+PINNED_REFUSED = [
+    (lambda r: r.a.math_rand(), r"math_rand\(\) is a function, not a method"),
+    (lambda r: r.a.math_rand(42), r"math_rand\(\) is a function, not a method"),
+    (lambda r: r.a.math_rand(seed=1), r"math_rand\(\) is a function, not a method"),
+    (lambda r: _free_rand(42), r"math_rand\(\) takes no positional arguments, got 1"),
+    (lambda r: _free_rand(seed=1), r"math_rand\(\) got an unexpected keyword argument 'seed'"),
+    # Nested in the pinned receiver, beside a valid rand().
+    (lambda r: (r.a + r.a.math_rand(42)) * 2, r"math_rand\(\) is a function, not a method"),
+    (lambda r: rand() + _free_rand(42), r"math_rand\(\) takes no positional arguments, got 1"),
+    (lambda r: if_else(r.a > 1, r.b.math_rand(), rand()), r"math_rand\(\) is a function, not a method"),
+]
+PINNED_IDS = [
+    "r.a.math_rand()", "r.a.math_rand(42)", "r.a.math_rand(seed=1)", "math_rand(42)",
+    "math_rand(seed=1)", "(r.a + r.a.math_rand(42)) * 2", "rand() + math_rand(42)",
+    "if_else(r.a > 1, r.b.math_rand(), rand())",
+]
+PINNING = [
+    pytest.param(lambda x: x.between(0, 1), id="between"),
+    pytest.param(lambda x: x.pct_change(), id="pct_change"),
+]
+
+
+@pytest.mark.parametrize("pin", PINNING)
+@pytest.mark.parametrize("receiver, message", [pytest.param(*c, id=i) for c, i in zip(PINNED_REFUSED, PINNED_IDS)])
+def test_pinning_keeps_what_a_math_rand_call_is_given(t, pin, receiver, message):
+    t = t.sort("a")
+    with pytest.raises(ValueError, match=message):
+        t.derive(o=lambda r: pin(receiver(r))).to_dicts()
+    with pytest.raises(ValueError, match=message):
+        t.filter(lambda r: pin(receiver(r)).is_null() | pin(receiver(r)).is_not_null()).to_dicts()
+
+
+def _draw_calls(serialized):
+    """The math_rand nodes of a serialized expression."""
+    if isinstance(serialized, list):
+        return [n for v in serialized for n in _draw_calls(v)]
+    if not isinstance(serialized, dict) or serialized.get("type") == "Literal":
+        return []
+    own = [serialized] if serialized.get("type") == "Call" and serialized.get("func") == "math_rand" else []
+    return own + [n for v in serialized.values() for n in _draw_calls(v)]
+
+
+@pytest.mark.parametrize("pin, copies", [
+    pytest.param(lambda x: x.between(0, 1), 2, id="between"),
+    pytest.param(lambda x: x.pct_change(), 3, id="pct_change"),
+])
+def test_pinning_still_gives_rand_one_draw(pin, copies):
+    """A valid rand() in the pinned receiver is one draw in every copy; a
+    malformed math_rand beside it is kept as written, receiver and argument."""
+    from ltseq.expr.proxy import SchemaProxy
+
+    r = SchemaProxy({"a": "Int64"})
+    one = _draw_calls(pin(rand() * 2).serialize())
+    assert len(one) == copies and len({n["draw"] for n in one}) == 1
+    two = _draw_calls(pin(rand() + rand()).serialize())
+    assert len(two) == 2 * copies and len({n["draw"] for n in two}) == 2
+
+    mixed = _draw_calls(pin(rand() + r.a.math_rand(42)).serialize())
+    pinned = [n for n in mixed if "draw" in n]
+    kept = [n for n in mixed if "draw" not in n]
+    assert len(pinned) == copies and len({n["draw"] for n in pinned}) == 1
+    assert len(kept) == copies
+    for n in kept:
+        assert n["on"] == {"type": "Column", "name": "a"}
+        assert [a["value"] for a in n["args"]] == [42]
+
+
+def test_pinned_rand_keeps_its_results(t):
+    """rand() in [0, 1) is always between 0 and 1, read once or three times."""
+    assert _out(t, "rand().between(0, 1)") is True
+    assert _out(t, "(rand() * 0).between(0, 0)") is True
