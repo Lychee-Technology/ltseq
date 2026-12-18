@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 // Module declarations - Organized for better maintainability
 pub(crate) mod arrow_ffi; // Arrow C Data Interface boundary with pyarrow (issue #143)
-mod call_args; // Binding of window and aggregate call arguments (issue #536)
+mod call_args; // Binding of call arguments (issues #536, #541)
 pub(crate) mod cursor; // Streaming cursor for lazy iteration
 pub(crate) mod engine; // DataFusion session and Tokio runtime
 mod error;

@@ -77,11 +77,22 @@ def _nodes(value: Any) -> Iterable[dict]:
             yield item
 
 
-def _holds_draw(value: Any) -> bool:
-    return any(
-        node.get("type") == "Call" and node.get("func") == _RAND
-        for node in _nodes(value)
+def _is_draw(node: dict) -> bool:
+    """Whether a node is ``rand()``. Only the free function with no argument
+    is one: staging any other ``math_rand`` call would drop what it is called
+    on or with, such as the ``r.a`` of ``r.a.math_rand()``, which the engine
+    refuses instead (#541)."""
+    return (
+        node.get("type") == "Call"
+        and node.get("func") == _RAND
+        and node.get("on") is None
+        and not node.get("args")
+        and not node.get("kwargs")
     )
+
+
+def _holds_draw(value: Any) -> bool:
+    return any(_is_draw(node) for node in _nodes(value))
 
 
 # Group-dialect nodes naming the column they read in ``column`` (R3-F1 of
@@ -133,7 +144,7 @@ def stage_draws(
             return [rewrite(v) for v in value]
         if not isinstance(value, dict) or value.get("type") == "Literal":
             return value
-        if value.get("type") == "Call" and value.get("func") == _RAND:
+        if _is_draw(value):
             draw = value.get("draw")
             if draw is None:
                 return {"type": "Column", "name": fresh()}
