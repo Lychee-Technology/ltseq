@@ -666,9 +666,16 @@ class TransformMixin(LookupMixin, LTSeqLike):
         The column keys become the declared order (``sort_keys``). Every call
         that returns rows returns them in that order, whatever filters,
         derives or windows follow the sort. The order of rows tied on every
-        key holds where the sorted table is read directly and after a
-        ``filter`` or ``select``; a ``derive`` that computes a column, or a
-        window, after the sort may still reorder such rows among themselves.
+        key, and the values of windows that read it, hold where the sorted
+        table is read directly; through ``filter``, ``select`` and computed
+        ``derive`` steps; and through windows over the table's order
+        (``shift``, ``cum_sum``, ...) taken straight after the sort or after
+        filters, up to a ``select`` or a read. Elsewhere such rows may be
+        read and returned in another order among themselves (#562): by a
+        window with ``partition_by`` or its own ``order_by``, and, on more
+        than one partition, by a window after a computed ``derive`` or a
+        ``filter`` or ``derive`` after a window. To depend on their order
+        there, add a tie-breaking key such as a row index column.
 
         Computed keys (e.g. ``lambda r: r.a * 2``) sort the data physically
         but cannot be tracked as declared order: sort metadata truncates at

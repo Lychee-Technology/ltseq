@@ -75,14 +75,20 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 
 ### Order of rows tied on every sort key
 
-- **Affects:** `sort` followed by a computed `derive` or a window.
-- **Precondition:** rows equal on every sort key.
-- **Behavior:** the sort is stable, and its tie order holds where the sorted table is read directly and after a `filter` or `select`. Whether it also holds after a computed `derive` or a window is stated two ways: the `sort()` docstring says such a step may still reorder tied rows, while the CHANGELOG entry of #273 says the tie order holds through a later `derive`, `filter`, window and read. A probe on `e5ca1f0` (20,000 rows, 21 key values, 1, 2 and 16 partitions, batch sizes 7 and 8192) found the order held through each; `test_sort_order.py` covers the read and filter cases.
-- **Workaround:** to depend on the order of tied rows after a derive or window, add a tie-breaking key such as a row index column.
-- **Class:** defect (documentation): the docstring and the CHANGELOG disagree. Until they are reconciled, with a test for the stronger statement, this page promises only what both say.
-- **Owner:** #327.
-- **Evidence:** the `sort()` docstring, the CHANGELOG (Unreleased → Fixed, #273), `test_sort_order.py`.
-- **Checked:** `e5ca1f0`, 2026-12-13.
+- **Affects:** `sort` followed by a window with `partition_by` or with its own `order_by`; on more than one partition, `sort` followed by a window after a computed `derive`, or by a `filter` or computed `derive` after a window; and any `.over(order_by=...)` whose `order_by` values tie.
+- **Precondition:** rows equal on every sort key, or on a window's `order_by`.
+- **Behavior:** the sort is stable, and its tie order, with the values of the windows that read it, holds where the sorted table is read directly; through `filter`, `select` and computed `derive` steps; and through windows over the table's order (`shift`, `cum_sum`, ...) taken straight after the sort or after filters, alone, side by side or one over another, up to a `select` or a read. Elsewhere tied rows can be read and returned in another order:
+  - A window with `partition_by` sorts again by its partition and the declared keys, unstably, at every partition count. After `sort("k")`, `shift(1, partition_by="g")` can read a tied row other than the one before it in input order (21 rows on one partition were enough), and the rows come back with each run of ties grouped by `g`; `row_number().over(partition_by="g")` likewise.
+  - A window with its own `order_by` returns tied rows in that window's order, and a window over the table's order in a later `derive` reads them in it.
+  - On more than one partition, once the sorted rows span several batches, DataFusion splits the stably sorted stream round-robin above a computed `derive` or a window and merges it back by the declared keys alone, which interleaves tied rows. Over `i = 0..7` and `k = i % 2` at 2 partitions and batch size 7, `sort("k").derive(y=lambda r: r.i + 1).derive(p=lambda r: r.i.shift(1))` returned `i = [0, 2, 4, 6, 1, 7, 3, 5]` and `p = 1` for `i = 7`, where the input order gives `[0, 2, 4, 6, 1, 3, 5, 7]` and `p = 5`. At the default batch size, 20,000 rows at 2 partitions do the same.
+  - Rows tied on a window's own `order_by` are numbered in any order even where the table's order is defined: on a table sorted by `i`, `row_number().over(order_by="v")` does not number tied `v` in `i` order.
+
+  In every case measured the rows still come back in the declared order, each once, and where the tests can reconstruct the order a `shift` or `row_number` read, it is key order with each run of ties in some order: the "unspecified ties" of contract §9.1, which allows them only where the input order is undefined.
+- **Workaround:** add a tie-breaking key, such as a row index column, to the sort and to a window's `order_by`.
+- **Class:** defect, **needs triage**: lost order and window values the contract (§9.1, §9.4) fixes otherwise, in workflows the CHANGELOG of #273 promised (a later derive, filter, window and read). #562 found it while reconciling the `sort()` docstring with that entry and escalates it under #321 (G1, conditional P0). The docstring and the CHANGELOG now state only what the tests verify, which narrows #273's promise; this entry records the gap as a blocker, not as an accepted limitation. Whether to fix it before the release candidate or to accept the narrower statement is the owner's decision.
+- **Owner:** #321 (G1), escalated by #562; a fix needs an issue of its own.
+- **Evidence:** `test_sort_tie_order.py`: an oracle independent of the implementation (stable order by an explicit position comparison, window values computed from it) over 1, 2 and 16 partitions, batch sizes 7 and 8192, one batch, several batches and several Parquet files, and three orders (ascending, descending with NULL first, two keys of mixed direction with NULL). What holds is asserted; each case above is an `xfail`, with the weaker guarantee asserted beside it. The probe on `e5ca1f0` that this entry cited before, which found the order held, did not record its pipelines; each step this module takes alone straight after the sort, other than a window with `partition_by` or its own `order_by`, holds here too.
+- **Checked:** `763eeaa`, 2026-12-18.
 
 ### File writers
 
