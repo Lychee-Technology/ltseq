@@ -43,10 +43,16 @@ oracle's row by row; and the values of a window that read reordered ties
 (`shift`, `cum_sum`, `row_number`) those of one order of the rows it read
 that keeps the declared order with each run of ties in some order, found
 from the `shift`'s predecessors, per partition, and the cumulative sums,
-also where a later filter dropped some of the rows it read. Tests on
+also where a later filter dropped some of the rows it read. For
+`row_number().over(order_by="v")` over a table sorted by a unique column:
+every row once, in table order, numbered 1 to N in ascending `v`. Tests on
 results built by hand show that these checks refuse what the guarantee
 does not admit (a predecessor of another partition, a NULL or impossible
-window value).
+window value, numbers out of `v`'s order).
+
+Every expected failure is the one marker `LOSES_TIES`, which expects
+`TieOrderLost` alone; `test_every_expected_failure_is_lost_tie_order`
+reads this module's code and refuses any other `xfail` or `skip`.
 
 The `xfail` markers are not strict: the failures were the same on every run
 measured, but they come from DataFusion's scheduling of the split and its
@@ -56,7 +62,10 @@ unstable sort, not from anything LTSeq fixes.
 from __future__ import annotations
 
 import functools
+import io
 import random
+import sys
+import tokenize
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -380,6 +389,19 @@ class TieOrderLost(AssertionError):
     reported as a failure."""
 
 
+# The one expected failure of this module: every test that loses the tie
+# order carries it, statically or through `request.applymarker`, and
+# `test_every_expected_failure_is_lost_tie_order` refuses any other `xfail`.
+LOSES_TIES = pytest.mark.xfail(reason=ESCALATED, raises=TieOrderLost, strict=False)
+
+
+def same_as_oracle(what: str, got: list[dict], want: list[dict]) -> None:
+    """Called once the weaker guarantee holds: raise `TieOrderLost` unless
+    `got` is the oracle's result `want`."""
+    if got != want:
+        raise TieOrderLost(f"{what}: rows or window values not in the input's tie order")
+
+
 # --- the weaker guarantee that holds where ties are lost ---------------------
 #
 # Each check takes the rows a pipeline returned (`got`), the oracle's sorted
@@ -453,16 +475,16 @@ def read_order(got: list[dict], rows: list[dict], order: Order, part: str | None
     return out
 
 
-def numbered_in_some_order(got: list[dict], rows: list[dict], order: Order, part: str) -> None:
-    """A `row_number()` over `part`, the column `n` of `got`, numbers each
-    partition of `rows` (the oracle's) 1, 2, ... in the declared order, with
-    ties in some order."""
+def numbered_in_some_order(got: list[dict], rows: list[dict], order: Order, part: str | None) -> None:
+    """A `row_number()` over `part` (all of `rows` when None), the column `n`
+    of `got`, numbers each partition of `rows` (the oracle's) 1, 2, ... in
+    `order`, with ties in some order."""
     by_i = {row["i"]: row for row in rows}
     n_of = {row["i"]: row["n"] for row in got}
     assert len(n_of) == len(got) and set(n_of) == set(by_i), "not the oracle's rows"
     members: dict = {}
     for row in rows:
-        members.setdefault(row[part], []).append(row["i"])
+        members.setdefault(row[part] if part else None, []).append(row["i"])
     for key, ids in members.items():
         assert all(isinstance(n_of[i], int) for i in ids), f"partition {key} not numbered"
         seq = sorted(ids, key=lambda i: n_of[i])
@@ -623,8 +645,7 @@ def run_and_check(name: str, t: LTSeq, s: list[dict], order: Order) -> None:
     pipe = {**SPLIT_AND_MERGED, **OWN_ORDER}[name]
     got = layouts.plain_types(pipe.run(t).to_arrow()).to_pylist()
     check_some_tie_order(name, got, s, order)
-    if expected(got, pipe.columns) != expected(pipe.oracle(s), pipe.columns):
-        raise TieOrderLost(f"{name}: rows or window values not in the input's tie order")
+    same_as_oracle(name, expected(got, pipe.columns), expected(pipe.oracle(s), pipe.columns))
 
 
 @pytest.mark.parametrize("name", list(SPLIT_AND_MERGED) + list(OWN_ORDER))
@@ -636,13 +657,13 @@ def test_ties_through_windows_that_lose_them(
     at every layout, then the stronger statement, `xfail` (on `TieOrderLost`
     only) where they lose it."""
     if name in OWN_ORDER or splits_and_merges(partitions, batch_size):
-        request.applymarker(pytest.mark.xfail(reason=ESCALATED, raises=TieOrderLost, strict=False))
+        request.applymarker(LOSES_TIES)
     with pinned_engine(target_partitions=partitions, batch_size=batch_size):
         t, s, order = sorted_table(tmp_path, source, order_id)
         run_and_check(name, t, s, order)
 
 
-@pytest.mark.xfail(reason=ESCALATED, raises=TieOrderLost, strict=False)
+@LOSES_TIES
 @pytest.mark.parametrize("name", ["derive_then_window", "window_then_filter"])
 def test_split_and_merge_at_the_default_batch_size(name):
     """The split and merge is not about small batches: 20,000 rows at the
@@ -819,14 +840,113 @@ def test_read_in_some_order_refuses(edit, reason):
         read_in_some_order(edit(got), rows, K_ASC, "y")
 
 
-@pytest.mark.xfail(reason=ESCALATED + "; `.over(order_by=)` breaks its own ties", strict=False)
+# --- a window's own `order_by` over a table whose order is defined ----------
+
+BY_V = Order(("v",), (False,), (True,))
+
+
+def v_rows() -> list[dict]:
+    """40 rows in table order `i`, with three values of `v`, tied heavily."""
+    rng = random.Random(3)
+    return [{"i": i, "v": rng.randrange(3)} for i in range(40)]
+
+
+def o_row_number_by_v(rows: list[dict]) -> list[dict]:
+    """`row_number().over(order_by="v")` over `rows` in table order, ties
+    numbered in table order (the oracle's stable sort by `v`)."""
+    n_of = {row["i"]: n for n, row in enumerate(BY_V.stable(rows), start=1)}
+    return [{**row, "n": n_of[row["i"]]} for row in rows]
+
+
+def numbered_by_own_order(got: list[dict], rows: list[dict]) -> None:
+    """The weaker guarantee of `row_number().over(order_by="v")` over
+    `rows`, sorted by the unique `i`: every row once, in table order, with
+    its own `v`, and the numbers 1 to N in ascending `v`, ties numbered in
+    some order."""
+    pairs = [(row["i"], row["v"]) for row in rows]
+    assert [(row["i"], row["v"]) for row in got] == pairs, "not the table's rows in its order"
+    numbered_in_some_order(got, rows, BY_V, None)
+
+
+@LOSES_TIES
 def test_over_order_by_ties_follow_table_order():
     """Rows that tie on a window's `order_by`, over a table whose order is
     defined: contract §9.1 leaves their order unspecified only where the
-    input order is not, so `row_number` should number them in table order."""
-    rng = random.Random(3)
-    vs = [rng.randrange(3) for _ in range(40)]
-    t = LTSeq.from_dict({"i": list(range(40)), "v": vs}).sort("i")
-    out = t.derive(n=lambda r: row_number().over(order_by="v")).to_arrow()
-    want = {i: n for n, i in enumerate(sorted(range(40), key=lambda i: vs[i]), start=1)}
-    assert dict(zip(out.column("i").to_pylist(), out.column("n").to_pylist())) == want
+    input order is not, so `row_number` should number them in table order.
+    The weaker guarantee first, then `TieOrderLost` where ties are numbered
+    in another order."""
+    rows = v_rows()
+    t = LTSeq.from_arrow(pa.Table.from_pylist(rows)).sort("i")
+    got = layouts.plain_types(t.derive(n=lambda r: row_number().over(order_by="v")).to_arrow()).to_pylist()
+    numbered_by_own_order(got, rows)
+    same_as_oracle("row_number over its own order_by", got, o_row_number_by_v(rows))
+
+
+def test_numbered_by_own_order_admits_ties_in_another_order():
+    rows = v_rows()
+    want = o_row_number_by_v(rows)
+    numbered_by_own_order(want, rows)
+    position = {row["i"]: n for n, row in enumerate(ties_reversed(BY_V.stable(rows), BY_V))}
+    n_of = {row["i"]: n for n, row in enumerate(sorted(rows, key=lambda r: position[r["i"]]), start=1)}
+    reordered = [{**row, "n": n_of[row["i"]]} for row in rows]
+    assert reordered != want
+    numbered_by_own_order(reordered, rows)
+    with pytest.raises(TieOrderLost):
+        same_as_oracle("reordered", reordered, want)
+
+
+def swap_n(rows: list[dict], a: int, b: int) -> list[dict]:
+    n = {row["i"]: row["n"] for row in rows}
+    n[a], n[b] = n[b], n[a]
+    return [{**row, "n": n[row["i"]]} for row in rows]
+
+
+def first_with_v(rows: list[dict], v: int) -> int:
+    return next(row["i"] for row in rows if row["v"] == v)
+
+
+@pytest.mark.parametrize(
+    "edit,reason",
+    [
+        (lambda got: [{**row, "n": None} for row in got], "not numbered"),
+        # Two rows of unequal `v` swap numbers: not ascending `v`.
+        (lambda got: swap_n(got, first_with_v(got, 0), first_with_v(got, 2)), "out of order"),
+        (lambda got: [{**row, "n": row["n"] + 1} for row in got], "numbered wrong"),
+        (lambda got: change(got, first_with_v(got, 1), n=1), "numbered wrong"),
+        (lambda got: got[:-1], "not the table's rows"),
+        (lambda got: got + got[:1], "not the table's rows"),
+        (lambda got: got[1:] + got[:1], "not the table's rows"),
+        (lambda got: change(got, 5, v=99), "not the table's rows"),
+    ],
+)
+def test_numbered_by_own_order_refuses(edit, reason):
+    rows = v_rows()
+    got = o_row_number_by_v(rows)
+    numbered_by_own_order(got, rows)
+    with pytest.raises(AssertionError, match=reason) as raised:
+        numbered_by_own_order(edit(got), rows)
+    assert not isinstance(raised.value, TieOrderLost)
+
+
+# --- the expected failures ---------------------------------------------------
+
+
+def test_every_expected_failure_is_lost_tie_order():
+    """`LOSES_TIES` expects `TieOrderLost` alone, and is the only `xfail`
+    this module's code names: every expected failure, static, applied by
+    `request.applymarker` or given to a parameter, goes through it, so no
+    other failure of a test that loses the tie order is reported as
+    expected."""
+    assert LOSES_TIES.kwargs == {"reason": ESCALATED, "raises": TieOrderLost, "strict": False}
+    assert LOSES_TIES.args == ()
+    with open(__file__, encoding="utf-8") as f:
+        tokens = list(tokenize.generate_tokens(io.StringIO(f.read()).readline))
+    names = [(tok.start[0], tok.string) for tok in tokens if tok.type == tokenize.NAME]
+    xfails = [line for line, name in names if name in {"xfail", "skip", "skipif", "importorskip"}]
+    defined = [line for line, name in names if name == "LOSES_TIES"][0]
+    assert xfails == [defined], f"an xfail or skip other than LOSES_TIES, at lines {xfails}"
+    module = sys.modules[__name__]
+    for name in dir(module):
+        fn = getattr(module, name)
+        for mark in getattr(fn, "pytestmark", []) if name.startswith("test_") else []:
+            assert mark.name != "xfail" or mark is LOSES_TIES.mark, name
