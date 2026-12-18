@@ -792,7 +792,15 @@ def _pinned(value: Any) -> Any:
         pinned.partition_by = _pinned(value.partition_by)
         pinned.order_by = _pinned(value.order_by)
     elif isinstance(value, CallExpr):
-        if value.func == "math_rand":
+        # Only rand() itself is a draw. A math_rand call with a receiver or
+        # an argument keeps them, so the engine refuses it rather than
+        # reading a draw that dropped them (R1-F1 of #541's review).
+        if (
+            value.func == "math_rand"
+            and value.on is None
+            and not value.args
+            and not value.kwargs
+        ):
             return SharedDrawExpr()
         pinned.args = tuple(_pinned(a) for a in value.args)
         pinned.kwargs = {k: _pinned(v) for k, v in value.kwargs.items()}
