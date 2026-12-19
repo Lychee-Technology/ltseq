@@ -49,6 +49,7 @@ WORKLOADS = [
     "timeseries",
     "timeseries_tz",
     "timeseries_ns",
+    "timeseries_ns_unaligned",
     "partitioned",
     "fragmented",
     "small_10",
@@ -83,8 +84,12 @@ def build_table(workload: str, rows: int):
             "timeseries": ("us", None),
             "timeseries_tz": ("us", "America/New_York"),
             "timeseries_ns": ("ns", None),
+            "timeseries_ns_unaligned": ("ns", None),
         }[workload]
-        raw = pa.array(micros * (1000 if unit == "ns" else 1))
+        raw = micros * (1000 if unit == "ns" else 1)
+        if workload == "timeseries_ns_unaligned":
+            raw += 1  # no value is a whole number of microseconds
+        raw = pa.array(raw)
         cols["ts"] = raw.cast(pa.timestamp(unit, tz=tz))
         cols["d"] = pa.array((ids // 86_400 + 19_000).astype(np.int32)).cast(pa.date32())
     if workload == "partitioned":
@@ -272,16 +277,27 @@ def environment() -> dict:
 
 
 def print_comparison(before: list[dict], after: list[dict]) -> None:
-    base = {(r["workload"], r["arm"]): r for r in before}
-    print("\n| workload | arm | before (ms) | after (ms) | after / before | before peak (MB) | after peak (MB) |")
-    print("|---|---|---|---|---|---|---|")
+    base = {(r["workload"], r["arm"], r["rows"]): r for r in before}
+    print(
+        "\n| workload | arm | rows | before (ms) | after (ms) | after / before "
+        "| before peak (MB) | after peak (MB) |"
+    )
+    print("|---|---|---|---|---|---|---|---|")
+    skipped = []
     for r in after:
-        b = base.get((r["workload"], r["arm"]))
-        if b:
-            print(
-                f"| {r['workload']} | {r['arm']} | {b['time_s'] * 1000:.3f} | {r['time_s'] * 1000:.3f} | "
-                f"{r['time_s'] / b['time_s']:.2f} | {b['peak_mb']:.0f} | {r['peak_mb']:.0f} |"
-            )
+        b = base.get((r["workload"], r["arm"], r["rows"]))
+        if b is None:
+            sizes = [f"{n:,}" for w, a, n in base if (w, a) == (r["workload"], r["arm"])]
+            measured = f"the saved run has {', '.join(sizes)} rows" if sizes else "not in the saved run"
+            skipped.append(f"not compared: {r['workload']}/{r['arm']} at {r['rows']:,} rows ({measured})")
+            continue
+        print(
+            f"| {r['workload']} | {r['arm']} | {r['rows']:,} | {b['time_s'] * 1000:.3f} | "
+            f"{r['time_s'] * 1000:.3f} | {r['time_s'] / b['time_s']:.2f} | "
+            f"{b['peak_mb']:.0f} | {r['peak_mb']:.0f} |"
+        )
+    for line in skipped:
+        print(line)
 
 
 def main() -> None:
