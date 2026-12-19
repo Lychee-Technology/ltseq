@@ -1,5 +1,6 @@
 """Transform operations for LTSeq: filter, select, derive, sort, distinct, slice."""
 
+from collections.abc import Iterator
 from typing import Any, Callable, TYPE_CHECKING, cast
 
 from ._draws import kept_names, renamed, stage_draws, unstage
@@ -215,6 +216,65 @@ def _select_staged(inner: Any, exprs: list[Any]) -> tuple[Any, list[Any], dict[s
             return staged, rewritten, renames
         taken |= set(draws)
         retries -= 1
+
+
+# Rows ``fold`` holds as Python objects at a time (#552).
+_FOLD_BATCH_ROWS = 4096
+
+
+def _converts_to_python(column: Any) -> bool:
+    """Whether every value of ``column`` is known to convert to Python,
+    decided without converting them all. ``False`` means "not known"."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    types = pa.types
+    dtype = column.type
+    if (
+        types.is_integer(dtype)
+        or types.is_floating(dtype)
+        or types.is_boolean(dtype)
+        or types.is_decimal(dtype)
+        or types.is_null(dtype)
+    ):
+        return True
+    if not (types.is_date(dtype) or types.is_timestamp(dtype)):
+        return False
+
+    # Converting dates and timestamps twice costs more than the rest of fold,
+    # so pyarrow converts only the two ends. A conversion fails outside the
+    # years 1 to 9999 (for nanoseconds in pandas, outside 1677 to 2262) or for
+    # the column's zone as a whole. A zone moves a value by less than a day,
+    # so when both ends are a year inside the range, so is all between them.
+    first_year, last_year = 1, 9999
+    try:
+        if types.is_timestamp(dtype) and dtype.unit == "ns":
+            first_year, last_year = 1677, 2262
+            # Raises for a part below a microsecond, which only pandas holds.
+            column.cast(pa.timestamp("us", tz=dtype.tz))
+        ends = pc.min_max(column).as_py().values()
+    except (ValueError, OverflowError, LookupError):
+        return False
+    return all(end is None or first_year < end.year < last_year for end in ends)
+
+
+def _fold_rows(source: Any) -> Iterator[dict[str, Any]]:
+    """The rows of a ``pyarrow.Table`` as dicts, converted in batches.
+
+    A value that has no Python form raises here, before the first row is
+    returned, so ``fold``'s callback never runs on part of such a table.
+    """
+    size = _FOLD_BATCH_ROWS
+    if source.num_rows <= size:
+        return iter(source.to_pylist())
+    offsets = range(0, source.num_rows, size)
+    # Column by column, as Table.to_pylist() converts, so that the first
+    # error is the same one.
+    for column in source.columns:
+        if not _converts_to_python(column):
+            for offset in offsets:
+                column.slice(offset, size).to_pylist()
+    return (row for offset in offsets for row in source.slice(offset, size).to_pylist())
 
 
 class _FoldRow:
@@ -824,8 +884,12 @@ class TransformMixin(LookupMixin, LTSeqLike):
         capability.
 
         **Execution path**: unlike expressions (which push down to the Rust
-        engine), ``fold`` runs a Python callback per row, so it materializes
-        the whole table into Python and loses laziness. Prefer expression
+        engine), ``fold`` runs a Python callback per row, so it executes the
+        whole table, holds it as Arrow data and loses laziness. The rows
+        become Python objects a batch at a time, but the state after each row
+        is kept to build ``into``. A value that has no Python form (a date
+        after the year 9999, a timestamp in an unknown time zone) raises
+        before ``fn`` is first called. Prefer expression
         forms (``cum_sum``, ``shift``, ``when``) when they can express the
         computation; reach for ``fold`` only when genuinely sequential state
         is required. On large tables this is the slow path.
@@ -892,7 +956,7 @@ class TransformMixin(LookupMixin, LTSeqLike):
         # column, Decimal128 precision, nanosecond timestamps) instead of
         # being re-inferred from Python values.
         source = self.to_arrow()
-        rows = source.to_pylist()
+        rows = _fold_rows(source)
         values: list[Any] = []
 
         if partition_by is None:
