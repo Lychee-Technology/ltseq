@@ -238,24 +238,41 @@ def _converts_to_python(column: Any) -> bool:
         or types.is_null(dtype)
     ):
         return True
-    if not (types.is_date(dtype) or types.is_timestamp(dtype)):
-        return False
-
-    # Converting dates and timestamps twice costs more than the rest of fold,
-    # so pyarrow converts only the two ends. A conversion fails outside the
-    # years 1 to 9999 (for nanoseconds in pandas, outside 1677 to 2262) or for
-    # the column's zone as a whole. A zone moves a value by less than a day,
-    # so when both ends are a year inside the range, so is all between them.
-    first_year, last_year = 1, 9999
+    # What follows spares the types that are slow to convert a second
+    # conversion. pyarrow still decides, on a few values that stand for all.
     try:
-        if types.is_timestamp(dtype) and dtype.unit == "ns":
-            first_year, last_year = 1677, 2262
-            # Raises for a part below a microsecond, which only pandas holds.
-            column.cast(pa.timestamp("us", tz=dtype.tz))
-        ends = pc.call_function("min_max", [column]).as_py().values()
+        if types.is_dictionary(dtype):
+            # Rows hold only these values. Chunks that repeat a large
+            # dictionary could make this dearer than converting the rows.
+            dictionaries = [chunk.dictionary for chunk in column.chunks]
+            if sum(map(len, dictionaries)) > len(column):
+                return False
+            for dictionary in dictionaries:
+                dictionary.to_pylist()
+            return True
+        if not types.is_temporal(dtype) or types.is_interval(dtype):
+            return False
+        if getattr(dtype, "unit", None) == "ns":
+            # pyarrow converts a part below a microsecond only with pandas.
+            try:
+                pa.scalar(1, dtype).as_py()
+            except ValueError:
+                raw = column.cast(pa.int64()).cast(pa.timestamp("ns"))
+                raw.cast(pa.timestamp("us"))  # raises if any value has one
+        # A value converts by its distance from a fixed point, so it can only
+        # be too far out, and then so is an end of the column.
+        raw = column.cast(pa.int64()) if types.is_duration(dtype) else column
+        extremes = pc.call_function("min_max", [raw])
+        ends = [extremes[end].cast(dtype).as_py() for end in ("min", "max")]
     except (ValueError, OverflowError, LookupError):
         return False
-    return all(end is None or first_year < end.year < last_year for end in ends)
+    if types.is_timestamp(dtype) and dtype.tz is not None:
+        # A zone moves each value by its own offset, of less than a day, so
+        # the ends must be clear of the limits: the years 1 to 9999, or 1677
+        # to 2262 for the nanoseconds pandas holds.
+        first, last = (1677, 2262) if dtype.unit == "ns" else (1, 9999)
+        return all(end is None or first < end.year < last for end in ends)
+    return True
 
 
 def _fold_rows(source: Any) -> Iterator[dict[str, Any]]:

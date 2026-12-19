@@ -8,7 +8,10 @@ boundary inside partitions and between any two rows.
 import copy
 import datetime as dt
 import struct
+import subprocess
+import sys
 from decimal import Decimal
+from pathlib import Path
 
 import pyarrow as pa
 import pytest
@@ -180,7 +183,14 @@ UNCONVERTIBLE = {
     ),
     "date32": (one_bad(pa.date32(), 0, 3_000_000), OverflowError),
     "date64": (one_bad(pa.date64(), 0, 3_000_000 * 86_400_000), OverflowError),
+    "time64": (one_bad(pa.time64("us"), 0, 2**62), OverflowError),
+    "duration": (one_bad(pa.duration("s"), 0, 2**62), OverflowError),
+    "duration-negative": (one_bad(pa.duration("s"), 0, -(2**62)), OverflowError),
     "invalid-utf8": (invalid_utf8, UnicodeDecodeError),
+    "dictionary": (
+        lambda at: pa.DictionaryArray.from_arrays(list(range(ROWS)), invalid_utf8(at)),
+        UnicodeDecodeError,
+    ),
     "nested": (
         lambda at: pa.ListArray.from_arrays(
             list(range(ROWS + 1)), one_bad(pa.timestamp("s"), 0, _YEAR_10000)(at)
@@ -233,6 +243,66 @@ def test_first_and_last_year_convert(batch_rows):
     seen = []
     LTSeq.from_arrow(source).assume_sorted("i").fold(lambda s, r: seen.append(r.ts), init=0, into="out")
     assert seen == source["ts"].to_pylist()
+
+
+_NS = [i * 1_000 + 1 for i in range(ROWS)]
+SLOW_BUT_CONVERTIBLE = {
+    "timestamp-us": pa.array(range(ROWS), pa.timestamp("us")),
+    "timestamp-zoned": pa.array(range(ROWS), pa.timestamp("us", tz="America/New_York")),
+    "timestamp-ns": pa.array(_NS, pa.timestamp("ns")),
+    "timestamp-ns-zoned": pa.array(_NS, pa.timestamp("ns", tz="America/New_York")),
+    "date32": pa.array(range(ROWS), pa.int32()).cast(pa.date32()),
+    "date64": pa.array([i * 86_400_000 for i in range(ROWS)], pa.int64()).cast(pa.date64()),
+    "time32": pa.array(range(ROWS), pa.int32()).cast(pa.time32("s")),
+    "time64-ns": pa.array(_NS, pa.int64()).cast(pa.time64("ns")),
+    "duration-us": pa.array(range(ROWS), pa.duration("us")),
+    "duration-ns": pa.array(_NS, pa.duration("ns")),
+    "dictionary": pa.array(["a", "b", None] * 7 + ["a", "b"]).dictionary_encode(),
+    "all-null": pa.array([None] * ROWS, pa.timestamp("us")),
+}
+
+
+@pytest.mark.parametrize("case", SLOW_BUT_CONVERTIBLE)
+def test_slow_types_are_not_converted_twice(case):
+    """Converting one of these columns ahead of the rows as well would make
+    fold slower than converting the whole table once."""
+    if "ns" in case:
+        pytest.importorskip("pandas")
+    assert transforms._converts_to_python(pa.chunked_array([SLOW_BUT_CONVERTIBLE[case]]))
+
+
+def test_nanoseconds_without_pandas():
+    """Without pandas a part below a microsecond has no Python form: it raises
+    before the first call, from the last row too. Whole microseconds convert."""
+    script = """
+import sys
+
+class Block:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] == "pandas":
+            raise ImportError("pandas is blocked")
+
+sys.meta_path.insert(0, Block())
+
+import pyarrow as pa
+from ltseq import LTSeq, transforms
+
+rows = transforms._FOLD_BATCH_ROWS + 1
+types = pa.timestamp("ns"), pa.timestamp("ns", tz="UTC"), pa.time64("ns"), pa.duration("ns")
+for dtype, last, expected in [(t, *case) for t in types for case in ((1_000, rows), (1_001, 0))]:
+    ts = pa.array([0] * (rows - 1) + [last], pa.int64()).cast(dtype)
+    assert transforms._converts_to_python(pa.chunked_array([ts])) == (last == 1_000)
+    t = LTSeq.from_arrow(pa.table({"i": pa.array(range(rows)), "ts": ts})).assume_sorted("i")
+    calls = []
+    try:
+        t.fold(lambda s, r: calls.append(1), init=0, into="out")
+    except ValueError as error:
+        assert last == 1_001 and "Nanosecond" in str(error), error
+    else:
+        assert last == 1_000
+    assert len(calls) == expected, (dtype, last, len(calls))
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, cwd=Path(__file__).parents[1])
 
 
 class CountingTable:
