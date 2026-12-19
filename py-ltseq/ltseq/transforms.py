@@ -252,7 +252,7 @@ def _converts_to_python(column: Any) -> bool:
             first_year, last_year = 1677, 2262
             # Raises for a part below a microsecond, which only pandas holds.
             column.cast(pa.timestamp("us", tz=dtype.tz))
-        ends = pc.min_max(column).as_py().values()
+        ends = pc.call_function("min_max", [column]).as_py().values()
     except (ValueError, OverflowError, LookupError):
         return False
     return all(end is None or first_year < end.year < last_year for end in ends)
