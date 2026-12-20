@@ -368,3 +368,38 @@ def test_fragments_of_every_kind(batch_rows):
     parts = [source.slice(0, 3), source.slice(3, 0), source.slice(3, 9), source.slice(12)]
     fragmented = pa.concat_tables(parts)
     assert list(transforms._fold_rows(fragmented)) == source.to_pylist()
+
+
+def rare(kind):
+    text = [str(i) for i in range(ROWS)]
+    if kind == "union":
+        ids = pa.array([i % 2 for i in range(ROWS)], pa.int8())
+        return pa.UnionArray.from_sparse(ids, [pa.array(range(ROWS)), pa.array(text)])
+    if kind == "run-ends":
+        return pa.RunEndEncodedArray.from_arrays(pa.array([4, ROWS], pa.int32()), pa.array(["a", "b"]))
+    if kind == "string-view":
+        return pa.array(text, pa.string_view())
+    return pa.array([(1, 2, 3)] * ROWS, pa.month_day_nano_interval())
+
+
+@pytest.mark.parametrize("inside", ["column", "dictionary", "list", "struct"])
+@pytest.mark.parametrize("kind", ["union", "run-ends", "string-view", "interval"])
+def test_types_the_check_does_not_support_still_convert(batch_rows, kind, inside):
+    """pyarrow cannot take() some of these from a dictionary, for one."""
+    column = rare(kind)
+    if inside == "dictionary":
+        column = pa.DictionaryArray.from_arrays(list(range(ROWS)), column)
+    elif inside == "list":
+        column = pa.ListArray.from_arrays(pa.array(range(ROWS + 1), pa.int32()), column)
+    elif inside == "struct":
+        column = pa.StructArray.from_arrays([column], ["f"])
+    source = pa.table({"c": column})
+    assert list(transforms._fold_rows(source)) == source.to_pylist()
+    fragmented = pa.concat_tables([source.slice(0, 5), source.slice(5)])
+    assert list(transforms._fold_rows(fragmented)) == source.to_pylist()
+
+
+def test_repeated_field_name_raises_before_the_first_call(batch_rows):
+    twice = pa.StructArray.from_arrays([pa.array(range(ROWS)), pa.array(range(ROWS))], ["f", "f"])
+    with pytest.raises(ValueError, match="duplicate field names"):
+        transforms._fold_rows(pa.table({"c": twice}))

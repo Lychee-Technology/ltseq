@@ -222,6 +222,20 @@ def _select_staged(inner: Any, exprs: list[Any]) -> tuple[Any, list[Any], dict[s
 _FOLD_BATCH_ROWS = 4096
 
 
+def _always_converts(dtype: Any) -> bool:
+    """Whether a type has no value that fails to convert to Python."""
+    import pyarrow as pa
+
+    types = pa.types
+    return (
+        types.is_integer(dtype)
+        or types.is_floating(dtype)
+        or types.is_boolean(dtype)
+        or types.is_decimal(dtype)
+        or types.is_null(dtype)
+    )
+
+
 def _converts_to_python(values: Any) -> bool:
     """Whether every value of a ``pyarrow.Array`` is known to convert to
     Python, decided without converting those that are slow to convert.
@@ -234,13 +248,7 @@ def _converts_to_python(values: Any) -> bool:
 
     types = pa.types
     dtype = values.type
-    if (
-        types.is_integer(dtype)
-        or types.is_floating(dtype)
-        or types.is_boolean(dtype)
-        or types.is_decimal(dtype)
-        or types.is_null(dtype)
-    ):
+    if _always_converts(dtype):
         return True
     try:
         if types.is_string(dtype) or types.is_large_string(dtype) or types.is_string_view(dtype):
@@ -282,6 +290,8 @@ def _converts_to_python(values: Any) -> bool:
         extremes = pc.call_function("min_max", [raw])
         ends = [extremes[end].cast(dtype).as_py() for end in ("min", "max")]
     except (ValueError, OverflowError, LookupError):
+        return False
+    except NotImplementedError:  # a step above that pyarrow lacks for this type
         return False
     if types.is_timestamp(dtype) and dtype.tz is not None:
         # A zone moves each value by its own offset, of less than a day, so
@@ -341,7 +351,9 @@ def _fold_rows(source: Any) -> Iterator[dict[str, Any]]:
     parts = _split_rows(source, _FOLD_BATCH_ROWS)
     # Column by column, as Table.to_pylist() converts, so that the first
     # error is the same one. The check is batched as well, to hold no more.
-    for index in range(source.num_columns):
+    for index, dtype in enumerate(source.schema.types):
+        if _always_converts(dtype):
+            continue
         for part in parts:
             for values in _join_chunks(part.column(index)).chunks:
                 if not _converts_to_python(values):
