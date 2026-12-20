@@ -148,3 +148,27 @@ def test_a_limit_with_and_without_a_declared_order(source, partitions, engine_co
     for declared in (table.sort("date"), table.assume_sorted("date")):
         assert declared.search_pattern_count(*steps) == matches
         assert len(declared.search_pattern(*steps)) == matches
+
+
+@pytest.mark.parametrize("source", ["parquet_directory", "csv_directory"])
+def test_a_pattern_across_files_on_one_partition(source, engine_config, tmp_path):
+    """One partition is no declared order: a limit on a Parquet directory can
+    take other files than the first by name, and then rows of files that do not
+    follow each other are read as neighbours. Each pattern is the last date of
+    one file followed by the first date of the next; the limit ends inside the
+    third file, so a declared order gives the first two and not the third."""
+    engine_config(target_partitions=1)
+    table, n = SOURCES[source](tmp_path)
+    assert table.sort_keys is None
+
+    def matches(t: LTSeq) -> list[tuple[int, int]]:
+        """What search_pattern_count and search_pattern find, per pattern."""
+        limited, found = t.slice(0, 60), []
+        for first in range(25, n, 25):
+            steps = (lambda r: r.date == first - 1, lambda r: r.date == first)
+            found.append((limited.search_pattern_count(*steps), len(limited.search_pattern(*steps))))
+        return found
+
+    print(f"{source} p1 search_pattern across files: {matches(table)}")
+    for declared in (table.sort("date"), table.assume_sorted("date")):
+        assert matches(declared) == [(1, 1), (1, 1), (0, 0)]

@@ -70,13 +70,16 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 ### search_pattern accepts a table without a declared order
 
 - **Affects:** `search_pattern` and `search_pattern_count`.
-- **Precondition:** a table whose order is not declared, including one sorted only by a computed key, on two or more partitions.
-- **Behavior:** the other sequence operations (`shift`, `group_ordered`, `fold`, ...) raise `SortRequiredError` on such a table; these two run. The steps then match rows that happen to be read next to each other, so matches can be missed or invented without an error, and the count can change from call to call. On 200,000 rows with 49,934 matches in file order, `search_pattern_count` gave 49,931 to 49,934 on a Parquet file, 49,933 to 49,935 on a CSV file and 49,932 to 49,934 on an in-memory table after a filter. After a sort by a computed key every count measured was right, but that order is not declared either.
+- **Precondition:** a table whose order is not declared, including one sorted only by a computed key, at any partition count.
+- **Behavior:** the other sequence operations (`shift`, `group_ordered`, `fold`, ...) raise `SortRequiredError` on such a table; these two do not check and run. The steps then match rows that happen to be read next to each other, so matches can be missed or invented without an error, and the result can change from call to call. What was seen:
+  - On one partition, after `slice(0, 60)` on a directory of four 25-row Parquet files: the limit can take other files than the first ones by name, so both methods missed matches from the last row of one file to the first row of the next, and found matches between files that do not follow each other. A whole Parquet or CSV directory was read in file-name order on one partition, and its results were right.
+  - On two or more partitions, without a limit: on 200,000 rows with 49,934 matches in file order, `search_pattern_count` gave 49,931 to 49,934 on a Parquet file, 49,933 to 49,935 on a CSV file and 49,932 to 49,934 on an in-memory table after a filter.
+  - After a sort by a computed key every count measured was right, but that order is not declared either.
 - **Workaround:** declare the order first, with `sort(key)`, or `assume_sorted(key)` on data already in order; every count was then right.
 - **Class:** defect, **needs triage**: a silent wrong result. The launch demos and the Quickstart are not exposed, because the demos declare their order before the search and the Quickstart does not use it; the docstring's own example does not mention the order. Whether to refuse such a table before the release candidate, as v0.5 does (contract §9.3), or to accept this is the owner's decision.
 - **Owner:** #321 (G1), escalated by #563; a fix needs an issue of its own.
-- **Evidence:** repeated counts at 1, 2 and 16 partitions; `test_undeclared_order.py` asserts the declared counts and, run with `-s`, prints the undeclared ones.
-- **Checked:** `28dc317`, 2026-12-20, on the audit wheel.
+- **Evidence:** repeated counts at 1, 2 and 16 partitions; for the one-partition directory, 20 repeats of both methods on tmpfs and ZFS, with files created in three orders. `test_undeclared_order.py` asserts the declared results, the one-partition directory's included, and, run with `-s`, prints the undeclared ones.
+- **Checked:** `28dc317`, 2026-12-20, on the audit wheel; the one-partition directory the same day on a CPython 3.13 release build of the same package source.
 
 ### assume_sorted is trusted
 
