@@ -1,7 +1,9 @@
-"""bench_fold compares only runs of the same size (#552)."""
+"""bench_fold compares only runs of the same size, and measures the chunks it
+names (#552)."""
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 from pathlib import Path
 
@@ -38,3 +40,11 @@ def test_names_what_it_cannot_compare(capsys):
     assert "| wide |" not in out
     assert "not compared: wide/fold at 1,000,000 rows (the saved run has 5,000,000 rows)" in out
     assert "not compared: narrow/fold at 1,000,000 rows (not in the saved run)" in out
+
+
+def test_fragmented_workload_converts_the_fragments():
+    """Through LTSeq's engine the chunks would arrive joined."""
+    args = argparse.Namespace(
+        arm="fold", workload="fragmented_conversion", rows=700, repeat=1, batch_rows=None, measure="rss"
+    )
+    assert bench_fold.run_worker(args)["chunks"] == 100

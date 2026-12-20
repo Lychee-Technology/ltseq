@@ -18,6 +18,7 @@ Every (arm, workload) pair runs in fresh subprocesses: one for times, one for
 peak RSS growth over a single call, and one for Python's traced peak
 (``tracemalloc``) and the full garbage collections. The callback keeps
 nothing, and the input table is built and executed before the measurement.
+``chunks`` is the number of Arrow chunks that reach the conversion.
 
 Run with:
 
@@ -51,7 +52,10 @@ WORKLOADS = [
     "timeseries_ns",
     "timeseries_ns_unaligned",
     "partitioned",
-    "fragmented",
+    "dictionary",
+    "dictionary_unused",
+    "nested",
+    "fragmented_conversion",
     "small_10",
     "small_1000",
     "e2e_parquet",
@@ -94,8 +98,17 @@ def build_table(workload: str, rows: int):
         cols["d"] = pa.array((ids // 86_400 + 19_000).astype(np.int32)).cast(pa.date32())
     if workload == "partitioned":
         cols["k"] = pa.array(ids % 1000)
+    if workload == "dictionary":  # no value repeats
+        cols["c"] = pa.array([f"v{i}" for i in range(rows)]).dictionary_encode()
+    if workload == "dictionary_unused":  # 1 entry in 100 is used; the others are long
+        entries = pa.array([f"{i:0{8 if i < 1000 else 1024}}" for i in range(100_000)])
+        cols["c"] = pa.DictionaryArray.from_arrays(pa.array(ids % 1000, pa.int32()), entries)
+    if workload == "nested":
+        starts = pa.array(np.arange(rows + 1, dtype=np.int32))
+        ticks = pa.array(ids).cast(pa.timestamp("us"))
+        cols["c"] = pa.ListArray.from_arrays(starts, ticks)
     table = pa.table(cols)
-    if workload == "fragmented":
+    if workload == "fragmented_conversion":
         table = pa.Table.from_batches(table.to_batches(max_chunksize=7))
     return table
 
@@ -163,9 +176,11 @@ def _maxrss_mb() -> float:
 def run_worker(args: argparse.Namespace) -> dict:
     import pyarrow.parquet as pq
 
-    from ltseq import LTSeq
+    from ltseq import LTSeq, transforms
 
     install(args.arm, args.batch_rows)
+    # fold had no such step before #552: it converted the whole table.
+    fold_rows = getattr(transforms, "_fold_rows", lambda source: source.to_pylist())
     workload = args.workload
     rows = {"small_10": 10, "small_1000": 1000}.get(workload, args.rows)
     calls = max(1, 20_000 // rows)
@@ -173,6 +188,7 @@ def run_worker(args: argparse.Namespace) -> dict:
     def add(state, row):
         return state + row.x
 
+    chunks = None
     with tempfile.TemporaryDirectory() as tmp:
         if workload == "e2e_parquet":
             path = os.path.join(tmp, "t.parquet")
@@ -182,10 +198,21 @@ def run_worker(args: argparse.Namespace) -> dict:
                 t = LTSeq.read_parquet(path).sort("i")
                 return t.fold(add, init=0.0, into="f").count()
 
+        elif workload == "fragmented_conversion":
+            # The engine joins short chunks unless it runs on one partition, so
+            # this times the conversion alone, on a table that has them.
+            source = build_table(workload, rows)
+            chunks = source.column(0).num_chunks
+
+            def action():
+                state = 0.0
+                for row in fold_rows(source):
+                    state = add(state, transforms._FoldRow(row))
+                return state
+
         else:
-            # assume_sorted keeps the fragmented input's chunks.
             t = LTSeq.from_arrow(build_table(workload, rows)).assume_sorted("i")
-            t.to_arrow()
+            chunks = t.to_arrow().column(0).num_chunks
             by = "k" if workload == "partitioned" else None
 
             def action():
@@ -194,7 +221,7 @@ def run_worker(args: argparse.Namespace) -> dict:
                 return t.fold(add, init=0.0, into="f", partition_by=by)
 
         gc.collect()
-        result = {"arm": args.arm, "workload": workload, "rows": rows}
+        result = {"arm": args.arm, "workload": workload, "rows": rows, "chunks": chunks}
         if args.measure == "rss":
             before = _maxrss_mb()
             action()
@@ -243,7 +270,7 @@ def collect(args: argparse.Namespace) -> list[dict]:
                 merged.update(json.loads(proc.stdout.strip().splitlines()[-1]))
             results.append(merged)
             print(
-                f"| {workload} | {arm} | {merged['rows']:,} | {merged['time_s'] * 1000:.3f} | "
+                f"| {workload} | {arm} | {merged['rows']:,} | {merged['chunks'] or '-'} | {merged['time_s'] * 1000:.3f} | "
                 f"{merged['iqr_s'] * 1000:.3f} | {merged['peak_mb']:.0f} | "
                 f"{merged['traced_mb']:.1f} | {merged['full_gcs']} |",
                 flush=True,
@@ -321,8 +348,8 @@ def main() -> None:
 
     env = environment()
     print(f"# fold benchmark: {env}\n")
-    print("| workload | arm | rows | median (ms) | IQR (ms) | peak RSS growth (MB) | traced peak (MB) | full GCs |")
-    print("|---|---|---|---|---|---|---|---|")
+    print("| workload | arm | rows | chunks | median (ms) | IQR (ms) | peak RSS growth (MB) | traced peak (MB) | full GCs |")
+    print("|---|---|---|---|---|---|---|---|---|")
     results = collect(args)
     if args.out:
         args.out.write_text(json.dumps({"environment": env, "results": results}, indent=2))
