@@ -10,6 +10,7 @@ import datetime as dt
 import struct
 import subprocess
 import sys
+import tracemalloc
 from decimal import Decimal
 from pathlib import Path
 
@@ -258,6 +259,9 @@ SLOW_BUT_CONVERTIBLE = {
     "duration-us": pa.array(range(ROWS), pa.duration("us")),
     "duration-ns": pa.array(_NS, pa.duration("ns")),
     "dictionary": pa.array(["a", "b", None] * 7 + ["a", "b"]).dictionary_encode(),
+    "list": pa.array([[i, None] for i in range(ROWS)], pa.list_(pa.timestamp("us"))),
+    "map": pa.array([[("k", i)] for i in range(ROWS)], pa.map_(pa.string(), pa.timestamp("us"))),
+    "struct": pa.array([{"t": i} for i in range(ROWS)], pa.struct([("t", pa.timestamp("us"))])),
     "all-null": pa.array([None] * ROWS, pa.timestamp("us")),
 }
 
@@ -268,7 +272,7 @@ def test_slow_types_are_not_converted_twice(case):
     fold slower than converting the whole table once."""
     if "ns" in case:
         pytest.importorskip("pandas")
-    assert transforms._converts_to_python(pa.chunked_array([SLOW_BUT_CONVERTIBLE[case]]))
+    assert transforms._converts_to_python(SLOW_BUT_CONVERTIBLE[case])
 
 
 def test_nanoseconds_without_pandas():
@@ -291,7 +295,7 @@ rows = transforms._FOLD_BATCH_ROWS + 1
 types = pa.timestamp("ns"), pa.timestamp("ns", tz="UTC"), pa.time64("ns"), pa.duration("ns")
 for dtype, last, expected in [(t, *case) for t in types for case in ((1_000, rows), (1_001, 0))]:
     ts = pa.array([0] * (rows - 1) + [last], pa.int64()).cast(dtype)
-    assert transforms._converts_to_python(pa.chunked_array([ts])) == (last == 1_000)
+    assert transforms._converts_to_python(ts) == (last == 1_000)
     t = LTSeq.from_arrow(pa.table({"i": pa.array(range(rows)), "ts": ts})).assume_sorted("i")
     calls = []
     try:
@@ -305,28 +309,62 @@ for dtype, last, expected in [(t, *case) for t in types for case in ((1_000, row
     subprocess.run([sys.executable, "-c", script], check=True, cwd=Path(__file__).parents[1])
 
 
-class CountingTable:
-    """A pyarrow table stand-in that records how many rows each read converts."""
+def test_values_no_row_holds_do_not_matter(batch_rows):
+    """An entry no row refers to, or an item of a null list or struct, never
+    becomes a Python object, so it may be one that cannot."""
+    bad = one_bad(pa.timestamp("s"), 0, _YEAR_10000)(8)
+    null_at_8 = pa.array([i == 8 for i in range(ROWS)])
+    source = pa.table(
+        {
+            "i": pa.array(range(ROWS), pa.int64()),
+            "entry": pa.DictionaryArray.from_arrays([i % 8 for i in range(ROWS)], invalid_utf8(8)),
+            "list": pa.ListArray.from_arrays(pa.array(range(ROWS + 1), pa.int32()), bad, mask=null_at_8),
+            "struct": pa.StructArray.from_arrays([bad], ["t"], mask=null_at_8),
+        }
+    )
+    seen = []
+    LTSeq.from_arrow(source).assume_sorted("i").fold(logged(lambda s, r: s + 1, seen), init=0, into="out")
+    assert [row for _, row in seen] == source.to_pylist()
 
-    def __init__(self, table):
-        self._table, self.num_rows, self.columns, self.reads = table, table.num_rows, table.columns, []
 
-    def slice(self, offset, length):
-        part = self._table.slice(offset, length)
-        self.reads.append(part.num_rows)
-        return part
+def traced_peak(action):
+    tracemalloc.start()
+    try:
+        action()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
 
-    def to_pylist(self):
-        self.reads.append(self.num_rows)
-        return self._table.to_pylist()
+
+def drain(rows):
+    for _ in rows:
+        pass
 
 
 def test_rows_are_converted_as_they_are_read(monkeypatch):
-    monkeypatch.setattr(transforms, "_FOLD_BATCH_ROWS", 7)
-    source = CountingTable(numbers())
-    rows = transforms._fold_rows(source)
-    for _ in range(8):
-        next(rows)
-    assert source.reads == [7, 7]
-    assert len(list(rows)) == ROWS - 8
-    assert source.reads == [7, 7, 7, 2]
+    """Walking the rows holds a batch of them, in the check as well."""
+    monkeypatch.setattr(transforms, "_FOLD_BATCH_ROWS", 100)
+    rows = 4_000
+    text = pa.array([f"{i:01000}" for i in range(rows)])
+    source = pa.table({"text": text, "entry": text.dictionary_encode(), "list": pa.array([[str(i)] for i in range(rows)])})
+    whole = traced_peak(lambda: drain(source.to_pylist()))
+    batched = traced_peak(lambda: drain(transforms._fold_rows(source)))
+    assert batched < whole / 10
+
+
+def test_unused_dictionary_entries_are_not_converted():
+    rows = 3 * transforms._FOLD_BATCH_ROWS
+    entries = pa.array(["a"] + [f"{i:04096}" for i in range(1, rows)])
+    column = pa.DictionaryArray.from_arrays(pa.array([0] * rows, pa.int32()), entries)
+    source = pa.table({"i": pa.array(range(rows), pa.int64()), "entry": column})
+    t = LTSeq.from_arrow(source).assume_sorted("i")
+    peak = traced_peak(lambda: t.fold(lambda s, r: s + 1, init=0, into="out"))
+    assert peak < entries.nbytes / 10
+
+
+def test_fragments_of_every_kind(batch_rows):
+    """Chunks shorter than a batch are joined, except around dictionaries."""
+    source = pa.table({"i": pa.array(range(ROWS), pa.int64()), **SLOW_BUT_CONVERTIBLE})
+    parts = [source.slice(0, 3), source.slice(3, 0), source.slice(3, 9), source.slice(12)]
+    fragmented = pa.concat_tables(parts)
+    assert list(transforms._fold_rows(fragmented)) == source.to_pylist()

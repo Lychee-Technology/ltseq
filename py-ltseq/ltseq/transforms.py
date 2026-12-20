@@ -222,14 +222,18 @@ def _select_staged(inner: Any, exprs: list[Any]) -> tuple[Any, list[Any], dict[s
 _FOLD_BATCH_ROWS = 4096
 
 
-def _converts_to_python(column: Any) -> bool:
-    """Whether every value of ``column`` is known to convert to Python,
-    decided without converting them all. ``False`` means "not known"."""
+def _converts_to_python(values: Any) -> bool:
+    """Whether every value of a ``pyarrow.Array`` is known to convert to
+    Python, decided without converting those that are slow to convert.
+
+    ``False`` means "not known". pyarrow still decides, on a few values that
+    stand for the rest.
+    """
     import pyarrow as pa
     import pyarrow.compute as pc
 
     types = pa.types
-    dtype = column.type
+    dtype = values.type
     if (
         types.is_integer(dtype)
         or types.is_floating(dtype)
@@ -238,18 +242,31 @@ def _converts_to_python(column: Any) -> bool:
         or types.is_null(dtype)
     ):
         return True
-    # What follows spares the types that are slow to convert a second
-    # conversion. pyarrow still decides, on a few values that stand for all.
     try:
-        if types.is_dictionary(dtype):
-            # Rows hold only these values. Chunks that repeat a large
-            # dictionary could make this dearer than converting the rows.
-            dictionaries = [chunk.dictionary for chunk in column.chunks]
-            if sum(map(len, dictionaries)) > len(column):
-                return False
-            for dictionary in dictionaries:
-                dictionary.to_pylist()
+        if types.is_string(dtype) or types.is_large_string(dtype) or types.is_string_view(dtype):
+            values.to_pylist()  # quick, and fails on invalid UTF-8
             return True
+        if types.is_dictionary(dtype):
+            # Only the entries these rows refer to: the dictionary can be far
+            # larger than the rows, and hold values none of them has.
+            used = pc.call_function("unique", [values.indices]).drop_null()
+            return _converts_to_python(values.dictionary.take(used))
+        if types.is_map(dtype):
+            entry = pa.struct([dtype.key_field, dtype.item_field])
+            return _converts_to_python(values.cast(pa.list_(entry)))
+        if types.is_struct(dtype):
+            # A field name used twice has no dict. flatten() nulls the fields
+            # of a null struct, which are not converted.
+            names = [field.name for field in dtype]
+            return len(set(names)) == len(names) and all(map(_converts_to_python, values.flatten()))
+        if (
+            types.is_list(dtype)
+            or types.is_large_list(dtype)
+            or types.is_fixed_size_list(dtype)
+            or types.is_list_view(dtype)
+            or types.is_large_list_view(dtype)
+        ):
+            return _converts_to_python(values.flatten())  # without null lists' items
         if not types.is_temporal(dtype) or types.is_interval(dtype):
             return False
         if getattr(dtype, "unit", None) == "ns":
@@ -257,11 +274,11 @@ def _converts_to_python(column: Any) -> bool:
             try:
                 pa.scalar(1, dtype).as_py()
             except ValueError:
-                raw = column.cast(pa.int64()).cast(pa.timestamp("ns"))
+                raw = values.cast(pa.int64()).cast(pa.timestamp("ns"))
                 raw.cast(pa.timestamp("us"))  # raises if any value has one
         # A value converts by its distance from a fixed point, so it can only
-        # be too far out, and then so is an end of the column.
-        raw = column.cast(pa.int64()) if types.is_duration(dtype) else column
+        # be too far out, and then so is an end of the array.
+        raw = values.cast(pa.int64()) if types.is_duration(dtype) else values
         extremes = pc.call_function("min_max", [raw])
         ends = [extremes[end].cast(dtype).as_py() for end in ("min", "max")]
     except (ValueError, OverflowError, LookupError):
@@ -275,23 +292,67 @@ def _converts_to_python(column: Any) -> bool:
     return True
 
 
+def _split_rows(source: Any, size: int) -> list[Any]:
+    """``source`` as ``pyarrow.Table`` views of at most ``size`` rows, without
+    copying. One walk over the chunks: slicing the table for each part would
+    count its chunks from the start every time."""
+    import pyarrow as pa
+
+    groups: list[list[Any]] = []
+    room = 0
+    for batch in source.to_batches(max_chunksize=size):
+        if batch.num_rows > room:
+            groups.append([])
+            room = size
+        groups[-1].append(batch)
+        room -= batch.num_rows
+    return [pa.Table.from_batches(group, source.schema) for group in groups]
+
+
+def _has_dictionary(dtype: Any) -> bool:
+    import pyarrow as pa
+
+    return pa.types.is_dictionary(dtype) or any(
+        _has_dictionary(dtype.field(index).type) for index in range(dtype.num_fields)
+    )
+
+
+def _join_chunks(column: Any) -> Any:
+    """A ``pyarrow.ChunkedArray`` with its chunks joined, since each chunk adds
+    a fixed cost to a conversion. Dictionaries stay apart: joining them would
+    merge every entry, used or not."""
+    import pyarrow as pa
+
+    if column.num_chunks < 2 or _has_dictionary(column.type):
+        return column
+    return pa.table([column], names=["column"]).combine_chunks()["column"]
+
+
 def _fold_rows(source: Any) -> Iterator[dict[str, Any]]:
     """The rows of a ``pyarrow.Table`` as dicts, converted in batches.
 
     A value that has no Python form raises here, before the first row is
     returned, so ``fold``'s callback never runs on part of such a table.
     """
-    size = _FOLD_BATCH_ROWS
-    if source.num_rows <= size:
+    import pyarrow as pa
+
+    if source.num_rows <= _FOLD_BATCH_ROWS:
         return iter(source.to_pylist())
-    offsets = range(0, source.num_rows, size)
+    parts = _split_rows(source, _FOLD_BATCH_ROWS)
     # Column by column, as Table.to_pylist() converts, so that the first
-    # error is the same one.
-    for column in source.columns:
-        if not _converts_to_python(column):
-            for offset in offsets:
-                column.slice(offset, size).to_pylist()
-    return (row for offset in offsets for row in source.slice(offset, size).to_pylist())
+    # error is the same one. The check is batched as well, to hold no more.
+    for index in range(source.num_columns):
+        for part in parts:
+            for values in _join_chunks(part.column(index)).chunks:
+                if not _converts_to_python(values):
+                    values.to_pylist()
+
+    def rows() -> Iterator[dict[str, Any]]:
+        for part in parts:
+            columns = [_join_chunks(column) for column in part.columns]
+            yield from pa.Table.from_arrays(columns, schema=part.schema).to_pylist()
+
+    return rows()
 
 
 class _FoldRow:
