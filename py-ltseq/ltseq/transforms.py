@@ -330,7 +330,8 @@ def _has_dictionary(dtype: Any) -> bool:
 def _join_chunks(column: Any) -> Any:
     """A ``pyarrow.ChunkedArray`` with its chunks joined, since each chunk adds
     a fixed cost to a conversion. Dictionaries stay apart: joining them would
-    merge every entry, used or not."""
+    merge every entry, used or not. The cost of that on very short chunks is
+    accepted, and listed in docs/reference/limitations.md."""
     import pyarrow as pa
 
     if column.num_chunks < 2 or _has_dictionary(column.type):
