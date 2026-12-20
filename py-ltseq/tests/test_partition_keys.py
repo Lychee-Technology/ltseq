@@ -29,6 +29,8 @@ layout:
   key is one value;
 - (derived) only keys that collide are compared, and the key columns are
   decoded once, so one collision does not make listing the keys quadratic;
+- the i-th key is the i-th distinct value of each key column, in the order
+  the columns were named (#548);
 - (derived) changing the list `keys()` returns leaves every partition with
   its key.
 
@@ -313,6 +315,43 @@ def test_keys_are_looked_up_as_python_compares_them():
         zeros[2.0]
     with pytest.raises(KeyError):
         t.partition("a")["X"]
+
+
+@pytest.mark.parametrize("rows", (0, N), ids=("empty", "rows"))
+@pytest.mark.parametrize("columns", (("s",), ("s", "n"), ("s", "n", "x", "day", "amount")), ids=len)
+def test_keys_are_the_key_columns_values_row_by_row(columns, rows, engine_layout):
+    """(#548) The i-th key holds each key column's i-th distinct value, in
+    the order the columns were named, and looks up the rows that hold it."""
+    table = pa.table(
+        {
+            "v": pa.array(range(N), pa.int64()),
+            "amount": pa.array(cycle([Decimal("1.50"), None, Decimal("-2.25")], 1), pa.decimal128(9, 2)),
+            "day": pa.array(cycle([date(2024, 1, 2), None], 1), pa.date32()),
+            "x": pa.array(cycle([1.5, math.nan, None, 0.0], 1), pa.float64()),
+            "n": pa.array(cycle([1, None, 2], 1), pa.int64()),
+            "s": pa.array(cycle(["a", None, "b", ""], 1), pa.string()),
+        }
+    ).slice(0, rows)
+    p = LTSeq.from_arrow(table).sort("v").partition(*columns)
+    keys = p.keys()
+
+    def looked_up_by(key):
+        return tuple(map(lookup, key)) if len(columns) > 1 else lookup(key)
+
+    def indexed(source: pa.Table) -> list:
+        values = [source.column(c).to_pylist() for c in columns]
+        if len(columns) == 1:
+            return [values[0][i] for i in range(source.num_rows)]
+        return [tuple(values[j][i] for j in range(len(columns))) for i in range(source.num_rows)]
+
+    assert [looked_up_by(k) for k in keys] == [looked_up_by(k) for k in indexed(p._key_rows)]
+    if len(columns) > 1:
+        assert all(type(k) is tuple for k in keys)
+    expected: dict = {}
+    for v, key in enumerate(indexed(table)):
+        expected.setdefault(looked_up_by(key), []).append(v)
+    assert len(keys) == len(p) == len(expected)
+    assert {looked_up_by(k): ids(p[k]) for k in keys} == expected
 
 
 @pytest.mark.parametrize("looked_up", (False, True), ids=("before_lookup", "after_lookup"))
