@@ -176,13 +176,13 @@ execute it. ADR 0005 lists the transforms that collect mid-plan.
 | `scan(path, has_header=True)` | classmethod | planned removal in v0.5 (REMOVE) | Create a streaming cursor for a CSV file. |
 | `scan_parquet(path)` | classmethod | planned removal in v0.5 (REMOVE) | Create a streaming cursor for a Parquet file. |
 | `schema` | property | changes in v0.5 (REDESIGN → `LTSeq.schema` (§6.1)) | Return the table schema with column names and types. |
-| `search_first(predicate)` | method | kept in v0.5 | Return the first matching row. |
-| `search_pattern(*step_predicates, partition_by=None)` | method | kept in v0.5 | Find rows where consecutive rows match a sequence of predicates. |
-| `search_pattern_count(*step_predicates, partition_by=None)` | method | planned removal in v0.5 (REMOVE) | Count rows where consecutive rows match a sequence of predicates. |
+| `search_first(predicate)` | method | kept in v0.5 | Return the first matching row. *Note:* Without a declared order the rows returned need not be the first in file order; see [known limitations](limitations.md#head-slice-and-search_first-without-a-declared-order). |
+| `search_pattern(*step_predicates, partition_by=None)` | method | kept in v0.5 | Find rows where consecutive rows match a sequence of predicates. *Note:* Needs a declared order but does not check for one; see [known limitations](limitations.md#search_pattern-accepts-a-table-without-a-declared-order). |
+| `search_pattern_count(*step_predicates, partition_by=None)` | method | planned removal in v0.5 (REMOVE) | Count rows where consecutive rows match a sequence of predicates. *Note:* Needs a declared order but does not check for one; see [known limitations](limitations.md#search_pattern-accepts-a-table-without-a-declared-order). |
 | `select(*cols)` | method | changes in v0.5 (REDESIGN → `LTSeq.select()` (§7.2)) | Project specified columns or expressions. |
 | `semi_join(other, on)` | method | kept in v0.5 | Semi-join: return rows from left table where keys exist in right table. |
 | `show(n=10)` | method | changes in v0.5 (REDESIGN → `LTSeq.show()` (§7.9)) | Print the data as a pretty-printed ASCII table. |
-| `slice(offset=0, length=None)` | method | kept in v0.5 | Select a contiguous row range. |
+| `slice(offset=0, length=None)` | method | kept in v0.5 | Select a contiguous row range. *Note:* Without a declared order the rows returned need not be the first in file order; see [known limitations](limitations.md#head-slice-and-search_first-without-a-declared-order). |
 | `sort(*keys, desc=False, descending=None, nulls_last=True)` | method | changes in v0.5 (REDESIGN → `LTSeq.sort()` (§9.4)) | Sort by one or more keys. *Note:* Computed keys sort the rows but declare no order; see [known limitations](limitations.md#computed-sort-keys-declare-no-order). |
 | `sort_keys` | property | changes in v0.5 (REDESIGN → `LTSeq.sort_keys` (§9.7)) | Get the current sort keys for this table. |
 | `step(n)` | method | kept in v0.5 | Take every nth row (0-based: rows 0, n, 2n, ...). |

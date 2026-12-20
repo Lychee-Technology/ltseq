@@ -27,7 +27,7 @@ The rule does not (and cannot) cover every table-returning API. The following op
 - **Non-Parquet `assume_sorted()`** collects batches and rebuilds a `MemTable` with `with_sort_order()` (`src/ops/sort.rs`); only the Parquet path is metadata-only.
 - **`asof_join()`** collects both inputs to run its specialized matching (`src/ops/asof_join.rs`).
 - **`pivot()`** collects the distinct pivot keys (and executes the aggregate) to construct the output schema (`src/ops/pivot.rs`).
-- **Mutation APIs** (`insert`/`delete`/`update`/`modify`) collect the table at call time (`src/ops/mutation.rs`); see [ADR 0004](0004-lazy-execution-immutable-tables.md).
+- **Mutations by position** (`insert`, `modify` and `delete(pos)`) collect the table at call time (`src/ops/mutation.rs`); `update` and `delete(predicate)` stay lazy; see [ADR 0004](0004-lazy-execution-immutable-tables.md).
 - **`search_pattern`** collects to run its sequential matcher (`src/ops/pattern_match.rs`).
 - **`linear_scan` general path** (`group_ordered` boundary counting off the Parquet fast path) collects a small projection — the predicate columns plus all declared sort keys — for vectorized boundary evaluation (`src/ops/linear_scan.rs::linear_scan_group_id`).
 

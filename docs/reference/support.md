@@ -60,7 +60,7 @@ publication" steps do, which builds a version-specific debug extension.
 | Environment | Status | Why |
 |---|---|---|
 | Windows (native) | unsupported | No wheel is built and no job runs on Windows. Use WSL2. |
-| WSL2, data on the Linux filesystem (`~`) | untested | Uses the Linux x86_64 wheel. Manual verification pending (E3); no CI job runs on WSL2. |
+| WSL2, data on the Linux filesystem (`~`) | untested | Uses the Linux x86_64 wheel. Unverified (E3); no CI job runs on WSL2. |
 | WSL2, data on a mounted Windows drive (`/mnt/c`) | unsupported | The writers cannot keep file permissions or replace a file atomically there. Keep data and the checkout under `~`. |
 | macOS on Intel (x86_64) | unsupported | No wheel since #481; dropped before the first release. |
 | Free-threaded CPython (3.13t, 3.14t) | untested | Cannot load an abi3 wheel, so pip builds from the sdist. Nothing has run there, and it is not a support promise. |
@@ -98,13 +98,15 @@ and 3.14, on every pull request and push to `main`. The push run for `e5ca1f0`,
 passed. Its `platform-skips` job fails when a test skips on macOS for a reason
 it does not skip for on Linux.
 
-### E3: WSL2 manual verification pending
+### E3: WSL2 is unverified
 
 The 2026-12-15 [maintainer decision](https://github.com/Lychee-Technology/ltseq/issues/327#issuecomment-7755487368)
 clarifies that the earlier decision required a manual WSL2 check, but did not
-provide evidence that it ran. Manual verification on the Linux filesystem is
-pending. Record the actual RC wheel hash, WSL/OS and Python versions, commands,
-results and review link in #333 before marking this environment verified.
+provide evidence that it ran. On 2026-12-17 the owner decided (#281) that the
+core team does not test WSL2 and that no release gate needs a run there, so it
+stays unverified unless a community report covers it. Such a report states the
+wheel's hash, the WSL, OS and Python versions, the commands and the results in
+#333 before this environment is marked verified.
 
 ## Release-candidate record
 
