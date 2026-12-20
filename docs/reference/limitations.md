@@ -141,6 +141,17 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 - **Evidence:** [ADR 0005](../adr/0005-no-materialization-rule.md), [ADR 0010](../adr/0010-four-table-object-types.md), `test_no_materialization_rule.py`.
 - **Checked:** `e5ca1f0`, 2026-12-13, against the ADRs.
 
+### `fold` over dictionary columns in very short chunks
+
+- **Affects:** the speed of `fold` on a table with a dictionary column, nested ones included.
+- **Precondition:** all of these: the engine runs on one partition, the default on a machine with one CPU; the input comes in chunks of a few to some tens of rows, such as an Arrow table built from tiny batches or a Parquet file with tiny row groups; nothing before `fold` regroups the rows, as `sort` does and `assume_sorted` does not; and the table has more than 4,096 rows.
+- **Behavior:** correct results, more slowly than before `fold` converted its rows in batches (#552): 1.6 times the time with 7-row chunks and 1.1 times with 64-row chunks or 50-row row groups, on 200,000 rows. `fold` joins other columns' short chunks before converting them. It leaves dictionary chunks apart, because joining them would merge every dictionary entry, used or not.
+- **Workaround:** join the chunks first, with `table.combine_chunks()` in pyarrow before `from_arrow`, or write the Parquet file with larger row groups.
+- **Class:** accepted: the combination is rare and costs only time, and handling it would need a separate path for dictionaries.
+- **Owner:** owner decision of 2026-12-20 on #569.
+- **Evidence:** `_join_chunks` in `py-ltseq/ltseq/transforms.py`; the timings are from a one-off run, recorded on #569.
+- **Checked:** `68096fb`, 2026-12-20.
+
 ## Resolved
 
 These were limitations or defects of earlier versions and no longer apply. They stay listed so that a reader of an older page or issue finds where each went.

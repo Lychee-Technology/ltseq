@@ -1,5 +1,6 @@
 """Transform operations for LTSeq: filter, select, derive, sort, distinct, slice."""
 
+from collections.abc import Iterator
 from typing import Any, Callable, TYPE_CHECKING, cast
 
 from ._draws import kept_names, renamed, stage_draws, unstage
@@ -215,6 +216,158 @@ def _select_staged(inner: Any, exprs: list[Any]) -> tuple[Any, list[Any], dict[s
             return staged, rewritten, renames
         taken |= set(draws)
         retries -= 1
+
+
+# Rows ``fold`` holds as Python objects at a time (#552).
+_FOLD_BATCH_ROWS = 4096
+
+
+def _always_converts(dtype: Any) -> bool:
+    """Whether a type has no value that fails to convert to Python."""
+    import pyarrow as pa
+
+    types = pa.types
+    return (
+        types.is_integer(dtype)
+        or types.is_floating(dtype)
+        or types.is_boolean(dtype)
+        or types.is_decimal(dtype)
+        or types.is_null(dtype)
+    )
+
+
+def _converts_to_python(values: Any) -> bool:
+    """Whether every value of a ``pyarrow.Array`` is known to convert to
+    Python, decided without converting those that are slow to convert.
+
+    ``False`` means "not known". pyarrow still decides, on a few values that
+    stand for the rest.
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    types = pa.types
+    dtype = values.type
+    if _always_converts(dtype):
+        return True
+    try:
+        if types.is_string(dtype) or types.is_large_string(dtype) or types.is_string_view(dtype):
+            values.to_pylist()  # quick, and fails on invalid UTF-8
+            return True
+        if types.is_dictionary(dtype):
+            # Only the entries these rows refer to: the dictionary can be far
+            # larger than the rows, and hold values none of them has.
+            used = pc.call_function("unique", [values.indices]).drop_null()
+            return _converts_to_python(values.dictionary.take(used))
+        if types.is_map(dtype):
+            entry = pa.struct([dtype.key_field, dtype.item_field])
+            return _converts_to_python(values.cast(pa.list_(entry)))
+        if types.is_struct(dtype):
+            # A field name used twice has no dict. flatten() nulls the fields
+            # of a null struct, which are not converted.
+            names = [field.name for field in dtype]
+            return len(set(names)) == len(names) and all(map(_converts_to_python, values.flatten()))
+        if (
+            types.is_list(dtype)
+            or types.is_large_list(dtype)
+            or types.is_fixed_size_list(dtype)
+            or types.is_list_view(dtype)
+            or types.is_large_list_view(dtype)
+        ):
+            return _converts_to_python(values.flatten())  # without null lists' items
+        if not types.is_temporal(dtype) or types.is_interval(dtype):
+            return False
+        if getattr(dtype, "unit", None) == "ns":
+            # pyarrow converts a part below a microsecond only with pandas.
+            try:
+                pa.scalar(1, dtype).as_py()
+            except ValueError:
+                raw = values.cast(pa.int64()).cast(pa.timestamp("ns"))
+                raw.cast(pa.timestamp("us"))  # raises if any value has one
+        # A value converts by its distance from a fixed point, so it can only
+        # be too far out, and then so is an end of the array.
+        raw = values.cast(pa.int64()) if types.is_duration(dtype) else values
+        extremes = pc.call_function("min_max", [raw])
+        ends = [extremes[end].cast(dtype).as_py() for end in ("min", "max")]
+    except (ValueError, OverflowError, LookupError):
+        return False
+    except NotImplementedError:  # a step above that pyarrow lacks for this type
+        return False
+    if types.is_timestamp(dtype) and dtype.tz is not None:
+        # A zone moves each value by its own offset, of less than a day, so
+        # the ends must be clear of the limits: the years 1 to 9999, or 1677
+        # to 2262 for the nanoseconds pandas holds.
+        first, last = (1677, 2262) if dtype.unit == "ns" else (1, 9999)
+        return all(end is None or first < end.year < last for end in ends)
+    return True
+
+
+def _split_rows(source: Any, size: int) -> list[Any]:
+    """``source`` as ``pyarrow.Table`` views of at most ``size`` rows, without
+    copying. One walk over the chunks: slicing the table for each part would
+    count its chunks from the start every time."""
+    import pyarrow as pa
+
+    groups: list[list[Any]] = []
+    room = 0
+    for batch in source.to_batches(max_chunksize=size):
+        if batch.num_rows == 0:
+            continue
+        if batch.num_rows > room:
+            groups.append([])
+            room = size
+        groups[-1].append(batch)
+        room -= batch.num_rows
+    return [pa.Table.from_batches(group, source.schema) for group in groups]
+
+
+def _has_dictionary(dtype: Any) -> bool:
+    import pyarrow as pa
+
+    return pa.types.is_dictionary(dtype) or any(
+        _has_dictionary(dtype.field(index).type) for index in range(dtype.num_fields)
+    )
+
+
+def _join_chunks(column: Any) -> Any:
+    """A ``pyarrow.ChunkedArray`` with its chunks joined, since each chunk adds
+    a fixed cost to a conversion. Dictionaries stay apart: joining them would
+    merge every entry, used or not. The cost of that on very short chunks is
+    accepted, and listed in docs/reference/limitations.md."""
+    import pyarrow as pa
+
+    if column.num_chunks < 2 or _has_dictionary(column.type):
+        return column
+    return pa.table([column], names=["column"]).combine_chunks()["column"]
+
+
+def _fold_rows(source: Any) -> Iterator[dict[str, Any]]:
+    """The rows of a ``pyarrow.Table`` as dicts, converted in batches.
+
+    A value that has no Python form raises here, before the first row is
+    returned, so ``fold``'s callback never runs on part of such a table.
+    """
+    import pyarrow as pa
+
+    if source.num_rows <= _FOLD_BATCH_ROWS:
+        return iter(source.to_pylist())
+    parts = _split_rows(source, _FOLD_BATCH_ROWS)
+    # Column by column, as Table.to_pylist() converts, so that the first
+    # error is the same one. The check is batched as well, to hold no more.
+    for index, dtype in enumerate(source.schema.types):
+        if _always_converts(dtype):
+            continue
+        for part in parts:
+            for values in _join_chunks(part.column(index)).chunks:
+                if not _converts_to_python(values):
+                    values.to_pylist()
+
+    def rows() -> Iterator[dict[str, Any]]:
+        for part in parts:
+            columns = [_join_chunks(column) for column in part.columns]
+            yield from pa.Table.from_arrays(columns, schema=part.schema).to_pylist()
+
+    return rows()
 
 
 class _FoldRow:
@@ -824,8 +977,12 @@ class TransformMixin(LookupMixin, LTSeqLike):
         capability.
 
         **Execution path**: unlike expressions (which push down to the Rust
-        engine), ``fold`` runs a Python callback per row, so it materializes
-        the whole table into Python and loses laziness. Prefer expression
+        engine), ``fold`` runs a Python callback per row, so it executes the
+        whole table, holds it as Arrow data and loses laziness. The rows
+        become Python objects a batch at a time, but the state after each row
+        is kept to build ``into``. A value that has no Python form (a date
+        after the year 9999, a timestamp in an unknown time zone) raises
+        before ``fn`` is first called. Prefer expression
         forms (``cum_sum``, ``shift``, ``when``) when they can express the
         computation; reach for ``fold`` only when genuinely sequential state
         is required. On large tables this is the slow path.
@@ -892,7 +1049,7 @@ class TransformMixin(LookupMixin, LTSeqLike):
         # column, Decimal128 precision, nanosecond timestamps) instead of
         # being re-inferred from Python values.
         source = self.to_arrow()
-        rows = source.to_pylist()
+        rows = _fold_rows(source)
         values: list[Any] = []
 
         if partition_by is None:
