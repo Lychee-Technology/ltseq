@@ -182,7 +182,7 @@ text = "No wheel is built and no job runs on Windows. Use WSL2."
 [[other]]
 environment = "WSL2, data on the Linux filesystem (`~`)"
 status = "untested"
-text = "Uses the Linux x86_64 wheel. Manual verification pending (E3); no CI job runs on WSL2."
+text = "Uses the Linux x86_64 wheel. Unverified (E3); no CI job runs on WSL2."
 
 [[other]]
 environment = "WSL2, data on a mounted Windows drive (`/mnt/c`)"
@@ -263,13 +263,15 @@ it does not skip for on Linux.
 
 [[evidence]]
 id = "E3"
-title = "E3: WSL2 manual verification pending"
+title = "E3: WSL2 is unverified"
 text = """
 The 2026-12-15 [maintainer decision](https://github.com/Lychee-Technology/ltseq/issues/327#issuecomment-7755487368)
 clarifies that the earlier decision required a manual WSL2 check, but did not
-provide evidence that it ran. Manual verification on the Linux filesystem is
-pending. Record the actual RC wheel hash, WSL/OS and Python versions, commands,
-results and review link in #333 before marking this environment verified.
+provide evidence that it ran. On 2026-12-17 the owner decided (#281) that the
+core team does not test WSL2 and that no release gate needs a run there, so it
+stays unverified unless a community report covers it. Such a report states the
+wheel's hash, the WSL, OS and Python versions, the commands and the results in
+#333 before this environment is marked verified.
 """
 
 [rc]

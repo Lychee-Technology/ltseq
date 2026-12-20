@@ -12,6 +12,8 @@ Each active entry states what it affects, when it applies, what happens, the wor
 
 Listing an entry here waives nothing. A silent wrong result, a lost promised order, data loss or a crash in an advertised workflow is a release blocker under #321 (G1) until it is fixed or the owner removes that workflow from the release's scope; this page records such cases, it does not accept them. Entries marked **needs triage** are waiting for that decision.
 
+The "audit wheel" below is the one #563 re-audited this page with: a release-profile abi3 wheel built from the sdist at `28dc317` and installed on Linux x86-64. It is not the release candidate, so each entry is checked again on the candidate's own wheels.
+
 Code blocks followed by an **Expected output** block run in `test_api_reference.py` and must print exactly that output.
 
 ## Active limitations
@@ -20,12 +22,12 @@ Code blocks followed by an **Expected output** block run in `test_api_reference.
 
 - **Affects:** `sort`, `assume_sorted`, and the APIs that need a declared order (`shift`, `rolling`, `diff`, the `cum_*` windows, `cum_sum`, `group_ordered`, `fold`, `search_pattern`).
 - **Precondition:** a sort key given as a lambda, such as `sort(lambda r: r.x * 2)`.
-- **Behavior:** the rows are sorted, but the declared order (`sort_keys`) keeps only the column keys before the first computed one, so a computed-only sort declares none. The rows come back in the computed order only when read straight after the sort; after a filter, a computed column or a window they can come back in any order, and the ordered APIs raise `SortRequiredError`.
+- **Behavior:** the rows are sorted, but the declared order (`sort_keys`) keeps only the column keys before the first computed one, so a computed-only sort declares none. The rows come back in the computed order only when read straight after the sort; after a filter, a computed column or a window they can come back in any order, and the ordered APIs raise `SortRequiredError`, except `search_pattern`, which [runs without one](#search_pattern-accepts-a-table-without-a-declared-order).
 - **Workaround:** derive the key as a column and sort by its name, as below.
 - **Class:** accepted (owner decision OD-L15, [#327](https://github.com/Lychee-Technology/ltseq/issues/327#issuecomment-6335011658)). v0.5 refuses computed sort keys (contract §9.4).
 - **Owner:** #327; tracking a computed key's order is deferred past 0.3.0.
 - **Evidence:** the `sort()` docstring and the CHANGELOG entry of PR #337; the audit reproduced the reordering on `main` (PR #337, comment 6334987505); the example below.
-- **Checked:** `e5ca1f0`, 2026-12-13, by the example below.
+- **Checked:** `28dc317`, 2026-12-20, on the audit wheel: the example below, the same APIs after `assume_sorted` with a computed key, and the reordering, which a computed `derive` showed at 16 partitions on 200,000 rows.
 
 ```python
 from ltseq import LTSeq, SortRequiredError
@@ -53,14 +55,28 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 
 ### head, slice and search_first without a declared order
 
-- **Affects:** `head(n)`, `slice(0, n)` and `search_first`, alone or after a `filter`.
-- **Precondition:** a Parquet source whose order is not declared (no `sort` or `assume_sorted`).
-- **Behavior:** the rows returned need not be the first in file order. A directory is read in the order the filesystem lists its files, not by name; after a filter, even on one file, DataFusion's reader can skip a row group the filter matches only in part when later row groups hold enough rows for the limit; and a file of 1 MiB or more read by two or more partitions can return rows from its middle.
-- **Workaround:** declare the order: `sort(key)`, or `assume_sorted(key)` on a source whose files, by name, and rows are already in key order. Either returns the first rows at every partition count (#325, fixed by #343).
+- **Affects:** `head(n)`, `slice` and `search_first`, alone or after a `filter`. A whole read (`to_arrow()`, `to_pandas()`, the writers) and `tail` have the same cause: they return every row, or the number asked for, but not in file order.
+- **Precondition:** a table whose order is not declared (no `sort` or `assume_sorted`), from Parquet, CSV or memory.
+- **Behavior:** the rows returned need not be the first, and two identical calls can return different ones. They are always rows of the table that pass the filter, none twice. What was seen:
+  - On one partition, only Parquet is affected. `head` and `slice` on a directory can start at any of its files. After a filter, even on one file, DataFusion's reader can skip a row group the filter matches only in part when later row groups hold enough rows for the limit.
+  - On two or more partitions, a limit can also start at any file of a Parquet or CSV directory, however small, or in the middle of one file of 1 MiB or more.
+  - On two or more partitions, a limit after a filter on a 200,000-row in-memory table can start in its middle. Without a filter, `head` and `slice(0, n)` on an in-memory table returned the first rows every time.
+- **Workaround:** declare the order: `sort(key)`, or `assume_sorted(key)` on a source whose files, by name, and rows are already in key order. Either returns the first rows at every partition count (#325, fixed by #343), on every source measured.
 - **Class:** deliberate: a table without a declared order promises no row order.
 - **Owner:** #325 (its second criterion, stating this here, stays with #327).
-- **Evidence:** measured on PR #343's head `097e72f`, whose tree is what merged as `712f1f4`, at 1, 2 and 16 partitions ([#327 comment](https://github.com/Lychee-Technology/ltseq/issues/327#issuecomment-6374344014)); the declared case is tested by `test_declared_order.py` (`test_a_limit_reads_the_first_rows_of_declared_parquet`). The undeclared cases depend on directory listing order and file size and have no test.
-- **Checked:** against the merged change, 2026-10-24; needs re-measuring on the release candidate.
+- **Evidence:** `test_undeclared_order.py` reads each source with and without a declared order at 1, 2 and 16 partitions on eight CPUs. It asserts the first rows where the order is declared, and where it is not only that the rows belong to the table and pass the filter; run with `-s`, it prints which rows came back. The cases above come from 20 repeats of each read, with directories on tmpfs and ZFS whose files were created in three orders. `test_declared_order.py` (`test_a_limit_reads_the_first_rows_of_declared_parquet`) tests declared Parquet further. An earlier measurement, on PR #343 ([#327 comment](https://github.com/Lychee-Technology/ltseq/issues/327#issuecomment-6374344014)), covered Parquet only.
+- **Checked:** `28dc317`, 2026-12-20, on the audit wheel; no read of a declared order returned other rows than the first.
+
+### search_pattern accepts a table without a declared order
+
+- **Affects:** `search_pattern` and `search_pattern_count`.
+- **Precondition:** a table whose order is not declared, including one sorted only by a computed key, on two or more partitions.
+- **Behavior:** the other sequence operations (`shift`, `group_ordered`, `fold`, ...) raise `SortRequiredError` on such a table; these two run. The steps then match rows that happen to be read next to each other, so matches can be missed or invented without an error, and the count can change from call to call. On 200,000 rows with 49,934 matches in file order, `search_pattern_count` gave 49,931 to 49,934 on a Parquet file, 49,933 to 49,935 on a CSV file and 49,932 to 49,934 on an in-memory table after a filter. After a sort by a computed key every count measured was right, but that order is not declared either.
+- **Workaround:** declare the order first, with `sort(key)`, or `assume_sorted(key)` on data already in order; every count was then right.
+- **Class:** defect, **needs triage**: a silent wrong result. The launch demos and the Quickstart are not exposed, because the demos declare their order before the search and the Quickstart does not use it; the docstring's own example does not mention the order. Whether to refuse such a table before the release candidate, as v0.5 does (contract §9.3), or to accept this is the owner's decision.
+- **Owner:** #321 (G1), escalated by #563; a fix needs an issue of its own.
+- **Evidence:** repeated counts at 1, 2 and 16 partitions; `test_undeclared_order.py` asserts the declared counts and, run with `-s`, prints the undeclared ones.
+- **Checked:** `28dc317`, 2026-12-20, on the audit wheel.
 
 ### assume_sorted is trusted
 
@@ -70,8 +86,8 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 - **Workaround:** declare only what the producer guarantees; otherwise `sort`.
 - **Class:** trusted precondition. v0.5 adds validation and `OrderViolationError` (contract §9.5), not implemented here.
 - **Owner:** #527 (v0.5 implementation).
-- **Evidence:** the `assume_sorted()` docstring ("Incorrect metadata will produce wrong results").
-- **Checked:** `e5ca1f0`, 2026-12-13, by reading the docstring and source; needs rechecking on the release candidate.
+- **Evidence:** the `assume_sorted()` docstring ("Incorrect metadata will produce wrong results"); with `x = [3, 1, 2]`, `assume_sorted("x")` raised nothing, `shift(1)` read the rows as they lay and `is_sorted_by("x")` was true, from Parquet, CSV and memory alike.
+- **Checked:** `28dc317`, 2026-12-20, on the audit wheel.
 
 ### Order of rows tied on every sort key
 
@@ -88,7 +104,7 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 - **Class:** defect, **needs triage**: lost order and window values the contract (§9.1, §9.4) fixes otherwise, in workflows the CHANGELOG of #273 promised (a later derive, filter, window and read). #562 found it while reconciling the `sort()` docstring with that entry and escalates it under #321 (G1, conditional P0). The docstring and the CHANGELOG now state only what the tests verify, which narrows #273's promise; this entry records the gap as a blocker, not as an accepted limitation. Whether to fix it before the release candidate or to accept the narrower statement is the owner's decision.
 - **Owner:** #321 (G1), escalated by #562; a fix needs an issue of its own.
 - **Evidence:** `test_sort_tie_order.py`: an oracle independent of the implementation (stable order by an explicit position comparison, window values computed from it) over 1, 2 and 16 partitions, batch sizes 7 and 8192, one batch, several batches and several Parquet files, and three orders (ascending, descending with NULL first, two keys of mixed direction with NULL). What holds is asserted. Each case above is an `xfail` that expects only the lost tie order (`raises=TieOrderLost`), and the same test first asserts at every layout the weaker guarantee: the oracle's rows, each once, in the declared order; the oracle's values row by row for a window taken before the step that reorders (`shift` before a `filter`, `cum_sum` before a computed `derive`, `shift` beside a `rank`) and for `rank`; and for a window that reads reordered ties, values that one order of the rows it read gives, key order with each run of ties in some order, reconstructed per partition from the `shift`'s predecessors and from the cumulative sums, also where a later `filter` dropped some of those rows; for `row_number().over(order_by="v")` on a table sorted by a unique column, every row once in table order, numbered 1 to N in ascending `v`. Tests on results built by hand show these checks refuse a predecessor from another partition, numbers out of the window's order and NULL or impossible window values. Every expected failure of the module is one marker, and a test that reads the module's code refuses any other `xfail` or `skip`. The probe on `e5ca1f0` that this entry cited before, which found the order held, did not record its pipelines; each step this module takes alone straight after the sort, other than a window with `partition_by` or its own `order_by`, holds here too.
-- **Checked:** `763eeaa`, 2026-12-18.
+- **Checked:** `763eeaa`, 2026-12-18, and again at `28dc317`, 2026-12-20, on the audit wheel: the module gave its 291 expected failures and no other. The launch demos and the Quickstart sort by keys that are unique in their data, so no tie arises there.
 
 ### File writers
 
@@ -106,7 +122,7 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 - **Class:** accepted: the limits of the fix that closed #259, as merged.
 - **Owner:** #320 (merged as `2075c03`); directory durability #334.
 - **Evidence:** the `write_csv()` and `write_parquet()` docstrings; the CHANGELOG (Unreleased → Fixed, #259); `test_atomic_writers.py`.
-- **Checked:** `e5ca1f0`, 2026-12-13, against the docstrings and the CHANGELOG.
+- **Checked:** `28dc317`, 2026-12-20, on the audit wheel, by `test_atomic_writers.py` (Linux; its macOS cases skip there) and by a write killed midway, which left its temporary file and no output. The power-loss and `/mnt/c` points were not exercised.
 
 ### Expression names outside the reference
 
@@ -117,7 +133,7 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 - **Class:** deliberate: the catch-all is how `r.col.method()` is captured (the `ColumnExpr.__getattr__` docstring).
 - **Owner:** #509 (the closed set of method names planned for v0.5).
 - **Evidence:** `src/ops/aggregation.rs` (`pyexpr_to_agg_plan`); `test_statistical_aggs.py`.
-- **Checked:** `0c08ee3` with `mode()` removed, 2026-12-16.
+- **Checked:** `28dc317`, 2026-12-20, on the audit wheel: the unknown names raise and the three unlisted ones run.
 
 ### Rolling aggregates other than mean, sum, min, max, count and std
 
@@ -128,18 +144,18 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 - **Class:** deliberate: the engine runs the six aggregates named above over a window and refuses any other name with an error.
 - **Owner:** #509 (the closed set of method names planned for v0.5).
 - **Evidence:** `test_stub_parity.py` (`test_undeclared_rolling_aggregates_are_refused`).
-- **Checked:** `bd7eaca` with the stub declarations removed, 2026-12-17.
+- **Checked:** `28dc317`, 2026-12-20, on the audit wheel: the four raise and the six run.
 
 ### Eager steps in lazy pipelines
 
-- **Affects:** `fold`, `rvs`, `step`, keyed `distinct`, `partition` (key discovery and `map`), `assume_sorted` on a non-Parquet table, `asof_join`, `pivot`, the mutation methods, `search_pattern`, and the general `group_ordered(...).first().count()` path.
+- **Affects:** `fold`, `rvs`, `step`, keyed `distinct`, `partition` (key discovery and `map`), `assume_sorted` on a non-Parquet table, `asof_join`, `pivot`, the mutations by position (`insert`, `modify` and `delete(pos)`), `search_pattern`, and the general `group_ordered(...).first().count()` path.
 - **Precondition:** none; these collect the table, or part of it, when called or when the plan runs.
 - **Behavior:** correct results, at the cost of materializing data the rest of the pipeline would stream. `fold` runs a Python callback per row.
 - **Workaround:** prefer expression forms (`cum_sum`, `shift`, `when`) where they express the computation.
 - **Class:** deliberate: ADR 0005 inventories the eager boundaries of the relational transforms and ADR 0010 those of partitioning.
 - **Owner:** ADR 0005, ADR 0010.
 - **Evidence:** [ADR 0005](../adr/0005-no-materialization-rule.md), [ADR 0010](../adr/0010-four-table-object-types.md), `test_no_materialization_rule.py`.
-- **Checked:** `e5ca1f0`, 2026-12-13, against the ADRs.
+- **Checked:** `28dc317`, 2026-12-20, on the audit wheel, by calling each on an input whose execution fails: an eager step raises at the call. `update` and `delete(predicate)` did not, so they are lazy and were removed from this entry, which had followed ADR 0005 (now corrected). The `first().count()` path was checked in the source only.
 
 ### `fold` over dictionary columns in very short chunks
 
@@ -150,7 +166,7 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 - **Class:** accepted: the combination is rare and costs only time, and handling it would need a separate path for dictionaries.
 - **Owner:** owner decision of 2026-12-20 on #569.
 - **Evidence:** `_join_chunks` in `py-ltseq/ltseq/transforms.py`; the timings are from a one-off run, recorded on #569.
-- **Checked:** `68096fb`, 2026-12-20.
+- **Checked:** `68096fb`, 2026-12-20, for the ratios; `28dc317`, the same day, on the audit wheel, where 7-row chunks took 1.3 s and the same rows joined first 0.3 s.
 
 ## Resolved
 

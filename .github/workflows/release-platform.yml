@@ -100,6 +100,7 @@ jobs:
             ltseq-*-cp313-abi3-*.whl) ;;
             *) echo "not an abi3-py313 wheel: ${wheels[0]}"; exit 1 ;;
           esac
+          shasum -a 256 "${wheels[0]}"
 
       # The publish jobs download every artifact named `wheels-*`.
       - uses: actions/upload-artifact@v7
@@ -136,6 +137,12 @@ jobs:
         with:
           name: wheels-${{ inputs.os }}
           path: dist
+
+      # The hash the wheels job printed, again in each test's log: the
+      # release-candidate record (docs/reference/support.md) names the file
+      # every cell tested (#563).
+      - name: Print the hash of the wheel under test
+        run: shasum -a 256 dist/*.whl
 
       # dist/ holds the platform's one abi3 wheel. The second
       # install is the README's own Installation line, read from the README,

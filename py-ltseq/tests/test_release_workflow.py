@@ -131,6 +131,14 @@ def test_the_publish_jobs_download_the_tested_wheels():
         assert "pattern: wheels-*" in RELEASE_JOBS[name]
 
 
+def test_the_wheels_hash_is_in_the_build_log_and_in_every_tests_log():
+    """The release-candidate record ties each cell's result to a file (#563)."""
+    wheels, test = PLATFORM_JOBS["wheels"], PLATFORM_JOBS["test"]
+    assert wheels.index('shasum -a 256 "${wheels[0]}"') < wheels.index("actions/upload-artifact")
+    hashed = test.index("run: shasum -a 256 dist/*.whl")
+    assert test.index("actions/download-artifact") < hashed < test.index("pip\" install --no-index")
+
+
 def test_no_release_job_is_non_gating():
     # A failing job of either file fails the run, so the publish jobs never
     # go ahead past a wheel that failed to build or test.

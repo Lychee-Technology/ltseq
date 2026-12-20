@@ -27,7 +27,7 @@
 - **非 Parquet 的 `assume_sorted()`** 会 collect 批次并用 `with_sort_order()` 重建 `MemTable`（`src/ops/sort.rs`）；只有 Parquet 路径是纯元数据操作。
 - **`asof_join()`** 收集左右两侧输入以运行其专用匹配算法（`src/ops/asof_join.rs`）。
 - **`pivot()`** 收集 distinct 透视键（并执行聚合）以构造输出 schema（`src/ops/pivot.rs`）。
-- **Mutation 类 API**（`insert`/`delete`/`update`/`modify`）在调用时收集全表（`src/ops/mutation.rs`），见 [ADR 0004](0004-lazy-execution-immutable-tables.cn.md)。
+- **按位置的 mutation**（`insert`、`modify` 和 `delete(pos)`）在调用时收集全表（`src/ops/mutation.rs`）；`update` 和 `delete(predicate)` 保持惰性；见 [ADR 0004](0004-lazy-execution-immutable-tables.cn.md)。
 - **`search_pattern`** 收集数据以运行顺序匹配器（`src/ops/pattern_match.rs`）。
 - **`linear_scan` 通用路径**（Parquet 快路之外的 `group_ordered` 边界计数）collect 一个小投影——谓词引用列加全部声明排序键——做向量化边界求值（`src/ops/linear_scan.rs::linear_scan_group_id`）。
 
