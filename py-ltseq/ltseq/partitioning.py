@@ -173,15 +173,8 @@ class SQLPartitionedTable:
         distinct_ltseq = self._ltseq.select(*self._columns).distinct()
         pa_table = distinct_ltseq.to_arrow()
 
-        keys = []
-        if len(self._columns) == 1:
-            col_name = self._columns[0]
-            col = pa_table.column(col_name)
-            keys = col.to_pylist()
-        else:
-            columns = [pa_table.column(c).to_pylist() for c in self._columns]
-            for i in range(pa_table.num_rows):
-                keys.append(tuple(columns[j][i] for j in range(len(self._columns))))
+        key_columns = [pa_table.column(c).to_pylist() for c in self._columns]
+        keys = key_columns[0] if len(key_columns) == 1 else list(zip(*key_columns))
 
         # Keys looked up as one value are listed once. `distinct` keeps NaNs
         # of other bits apart (#290), and a NaN key's partition holds every
