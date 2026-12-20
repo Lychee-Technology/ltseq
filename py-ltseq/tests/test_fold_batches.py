@@ -88,6 +88,29 @@ def test_fragmented_input(engine_layout, batch_rows):
     check(source, add, 0, pa.int64(), "k")
 
 
+@pytest.mark.parametrize(
+    "lengths",
+    [(0, ROWS), (0, 0, ROWS), (0, 9, 0, 0, ROWS - 9, 0)],
+    ids=["leading", "two-leading", "everywhere"],
+)
+def test_empty_chunks(engine_layout, batch_rows, lengths):
+    """A table may hold chunks without rows, the first one included."""
+    source, start, parts = numbers(), 0, []
+    for length in lengths:
+        parts.append(source.slice(start, length))
+        start += length
+    chunked = pa.concat_tables(parts)
+    assert [len(chunk) for chunk in chunked["i"].chunks] == list(lengths)
+    assert list(transforms._fold_rows(chunked)) == source.to_pylist()
+    check(chunked, add, 0, pa.int64(), "k")
+
+
+def test_empty_first_chunk_at_the_default_batch_size():
+    rows = transforms._FOLD_BATCH_ROWS + 904
+    ids = pa.chunked_array([[], range(rows)], type=pa.int64())
+    check(pa.table({"i": ids}), lambda s, r: s + 1, 0, pa.int64())
+
+
 def test_empty_table_never_calls_fn(batch_rows):
     calls = []
     result = (

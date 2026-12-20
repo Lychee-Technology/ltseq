@@ -311,6 +311,8 @@ def _split_rows(source: Any, size: int) -> list[Any]:
     groups: list[list[Any]] = []
     room = 0
     for batch in source.to_batches(max_chunksize=size):
+        if batch.num_rows == 0:
+            continue
         if batch.num_rows > room:
             groups.append([])
             room = size
