@@ -70,3 +70,19 @@ def test_notebook_cell_ending_in_show_displays_the_table_once(tmp_path):
     assert outputs[0].name == "stdout"
     text = outputs[0].text
     assert sum(1 for line in text.splitlines() if line.startswith("|")) == 4  # header + 3 rows
+
+
+@pytest.mark.parametrize("n", [2**63 - 1, 2**63, 2**64 - 1])
+@pytest.mark.parametrize("ordered", [False, True], ids=["unordered", "sorted"])
+def test_a_limit_beyond_int64_prints_every_row(capsys, n, ordered):
+    # show() limits the plan to n rows (#155), and DataFusion plans that
+    # limit as a signed 64-bit literal: n above i64::MAX must print the
+    # whole table, as it did before the limit, not fail to plan.
+    t = LTSeq.from_dict({"a": [2, 1]})
+    if ordered:
+        t = t.sort("a")
+    assert t.show(n) is None
+    rows = [line for line in capsys.readouterr().out.splitlines() if line.startswith("|")]
+    assert [r.strip("| ").strip() for r in rows] == (
+        ["a", "1", "2"] if ordered else ["a", "2", "1"]
+    )

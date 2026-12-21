@@ -487,11 +487,15 @@ impl LTSeqTable {
         // Execution + formatting: release the GIL. Ordering clones the plan,
         // which recurses through its expressions (#335). Only the `n` rows
         // printed are read (#155): the limit over the root sort plans as a
-        // top-n, which keeps `n` rows instead of the whole table.
+        // top-n, which keeps `n` rows instead of the whole table. DataFusion
+        // plans the fetch as a signed 64-bit literal, so an `n` above
+        // `i64::MAX` would wrap to a negative LIMIT and fail to plan; no
+        // table holds that many rows, so clamping prints the same rows.
+        let fetch = n.min(i64::MAX as usize);
         detached(py, || {
             let df = self
                 .ordered_df()?
-                .limit(0, Some(n))
+                .limit(0, Some(fetch))
                 .map_err(|e| LtseqError::with_context("Failed to limit rows to show", e))?;
             let batches = RUNTIME
                 .block_on(df.collect())

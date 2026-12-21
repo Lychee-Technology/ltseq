@@ -324,6 +324,15 @@ class AdvancedOpsMixin(LTSeqLike):
         """
         Pivot table from long to wide format.
 
+        **Execution**: the distinct values of ``columns`` name the output
+        columns, so ``pivot()`` executes the input when called to find
+        them, and an error in that step is raised by ``pivot()``. The
+        aggregate is not run then: the result is a lazy plan, and the
+        aggregate runs each time the result is read (``to_arrow()``,
+        ``count()``, ``show()`` and the other terminals), so reading the
+        result twice runs it twice. An error the aggregate raises at
+        execution is raised by that read, not by ``pivot()`` (#155).
+
         Args:
             index: Row index column(s)
             columns: Column to pivot
@@ -331,7 +340,7 @@ class AdvancedOpsMixin(LTSeqLike):
             agg_fn: Aggregation function
 
         Returns:
-            Pivoted LTSeq
+            Pivoted LTSeq, whose aggregate has not run yet
 
         Example:
             >>> pivoted = t.pivot(index="date", columns="region", values="amount")
