@@ -27,7 +27,8 @@ and read without crashing the interpreter (R1-F3). Round 2 added one: a
 tail of chunks whose dictionaries do not fit one returns them apart
 (R2-F1). Round 3 added one: an ordered dictionary stays ordered and ranks
 its values as before, at the top and nested (R3-F1). Round 4 added one: so
-do chunks whose ordered dictionaries differ (R4-F1).
+do chunks whose ordered dictionaries differ (R4-F1). Round 5 added one:
+those that cannot share a dictionary take space for the rows kept (R5-F1).
 """
 
 from __future__ import annotations
@@ -521,6 +522,58 @@ def test_ordered_chunks_that_cannot_share_a_dictionary_rank_as_the_input(partiti
             categories = [c for c in want.cat.categories if c in used]
             assert list(got.cat.categories) == categories, name
             assert (got.min(), got.max()) == (want.min(), want.max()), name
+
+
+def alternating(rows: int, prefix: int) -> pa.Table:
+    """`rows` chunks of one row, each with another value, whose ordered
+    dictionaries are in turn one array of all the values and its reverse,
+    after `prefix` rows of the first."""
+    up = pa.array(range(rows), pa.int64())
+    down = pa.array(range(rows - 1, -1, -1), pa.int64())
+
+    def chunk(keys: list, values: pa.Array) -> pa.DictionaryArray:
+        return pa.DictionaryArray.from_arrays(pa.array(keys, pa.int32()), values, ordered=True)
+
+    chunks = [chunk([0] * prefix, up)] if prefix else []
+    chunks += [chunk([i], up) if i % 2 == 0 else chunk([rows - 1 - i], down) for i in range(rows)]
+    return pa.table({"d": pa.chunked_array(chunks)})
+
+
+@pytest.mark.parametrize("partitions", [1, 8])
+def test_ordered_chunks_in_opposite_orders_take_space_for_their_rows(partitions):
+    """R5-F1: each chunk kept a copy of every value the others use, 8 MB
+    for 1,024 rows of an input of 20 KB."""
+    sizes = {}
+    with pinned_engine(target_partitions=partitions):
+        for rows, prefix in [(512, 0), (1024, 0), (1024, 100_000)]:
+            table = alternating(rows, prefix)
+            t = LTSeq.from_arrow(table)
+            result = t.tail(rows).to_arrow()
+            assert result.schema == table.schema
+            assert result.to_pylist() == table.to_pylist()[-rows:]
+            buffers = {
+                (b.address, b.size)
+                for chunk in result["d"].chunks
+                for b in [*chunk.indices.buffers(), *chunk.dictionary.buffers()]
+                if b is not None
+            }
+            sizes[rows, prefix] = sum(size for _, size in buffers)
+            # Two dictionaries, each in its own order.
+            assert len({chunk.dictionary.buffers()[1].address for chunk in result["d"].chunks}) == 2
+            got = t.tail(rows).to_pandas()["d"]
+            want = t.slice(prefix, rows).to_pandas()["d"]
+            assert list(got.cat.categories) == list(want.cat.categories)
+            got = t.tail(rows).filter(lambda r: r.d != 0).to_pandas()["d"]
+            assert list(got) == list(range(1, rows))
+            if partitions == 1:
+                # The filter joins the chunks and ranks them as without a
+                # tail. On several partitions, one without a tail deals out
+                # the rows, which come back in any order.
+                want = t.filter(lambda r: r.d != 0).to_pandas()["d"]
+                assert list(got.cat.categories) == list(want.cat.categories)
+    assert sizes[1024, 0] < 64 * 1024, sizes
+    assert sizes[1024, 0] < 2.5 * sizes[512, 0], sizes
+    assert sizes[1024, 100_000] == sizes[1024, 0], sizes
 
 
 DEEP = textwrap.dedent(
