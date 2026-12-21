@@ -42,9 +42,10 @@
 //!
 //! Depth: a tail of a tail is one tail of the shorter length. A tail whose
 //! input holds another tail with something between them nests a
-//! [`TailExec`] in a [`TailExec`]; planning, reading, printing and dropping
-//! one recurse into the other, so each runs on a stack with room for it
-//! (`stack::guarded`), as deep expressions do (#335).
+//! [`TailExec`] in a [`TailExec`]. Planning, printing and dropping one
+//! recurse into the other, so each runs on a stack with room for it
+//! (`stack::guarded`), as deep expressions do (#335); reading one reads the
+//! other in a task of its own ([`TailExec::execute`]).
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -63,7 +64,7 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::error::ArrowError;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::runtime::SpawnedTask;
-use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::{Column, DFSchema, DataFusionError, Result};
 use datafusion::dataframe::DataFrame;
 use datafusion::datasource::TableType;
@@ -379,6 +380,8 @@ impl TailSource {
 /// a child: the optimizer sees a leaf.
 pub(crate) struct TailExec {
     input: Deep<Arc<dyn ExecutionPlan>>,
+    /// Whether `input` holds another tail.
+    nests: bool,
     schema: SchemaRef,
     layout: Vec<Option<usize>>,
     n: usize,
@@ -404,8 +407,14 @@ impl TailExec {
             EmissionType::Final,
             Boundedness::Bounded,
         ));
+        // A tail's input is not its child, so this finds the tails nearest
+        // under this one, not theirs.
+        let nests = input
+            .exists(|node| Ok(node.downcast_ref::<TailExec>().is_some()))
+            .unwrap_or(true);
         TailExec {
             input: Deep::new(input),
+            nests,
             schema,
             layout,
             n,
@@ -496,17 +505,9 @@ impl ExecutionPlan for TailExec {
         let layout = self.layout.clone();
         let n = self.n;
         let batch_size = context.session_config().batch_size();
+        let nests = self.nests;
         let rows = async move {
-            // The input is read in a task of its own. It can hold another
-            // tail, which reads its input in another, so however deep the
-            // tails nest, each task polls the operators between two of
-            // them: on a worker's own stack, and with a cooperative budget
-            // of its own. Polled in one task, every nested plan's
-            // `CooperativeExec` spent the task's budget on the way down,
-            // and below about 128 of them each poll ran out before it
-            // reached a row, returned `Pending`, and the next began again
-            // at the top (R1-F3).
-            let read = SpawnedTask::spawn(async move {
+            let read = async move {
                 // An operator with several inputs can return one partition
                 // per input, in their order (`in_table_order`): read them in
                 // turn.
@@ -517,11 +518,27 @@ impl ExecutionPlan for TailExec {
                     suffix.push(batch?)?;
                 }
                 suffix.finish(&schema, &layout, batch_size)
-            });
-            let batches = read
-                .join_unwind()
-                .await
-                .map_err(|e| DataFusionError::ExecutionJoin(Box::new(e)))??;
+            };
+            // An input that holds another tail is read in a task of its
+            // own, as that tail reads its input in another, so however deep
+            // the tails nest, each task polls the operators between two of
+            // them: on a worker's own stack, and with a cooperative budget
+            // of its own. Polled in one task, every nested plan's
+            // `CooperativeExec` spent the task's budget on the way down,
+            // and below about 128 of them each poll ran out before it
+            // reached a row, returned `Pending`, and the next began again
+            // at the top (R1-F3). Any other input is read where the tail
+            // is: a task of its own takes a worker from the input's own
+            // tasks, and in #580's harness took `sort("a").tail(5)` on 8
+            // partitions from 0.88 to 1.19 times the full sort.
+            let batches = if nests {
+                SpawnedTask::spawn(read)
+                    .join_unwind()
+                    .await
+                    .map_err(|e| DataFusionError::ExecutionJoin(Box::new(e)))??
+            } else {
+                read.await?
+            };
             Ok::<_, DataFusionError>(stream::iter(batches.into_iter().map(Ok)))
         }
         .into_stream()
