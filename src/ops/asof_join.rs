@@ -161,17 +161,16 @@ pub fn asof_join_impl(
     }
 
     // 3. Collect both DataFrames to batches, in table order: the search
-    // relies on each side's sort by its time column.
+    // relies on each side's sort by its time column. The two sides run at
+    // the same time (#155); when both fail, the left side's error is the one
+    // raised, as when they ran one after the other.
     let (left_ordered, right_ordered) = (table.ordered_df()?, other.ordered_df()?);
-    let (left_batches, right_batches) = RUNTIME.block_on(async {
-        let left_future = left_ordered.collect();
-        let right_future = right_ordered.collect();
-
-        let left_result = left_future.await.map_err(LtseqError::collect)?;
-        let right_result = right_future.await.map_err(LtseqError::collect)?;
-
-        Ok::<_, LtseqError>((left_result, right_result))
-    })?;
+    let (left_result, right_result) = RUNTIME.block_on(futures_util::future::join(
+        left_ordered.collect(),
+        right_ordered.collect(),
+    ));
+    let left_batches = left_result.map_err(LtseqError::collect)?;
+    let right_batches = right_result.map_err(LtseqError::collect)?;
 
     // 4. Get actual schemas from batches
     let left_schema = left_batches

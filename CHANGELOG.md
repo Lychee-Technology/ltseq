@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- `show(n)` reads only the `n` rows it prints (#155). It collected the whole table first, so printing ten rows of a large table held all of it in memory; a declared order now plans as a top-n sort.
+- `pivot()` returns the aggregate as a lazy plan (#155). It executed the aggregate at the call and returned its rows from memory; it now executes only to find the distinct pivot values, which name the output columns, and the aggregate runs when the result is read. An error the aggregate raises is raised then, by the terminal, instead of by `pivot()`, and a result read twice runs it twice. `test_no_materialization_rule.py` now checks that `src/ops/pivot.rs` executes nothing else.
+- `rvs()`, `step()` and keyed `distinct()` no longer copy their snapshot of the table into one batch (#155). That copy briefly held the table twice.
+- `asof_join()` collects its two inputs at the same time instead of one after the other (#155). When both fail, the left one's error is still the one raised.
+
 ## 0.1.0 (2026-12-21)
 
 The first release published to PyPI. The entries below describe changes against the pre-release builds from source; the v0.5 API transition is still in progress (contract §1.4).

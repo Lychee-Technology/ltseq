@@ -212,21 +212,35 @@ impl LTSeqTable {
         sort_specs: Vec<SortSpec>,
     ) -> Result<Self, LtseqError> {
         let schema = batches.first().map_or(schema, |batch| batch.schema());
+        let df = Self::read_collected(&session, batches, Arc::clone(&schema), &sort_specs)?;
+        Ok(LTSeqTable::from_df_with_schema(
+            session, df, schema, sort_specs, None,
+        ))
+    }
+
+    /// The plan of [`Self::from_collected`]: `batches` read back as one
+    /// partition, one batch after another in their order, declaring the
+    /// order `sort_specs` names. The batches are shared, not copied, by
+    /// every execution of the plan. `schema` is the batches' schema; it is
+    /// the plan's schema when there are none.
+    pub(crate) fn read_collected(
+        session: &SessionContext,
+        batches: Vec<RecordBatch>,
+        schema: Arc<ArrowSchema>,
+        sort_specs: &[SortSpec],
+    ) -> Result<DataFrame, LtseqError> {
         let snapshot = StreamingTable::try_new(
             Arc::clone(&schema),
             vec![Arc::new(Collected {
-                schema: Arc::clone(&schema),
+                schema,
                 batches: batches.into(),
             })],
         )
         .map_err(|e| LtseqError::with_context("Failed to create table", e))?
-        .with_sort_order(metadata::sort_specs_to_df_sort_exprs(&sort_specs));
-        let df = session
+        .with_sort_order(metadata::sort_specs_to_df_sort_exprs(sort_specs));
+        session
             .read_table(Arc::new(snapshot))
-            .map_err(|e| LtseqError::with_context("Failed to read table", e))?;
-        Ok(LTSeqTable::from_df_with_schema(
-            session, df, schema, sort_specs, None,
-        ))
+            .map_err(|e| LtseqError::with_context("Failed to read table", e))
     }
 
     /// Create a zero-row table with the given schema.
@@ -470,11 +484,21 @@ impl LTSeqTable {
     fn show(&self, py: Python<'_>, n: usize) -> PyResult<String> {
         let schema = self.require_schema()?;
 
-        // Full-table collect + formatting: release the GIL. Ordering clones
-        // the plan, which recurses through its expressions (#335).
+        // Execution + formatting: release the GIL. Ordering clones the plan,
+        // which recurses through its expressions (#335). Only the `n` rows
+        // printed are read (#155): the limit over the root sort plans as a
+        // top-n, which keeps `n` rows instead of the whole table. DataFusion
+        // plans the fetch as a signed 64-bit literal, so an `n` above
+        // `i64::MAX` would wrap to a negative LIMIT and fail to plan; no
+        // table holds that many rows, so clamping prints the same rows.
+        let fetch = n.min(i64::MAX as usize);
         detached(py, || {
+            let df = self
+                .ordered_df()?
+                .limit(0, Some(fetch))
+                .map_err(|e| LtseqError::with_context("Failed to limit rows to show", e))?;
             let batches = RUNTIME
-                .block_on(self.ordered_df()?.collect())
+                .block_on(df.collect())
                 .map_err(LtseqError::collect)?;
             Ok(format_table(&batches, schema, n))
         })
