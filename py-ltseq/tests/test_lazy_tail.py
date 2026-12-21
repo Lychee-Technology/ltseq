@@ -23,7 +23,9 @@ keep their order through a filter, select or derive after a tail and into
 the next tail (R1-F1); the rows a tail returns keep no buffer of its input,
 a list's elements and a dictionary's values included (R1-F2); and hundreds
 of chained tails, consecutive or with a filter between them, plan, print
-and read without crashing the interpreter (R1-F3).
+and read without crashing the interpreter (R1-F3). Round 2 added one: a
+tail of chunks whose dictionaries do not fit one returns them apart
+(R2-F1).
 """
 
 from __future__ import annotations
@@ -304,6 +306,32 @@ def test_the_rows_a_tail_returns_keep_no_buffer_of_their_input():
             assert result.get_total_buffer_size() < 64 * 1024, result.get_total_buffer_size()
     dictionary = whole.tail(2).to_arrow().column("words").chunk(0)
     assert len(dictionary.dictionary) <= 2
+
+
+def test_chunks_whose_dictionaries_do_not_fit_one_are_returned_apart():
+    """R2-F1: two chunks of 100 dictionary values with int8 indices, no
+    value shared, hold 200 values that one int8 dictionary cannot. The tail
+    combined its batches into one array and failed from 129 values on."""
+    chunks = [
+        pa.DictionaryArray.from_arrays(
+            pa.array(range(100), pa.int8()), pa.array([f"{c}-{i}" for i in range(100)])
+        )
+        for c in range(2)
+    ]
+    table = pa.table({"d": pa.chunked_array(chunks), "id": np.arange(200)})
+    rows = table.to_pylist()
+    with pinned_engine(target_partitions=1, batch_size=7):
+        t = LTSeq.from_arrow(table)
+        for k in (128, 129, 150, 200, 500):
+            result = t.tail(k).to_arrow()
+            assert result.schema == table.schema, k
+            assert result.to_pylist() == rows[-k:], k
+        # What follows the tail reads its rows in order. (A sort of these
+        # chunks fails before a tail sees them: DataFusion's sort combines
+        # its input's batches into one array.)
+        kept = t.tail(150).filter(lambda r: r.id % 2 == 0)
+        assert kept.to_arrow().to_pylist() == [r for r in rows[-150:] if r["id"] % 2 == 0]
+        assert t.tail(150).tail(3).to_arrow().column("id").to_pylist() == [197, 198, 199]
 
 
 DEEP = textwrap.dedent(

@@ -47,7 +47,7 @@
 //! (`stack::guarded`), as deep expressions do (#335); reading one reads the
 //! other in a task of its own ([`TailExec::execute`]).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -59,7 +59,7 @@ use datafusion::arrow::array::{
     make_array, Array, ArrayRef, AsArray, MutableArrayData, RecordBatch, RecordBatchOptions,
     UInt64Array,
 };
-use datafusion::arrow::compute::{cast, concat_batches, take};
+use datafusion::arrow::compute::{cast, take};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::error::ArrowError;
 use datafusion::catalog::{Session, TableProvider};
@@ -599,6 +599,13 @@ impl Suffix {
     /// into buffers of their own ([`compact`]), in `schema`: column `k` is
     /// the batches' column `layout[k]`, or the row's position among the
     /// last `n` where it is `None`.
+    ///
+    /// Each held batch is copied and split on its own, and no two are
+    /// joined: a batch's rows fit its types, but the rows of two may not
+    /// fit one array. Two dictionaries of 100 values with `Int8` keys each
+    /// hold a valid batch, and their 200 values do not fit one dictionary
+    /// (R2-F1). The batches the tail returns are those the input
+    /// returned, cut to `batch_size`.
     fn finish(
         mut self,
         schema: &SchemaRef,
@@ -610,40 +617,34 @@ impl Suffix {
             *front = front.slice(extra, front.num_rows() - extra);
             self.rows -= extra;
         }
-        let Some(first) = self.batches.front() else {
-            return Ok(Vec::new());
-        };
-        let input = first.schema();
-        let pieces = self
-            .batches
-            .iter()
-            .map(compact_batch)
-            .collect::<Result<Vec<_>, _>>()?;
-        let rows = match pieces.as_slice() {
-            [one] => one.clone(),
-            pieces => concat_batches(&input, pieces)?,
-        };
         let mut out = Vec::new();
         let step = batch_size.max(1);
-        let mut start = 0;
-        while start < rows.num_rows() {
-            let len = step.min(rows.num_rows() - start);
-            let batch = rows.slice(start, len);
-            let columns = layout
-                .iter()
-                .map(|column| match column {
-                    Some(j) => Arc::clone(batch.column(*j)),
-                    None => Arc::new(UInt64Array::from_iter_values(
-                        start as u64..(start + len) as u64,
-                    )) as ArrayRef,
-                })
-                .collect();
-            out.push(RecordBatch::try_new_with_options(
-                Arc::clone(schema),
-                columns,
-                &RecordBatchOptions::new().with_row_count(Some(len)),
-            )?);
-            start += len;
+        // The position of the next row among the last `n`.
+        let mut position = 0;
+        while let Some(held) = self.batches.pop_front() {
+            let rows = compact_batch(&held)?;
+            drop(held);
+            let mut start = 0;
+            while start < rows.num_rows() {
+                let len = step.min(rows.num_rows() - start);
+                let batch = rows.slice(start, len);
+                let columns = layout
+                    .iter()
+                    .map(|column| match column {
+                        Some(j) => Arc::clone(batch.column(*j)),
+                        None => Arc::new(UInt64Array::from_iter_values(
+                            position as u64..(position + len) as u64,
+                        )) as ArrayRef,
+                    })
+                    .collect();
+                out.push(RecordBatch::try_new_with_options(
+                    Arc::clone(schema),
+                    columns,
+                    &RecordBatchOptions::new().with_row_count(Some(len)),
+                )?);
+                start += len;
+                position += len;
+            }
         }
         Ok(out)
     }
@@ -728,10 +729,14 @@ fn shares_below(data_type: &DataType) -> bool {
 
 /// A dictionary array whose keys are new and whose values are the ones its
 /// rows use, [`compact`]ed, in the order of their first use.
+///
+/// The new numbers are kept in a map of the keys the rows use, not in a
+/// table as long as the dictionary: the rows of a tail are few, and the
+/// dictionary they come from can hold millions of values (R2-F2).
 fn compact_dictionary(array: &ArrayRef, key_type: &DataType) -> Result<ArrayRef, ArrowError> {
     let dictionary = array.as_any_dictionary();
     let keys = dictionary.keys();
-    let mut renumbered: Vec<Option<u64>> = vec![None; dictionary.values().len()];
+    let mut renumbered: HashMap<usize, u64> = HashMap::new();
     let mut used: Vec<u64> = Vec::new();
     // `normalized_keys` panics on a dictionary of no values, whose keys
     // are all NULL.
@@ -745,7 +750,7 @@ fn compact_dictionary(array: &ArrayRef, key_type: &DataType) -> Result<ArrayRef,
         .enumerate()
         .map(|(row, key)| {
             keys.is_valid(row).then(|| {
-                *renumbered[key].get_or_insert_with(|| {
+                *renumbered.entry(key).or_insert_with(|| {
                     used.push(key as u64);
                     used.len() as u64 - 1
                 })
@@ -1326,6 +1331,197 @@ mod tests {
         );
         let compacted = compact(&empty).expect("compact");
         assert_eq!(compacted.to_data(), empty.to_data());
+    }
+
+    /// Two dictionaries of 100 values with `Int8` keys, no value shared,
+    /// in two batches: the 200 values do not fit one `Int8` dictionary,
+    /// and the tail combined its batches into one array (R2-F1).
+    #[test]
+    fn batches_whose_dictionaries_do_not_fit_one_are_returned_apart() {
+        use datafusion::arrow::array::{DictionaryArray, Int8Array, StringArray};
+        use datafusion::arrow::datatypes::Int8Type;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new(
+                "d",
+                DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::Utf8)),
+                true,
+            ),
+            Field::new("id", DataType::Int64, false),
+        ]));
+        let chunk = |c: usize| {
+            let keys = Int8Array::from_iter_values(0..100);
+            let values = StringArray::from_iter_values((0..100).map(|i| format!("{c}-{i}")));
+            let column =
+                DictionaryArray::<Int8Type>::try_new(keys, Arc::new(values)).expect("dictionary");
+            let ids = Int64Array::from_iter_values((0..100).map(|i| (c * 100 + i) as i64));
+            RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(column), Arc::new(ids)])
+                .expect("batch")
+        };
+        let out_schema = Arc::new(Schema::new(vec![
+            schema.field(0).clone(),
+            schema.field(1).clone(),
+            Field::new("position", DataType::UInt64, false),
+        ]));
+        // 129 values are the fewest that do not fit; 150 is the review's.
+        for n in [129, 150, 200, 500] {
+            // As the input returns them, and cut in batches of 7.
+            for input_rows in [100, 7] {
+                let mut suffix = Suffix::new(n);
+                for c in 0..2 {
+                    let batch = chunk(c);
+                    let mut start = 0;
+                    while start < 100 {
+                        let len = input_rows.min(100 - start);
+                        suffix.push(batch.slice(start, len)).expect("push");
+                        start += len;
+                    }
+                }
+                let out = suffix
+                    .finish(&out_schema, &[Some(0), Some(1), None], 7)
+                    .expect("finish");
+                let kept = n.min(200);
+                let mut rows = Vec::new();
+                for batch in &out {
+                    assert_eq!(batch.schema(), out_schema, "n={n}");
+                    assert!(batch.num_rows() <= 7 && batch.num_rows() > 0, "n={n}");
+                    let d = batch.column(0).as_dictionary::<Int8Type>();
+                    let words = d.values().as_string::<i32>();
+                    let ids = batch
+                        .column(1)
+                        .as_primitive::<datafusion::arrow::datatypes::Int64Type>();
+                    let positions = batch
+                        .column(2)
+                        .as_primitive::<datafusion::arrow::datatypes::UInt64Type>();
+                    for row in 0..batch.num_rows() {
+                        let word = words.value(d.keys().value(row) as usize).to_string();
+                        rows.push((word, ids.value(row), positions.value(row)));
+                    }
+                }
+                let expected: Vec<(String, i64, u64)> = (200 - kept..200)
+                    .enumerate()
+                    .map(|(p, i)| (format!("{}-{}", i / 100, i % 100), i as i64, p as u64))
+                    .collect();
+                assert_eq!(rows, expected, "n={n} input_rows={input_rows}");
+            }
+        }
+    }
+
+    /// The bytes allocated on this thread and not yet freed, and the most
+    /// there were since [`peak_since`] last started counting: the
+    /// allocator of this test binary counts them.
+    mod counting {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        pub struct Counting;
+
+        thread_local! {
+            static LIVE: Cell<isize> = const { Cell::new(0) };
+            static PEAK: Cell<isize> = const { Cell::new(0) };
+        }
+
+        fn grew(by: isize) {
+            let _ = LIVE.try_with(|live| {
+                let now = live.get() + by;
+                live.set(now);
+                let _ = PEAK.try_with(|peak| peak.set(peak.get().max(now)));
+            });
+        }
+
+        unsafe impl GlobalAlloc for Counting {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                let p = unsafe { System.alloc(layout) };
+                if !p.is_null() {
+                    grew(layout.size() as isize);
+                }
+                p
+            }
+
+            unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+                let p = unsafe { System.alloc_zeroed(layout) };
+                if !p.is_null() {
+                    grew(layout.size() as isize);
+                }
+                p
+            }
+
+            unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+                unsafe { System.dealloc(p, layout) };
+                grew(-(layout.size() as isize));
+            }
+
+            unsafe fn realloc(&self, p: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+                let q = unsafe { System.realloc(p, layout, size) };
+                if !q.is_null() {
+                    grew(size as isize - layout.size() as isize);
+                }
+                q
+            }
+        }
+
+        /// The most bytes `f` held at once on this thread beyond what the
+        /// thread held when it began, and what it returned.
+        pub fn peak_since<T>(f: impl FnOnce() -> T) -> (usize, T) {
+            let start = LIVE.with(Cell::get);
+            PEAK.with(|peak| peak.set(start));
+            let value = f();
+            let peak = PEAK.with(Cell::get);
+            ((peak - start).max(0) as usize, value)
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: counting::Counting = counting::Counting;
+
+    /// Renumbering a dictionary's keys took a table as long as the
+    /// dictionary, 16 bytes a value, however few rows used it (R2-F2).
+    /// The scratch space now grows with the rows: three rows of a
+    /// dictionary of four million values, at the top and below a list
+    /// and a struct, take a few kilobytes at most besides the result.
+    #[test]
+    fn renumbering_a_dictionary_takes_space_for_its_rows_not_its_values() {
+        use datafusion::arrow::array::{DictionaryArray, Int32Array, ListArray, StructArray};
+        use datafusion::arrow::datatypes::Int32Type;
+        const VALUES: usize = 4_000_000;
+        let keys = Int32Array::from(vec![
+            Some(0),
+            None,
+            Some(VALUES as i32 - 1),
+            Some(VALUES as i32 / 2),
+        ]);
+        let dictionary: ArrayRef = Arc::new(
+            DictionaryArray::<Int32Type>::try_new(
+                keys,
+                Arc::new(Int64Array::from_iter_values(0..VALUES as i64)),
+            )
+            .expect("dictionary"),
+        );
+        let offsets = datafusion::arrow::buffer::OffsetBuffer::from_lengths(vec![1; 4]);
+        let list: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new_list_field(dictionary.data_type().clone(), true)),
+            offsets,
+            Arc::clone(&dictionary),
+            None,
+        ));
+        let structs: ArrayRef = Arc::new(StructArray::from(vec![(
+            Arc::new(Field::new("d", dictionary.data_type().clone(), true)),
+            Arc::clone(&dictionary),
+        )]));
+        for (what, column) in [
+            ("dictionary", dictionary),
+            ("list", list),
+            ("struct", structs),
+        ] {
+            let rows = column.slice(1, 3);
+            let (peak, compacted) = counting::peak_since(|| compact(&rows).expect("compact"));
+            assert_eq!(compacted.to_data(), rows.to_data(), "{what}");
+            let result = compacted.get_array_memory_size();
+            // The old table alone was 64 MB.
+            assert!(
+                peak.saturating_sub(result) < 16 << 10,
+                "{what}: {peak} bytes at the peak, {result} in the result"
+            );
+        }
     }
 
     #[test]
