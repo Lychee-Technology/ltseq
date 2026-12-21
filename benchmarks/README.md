@@ -9,7 +9,7 @@ This directory holds LTSeq's performance benchmarks: core-operation micro-benchm
 | 文件 / File | 用途 / Purpose | 需要数据 / Needs data |
 |---|---|---|
 | `run_all.py` | 一键编排：按序运行 build → 核心基准 → ClickBench 对比，并打印 PASS/SKIP/FAIL 摘要 | 否（自带门控）/ No (gated) |
-| `bench_core.py` | LTSeq 单引擎核心基准，10K/100K/1M 三档，分三组：算子（输入先解析进内存，计时区只含算子的构建与执行）、I/O、端到端（`e2e_csv_*`，含 CSV 解析） / Core suite in three groups: operators on in-memory input, I/O, and end-to-end CSV pipelines (`e2e_csv_*`) | 否（内部生成临时数据）/ No |
+| `bench_core.py` | LTSeq 单引擎核心基准，10K/100K/1M 三档，分三组：算子（输入先解析进内存，计时区只含算子的构建与执行）、I/O、端到端（`e2e_csv_*`，含 CSV 解析）；`--suite topk` 另测已排序表的 `tail`/`head`/`slice` 与全排序在各 TopK fetch 大小下的对比（#580，`--sweep` 扫描 K） / Core suite in three groups: operators on in-memory input, I/O, and end-to-end CSV pipelines (`e2e_csv_*`); `--suite topk` times sorted `tail`/`head`/`slice` against the full sort across TopK fetch sizes (#580; `--sweep` sweeps K) | 否（内部生成临时数据）/ No |
 | `bench_arrow_boundary.py` | Python↔Rust Arrow 边界：`from_arrow` / `to_arrow` / `pa.table(t)` / cursor 的耗时与峰值 RSS 增量，每项在独立子进程中测量（#143） / Arrow boundary transfer time and peak-RSS growth, one subprocess per op | 否（内部生成）/ No |
 | `bench_fold.py` | `fold` 把 Arrow 行转换成 Python 对象的方式对比：整表一次、按批，以及保证转换错误先于回调出现的几种做法；每项在独立子进程中测量耗时、峰值 RSS 增量与 `tracemalloc` 峰值（#552） / Ways for `fold` to convert its Arrow rows to Python: the whole table at once, in batches, and variants that keep conversion errors ahead of the callback; time, peak-RSS growth and `tracemalloc` peak, in fresh subprocesses | 否（内部生成）/ No |
 | `bench_partition_keys.py` | 多列 `partition()` 的键构造：逐行按下标取值与 `zip` 的对比，以及当前代码从 distinct 查询到键列表的端到端耗时（#548） / Building multi-column `partition()` keys: indexing each row against `zip`, and the checkout's end-to-end key discovery | 否（内部生成）/ No |
@@ -61,6 +61,14 @@ uv run --group bench python benchmarks/run_all.py --prepare     # 运行前显�
 
 ```bash
 uv run python benchmarks/bench_core.py --target-partitions 2
+```
+
+`bench_core.py --suite topk` 用 5,000,000 个带种子的随机 Int64 键（单个内存分区），在 1 和 8 个目标分区下测 `sort`、已排序的 `tail(5)`、`head(5)`、`slice(10, 5)`、`slice(10, N - 20)` 与 `len(t.sort("a"))`；`--sweep` 另扫描 K 并报告与全排序的交叉点，较慢，需显式开启。说明见 `docs/BENCHMARK.md`。
+
+`bench_core.py --suite topk` times `sort`, sorted `tail(5)`, `head(5)`, `slice(10, 5)`, `slice(10, N - 20)` and `len(t.sort("a"))` on 5,000,000 seeded random Int64 keys in one in-memory partition, at target partitions 1 and 8; the slow `--sweep` adds the K sweep and reports where it crosses the full sort. See `docs/BENCHMARK.md`.
+
+```bash
+uv run python benchmarks/bench_core.py --suite topk --sweep
 ```
 
 `run_all.py` **不会**自动下载约 14GB 的 ClickBench 数据集。若对比所需的 parquet 不存在，`bench_vs` 步骤会被标记为 SKIP 并给出准备数据的指引；只有显式传 `--prepare` 或先手动运行 `prepare_data.py` 才会准备数据。

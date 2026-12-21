@@ -224,3 +224,292 @@ def test_layout_flags_pin_the_run_and_the_saved_layout(monkeypatch):
 
     assert [(c["target_partitions"], c["batch_size"]) for c in layouts] == [(2, 7), (2, 7)]
     assert current_engine_config() == before
+
+
+# ---------------------------------------------------------------------------
+# The sorted-slice suite (#580): --suite topk
+# ---------------------------------------------------------------------------
+
+TOPK_N = 200
+
+
+def topk_layout(monkeypatch, target_partitions: int) -> tuple[dict, dict[str, set[type]], list[str]]:
+    """One tiny layout of the topk suite with the sweep, recording what each
+    timed call returned and which calls counted rows inside the timer."""
+    returned: dict[str, set[type]] = {}
+    counted_in_timer: list[str] = []
+    current: list[str] = []
+    timing = [False]
+
+    original_timer = bench_core.timer
+
+    @bench_core.contextmanager
+    def flagging_timer():
+        timing[0] = True
+        try:
+            with original_timer() as t:
+                yield t
+        finally:
+            timing[0] = False
+
+    original_len = LTSeq.__len__
+
+    def recording_len(self):
+        if timing[0]:
+            counted_in_timer.append(current[-1])
+        return original_len(self)
+
+    original_consume = bench_core.consume
+
+    def recording_consume(result):
+        if timing[0]:
+            returned.setdefault(current[-1], set()).add(type(result))
+        original_consume(result)
+
+    original_cases = bench_core.topk_cases
+    original_sweep = bench_core.sweep_cases
+
+    def named(cases):
+        def wrap(case):
+            def op(t):
+                current.append(case.name)
+                return case.op(t)
+
+            return bench_core.SliceCase(case.name, op, case.offset, case.length)
+
+        return [wrap(c) for c in cases]
+
+    monkeypatch.setattr(bench_core, "timer", flagging_timer)
+    monkeypatch.setattr(LTSeq, "__len__", recording_len)
+    monkeypatch.setattr(bench_core, "consume", recording_consume)
+    monkeypatch.setattr(bench_core, "topk_cases", lambda n: named(original_cases(n)))
+    monkeypatch.setattr(bench_core, "sweep_cases", lambda n: named(original_sweep(n)))
+
+    layout = bench_core.run_topk_layout(
+        bench_core.topk_input(TOPK_N, 7),
+        target_partitions=target_partitions,
+        batch_size=None,
+        sweep=True,
+        warmup=0,
+        iterations=2,
+    )
+    return layout, returned, counted_in_timer
+
+
+@pytest.mark.parametrize("target_partitions", [1, 2])
+def test_topk_suite_times_every_case_through_collect(monkeypatch, target_partitions):
+    layout, returned, counted_in_timer = topk_layout(monkeypatch, target_partitions)
+    rows = {r["name"]: r for r in layout["results"]}
+
+    assert layout["input_partitions"] == 1
+    assert layout["engine"]["target_partitions"] == target_partitions
+    counts = {"len_input", "len_sort"}
+    for name, r in rows.items():
+        expected = int if name in counts else LTSeq
+        assert returned[name] == {expected}, name
+        assert len(r["samples_ms"]) == 2, name
+        assert r["min_ms"] <= r["median_ms"] <= r["max_ms"], name
+        assert (r["physical_plan"] is None) == (name in counts), name
+    # tail() counts the rows before it returns its plan; that count is timed.
+    assert "tail_5" in counted_in_timer
+    assert "slice_n_minus_5_5" not in counted_in_timer
+    assert rows["sort"]["ratio_to_sort"] == 1
+    sweep = [r for r in layout["results"] if r["name"].startswith("sweep_")]
+    assert [r["k"] for r in sweep] == bench_core.sweep_ks(TOPK_N)
+    assert layout["crossover"]["points"][-1]["k"] == TOPK_N - 10
+
+
+def test_topk_cases_return_the_slices_they_name():
+    data = bench_core.topk_input(TOPK_N, 7)
+    keys = sorted(data["a"].to_pylist())
+    assert data["a"].num_chunks == 1
+    assert bench_core.topk_input(TOPK_N, 7).equals(data)
+
+    t = LTSeq.from_arrow(data)
+    for case in bench_core.topk_cases(TOPK_N) + bench_core.sweep_cases(TOPK_N):
+        result = case.op(t)
+        if case.k is None:
+            continue
+        assert result.to_arrow()["a"].to_pylist() == keys[case.offset : case.k], case.name
+    cases = {c.name: c for c in bench_core.topk_cases(TOPK_N)}
+    assert cases["len_sort"].op(t) == TOPK_N
+    assert cases["sort"].op(t).to_arrow()["a"].to_pylist() == keys
+
+
+def test_sweep_runs_from_small_prefixes_through_nearly_every_row():
+    n = 5_000_000
+    ks = bench_core.sweep_ks(n)
+    assert ks == sorted(set(ks))
+    assert ks[0] == 15 and ks[-1] == n - 10
+    assert all(bench_core.TOPK_SWEEP_OFFSET < k <= n - 10 for k in ks)
+    assert all(c.offset == 10 and c.k == k for c, k in zip(bench_core.sweep_cases(n), ks))
+
+
+@pytest.mark.parametrize(
+    "sweep, faster_through, slower_from, conclusive",
+    [
+        # Bracketed by neighbours: conclusive.
+        ([(10, [1, 2]), (20, [3, 4]), (30, [20, 21]), (40, [30, 31])], 20, 30, True),
+        # An overlapping K between them: inconclusive.
+        ([(10, [1, 2]), (20, [9, 11]), (30, [20, 21])], 10, 30, False),
+        # Faster at every K: no crossing.
+        ([(10, [1, 2]), (20, [3, 4])], 20, None, True),
+        # Slower at every K: no crossing either.
+        ([(10, [20, 21]), (20, [30, 31])], None, 10, True),
+        # Never clearly faster or slower.
+        ([(10, [9, 11]), (20, [9.5, 10.5])], None, None, False),
+        # Faster again after a slower K: not a crossing.
+        ([(10, [1, 2]), (20, [20, 21]), (30, [1, 2])], 10, None, False),
+    ],
+)
+def test_crossover_needs_separated_samples(sweep, faster_through, slower_from, conclusive):
+    result = bench_core.crossover([8, 10, 12], sweep)
+
+    assert result["faster_through"] == faster_through
+    assert result["slower_from"] == slower_from
+    assert result["conclusive"] == conclusive
+    assert [p["k"] for p in result["points"]] == [k for k, _ in sweep]
+
+
+@pytest.mark.parametrize(
+    "sweep, summary",
+    [
+        (
+            [(10, [1, 2]), (20, [3, 4]), (30, [20, 21]), (40, [30, 31])],
+            "crosses between K=20 and K=30",
+        ),
+        ([(10, [1, 2]), (20, [3, 4])], "no crossing: every K through 20 is faster than the full sort"),
+        # Slower at every K: no overlap to blame.
+        ([(10, [20, 21]), (20, [30, 31])], "no crossing: every K from 10 is slower than the full sort"),
+        # Overlap only: the samples are to blame.
+        (
+            [(10, [1, 2]), (20, [9, 11]), (30, [20, 21])],
+            "inconclusive between K=10 and K=30: the samples at K=20 overlap the full sort's",
+        ),
+        (
+            [(10, [9, 11]), (20, [9.5, 10.5])],
+            "inconclusive between the smallest K and the largest K: "
+            "the samples at K=10 and K=20 overlap the full sort's",
+        ),
+        # The one-partition shape of #580: faster, slower, faster, slower, with
+        # every K separated from the full sort. Not an overlap.
+        (
+            [(10_000, [1, 2]), (15_000, [20, 21]), (20_000, [1, 2]), (30_000, [20, 21])],
+            "inconclusive between K=10000 and K=30000: the verdicts are not monotonic "
+            "in K (slower at K=15000, faster at K=20000)",
+        ),
+        (
+            [(10, [1, 2]), (20, [20, 21]), (30, [1, 2])],
+            "inconclusive between K=10 and the largest K: the verdicts are not monotonic "
+            "in K (slower at K=20, faster at K=30)",
+        ),
+        # Both at once: each is named.
+        (
+            [(10, [1, 2]), (20, [9, 11]), (30, [1, 2]), (40, [20, 21])],
+            "inconclusive between K=10 and K=40: the samples at K=20 overlap the full "
+            "sort's; the verdicts are not monotonic in K (faster at K=30)",
+        ),
+    ],
+)
+def test_crossover_summary_names_why_it_is_inconclusive(sweep, summary):
+    result = bench_core.crossover([8, 10, 12], sweep)
+
+    assert result["summary"] == summary
+    assert result["conclusive"] == (not summary.startswith("inconclusive"))
+    if not any(p["verdict"] == "overlap" for p in result["points"]):
+        assert "overlap" not in summary
+
+
+def test_plan_outline_tells_a_topk_from_a_full_sort():
+    physical = (
+        "SortPreservingMergeExec: [a@0 ASC NULLS LAST], fetch=15\n"
+        "  SortExec: TopK(fetch=15), expr=[a@0 ASC NULLS LAST], preserve_partitioning=[true]\n"
+        "    StreamingTableExec: partition_sizes=1\n"
+    )
+    assert bench_core.plan_outline(physical) == (
+        "SortPreservingMergeExec[fetch=15] <- SortExec[TopK(fetch=15)] <- StreamingTableExec"
+    )
+
+
+def test_topk_flags_need_the_topk_suite():
+    with pytest.raises(SystemExit):
+        bench_core.parse_args(["--sweep"])
+    with pytest.raises(SystemExit):
+        bench_core.parse_args(["--suite", "topk", "--rows", "50"])
+    assert bench_core.parse_args([]).output == bench_core.DEFAULT_OUTPUT
+    args = bench_core.parse_args(["--suite", "topk", "--sweep"])
+    assert args.output == bench_core.DEFAULT_TOPK_OUTPUT
+    assert (args.rows, args.seed, args.iterations) == (5_000_000, 580, 5)
+    args = bench_core.parse_args(["--suite", "topk", "--rows", "5000000", "--iterations", "5"])
+    assert (args.rows, args.seed, args.iterations) == (5_000_000, 580, 5)
+
+
+@pytest.mark.parametrize(
+    "flag, value",
+    [("--iterations", "5"), ("--rows", "5000000"), ("--seed", "580"), ("--iterations", "2")],
+)
+def test_topk_flags_given_at_their_default_still_need_the_topk_suite(flag, value, capsys):
+    with pytest.raises(SystemExit):
+        bench_core.parse_args([flag, value])
+    assert f"{flag} only apply to --suite topk" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("suite", ["core", "topk"])
+@pytest.mark.parametrize("flag", ["--target-partitions", "--batch-size"])
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_layout_flags_below_one_are_refused_before_anything_runs(
+    suite, flag, value, monkeypatch, capsys
+):
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("a refused layout must not start a run")
+
+    monkeypatch.setattr(bench_core, "run_topk_layout", must_not_run)
+    monkeypatch.setattr(bench_core, "run_suite", must_not_run)
+    with pytest.raises(SystemExit):
+        bench_core.main(["--suite", suite, flag, value])
+    assert f"{flag} must be at least 1" in capsys.readouterr().err
+
+
+def test_topk_suite_runs_an_explicit_zero_partition_layout_instead_of_the_defaults(
+    monkeypatch, tmp_path
+):
+    # Past argument validation (a caller building the namespace itself), a
+    # zero count is still the one layout asked for, which the engine refuses,
+    # never a request for the default layouts.
+    monkeypatch.setattr(
+        bench_core, "topk_input", lambda rows, seed: pa.table({bench_core.TOPK_KEY: [1]})
+    )
+    seen = []
+
+    def record(data, *, target_partitions, **kwargs):
+        seen.append(target_partitions)
+        with pinned_engine(target_partitions=target_partitions):
+            pass
+
+    monkeypatch.setattr(bench_core, "run_topk_layout", record)
+    args = bench_core.parse_args(["--suite", "topk", "--output", str(tmp_path / "out.json")])
+    args.target_partitions = 0
+    with pytest.raises(ValueError):
+        bench_core.run_topk_suite(args)
+    assert seen == [0]
+
+
+def test_topk_suite_saves_samples_plans_and_the_layouts(tmp_path):
+    out = tmp_path / "topk.json"
+    before = current_engine_config()
+
+    bench_core.main(
+        ["--suite", "topk", "--rows", "100", "--iterations", "2",
+         "--target-partitions", "3", "--output", str(out)]
+    )
+
+    saved = json.loads(out.read_text())
+    assert saved["input"]["rows"] == 100 and saved["input"]["chunks"] == 1
+    assert saved["iterations"] == 2 and saved["sweep_offset"] is None
+    [layout] = saved["layouts"]
+    assert layout["engine"]["target_partitions"] == 3
+    assert layout["crossover"] is None
+    assert {r["name"] for r in layout["results"]} == {
+        c.name for c in bench_core.topk_cases(100)
+    }
+    assert current_engine_config() == before

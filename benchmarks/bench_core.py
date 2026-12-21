@@ -25,6 +25,14 @@ or to the file ``--output`` names.
 whole run through the test-only override of #274 (default: the CPU count and
 the engine's batch size), so partition-scaling measurements such as #251's
 compare runs at fixed layouts. The layout used is saved under ``engine`` in the results.
+
+``--suite topk`` runs the sorted-slice cases of #580 instead: seeded random
+Int64 keys (5,000,000 by default) in one in-memory partition, at target
+partitions 1 and 8, timing ``sort("a")``, sorted ``tail(5)``, ``head(5)``,
+``slice(10, 5)``, ``slice(10, N - 20)`` and ``len(t.sort("a"))`` through
+``collect()``. ``--sweep`` adds ``slice(10, K - 10)`` for K from 15 through
+``N - 10`` and reports where it crosses the full sort. It records every
+sample and each case's physical plan in benchmarks/results_topk.json.
 """
 
 import argparse
@@ -103,6 +111,21 @@ def consume(result: object) -> None:
             f"benchmark op returned {type(result).__name__}; return an LTSeq "
             "(the harness executes it) or the result of a terminal call"
         )
+
+
+def time_op(op: Callable[[], object], *, warmup: int, iterations: int) -> list[float]:
+    """Milliseconds of each timed ``op()`` plus the execution of its result.
+
+    ``warmup`` untimed runs come first.
+    """
+    for _ in range(warmup):
+        consume(op())
+    times = []
+    for _ in range(iterations):
+        with timer() as t:
+            consume(op())
+        times.append(t["elapsed_ms"])
+    return times
 
 
 def generate_test_csv(path: str, num_rows: int, num_cols: int = 5) -> None:
@@ -187,17 +210,7 @@ class Benchmarks:
         closes over before calling this; operator benchmarks take theirs from
         ``table()``, already in memory.
         """
-        # Warmup
-        for _ in range(warmup):
-            consume(op())
-
-        # Timed runs
-        times = []
-        for _ in range(iterations):
-            with timer() as t:
-                consume(op())
-            times.append(t["elapsed_ms"])
-
+        times = time_op(op, warmup=warmup, iterations=iterations)
         avg_time = sum(times) / len(times)
         rows_per_sec = (rows / avg_time) * 1000 if avg_time > 0 else 0
 
@@ -668,6 +681,23 @@ def collect_host_info() -> dict:
             pass
     else:
         info["cpu"] = platform.processor() or "unknown"
+        # Linux: platform.processor() is often empty; /proc names the model.
+        try:
+            with open("/proc/cpuinfo") as f:
+                for line in f:
+                    if line.startswith("model name"):
+                        info["cpu"] = line.split(":", 1)[1].strip()
+                        break
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemTotal:"):
+                        info["memory"] = line.split(":", 1)[1].strip()
+                        break
+        except OSError:
+            pass
+    info["cpus_usable"] = (
+        len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    )
 
     # Git commit
     try:
@@ -700,6 +730,345 @@ def save_results(results: list[BenchmarkResult], path: str) -> None:
     print(f"\nResults saved to {path}")
 
 
+# =============================================================================
+# Sorted slices across TopK fetch sizes (#580; opt-in: --suite topk)
+# =============================================================================
+#
+# A slice of a sorted table keeps K = offset + length rows of the sort, which
+# DataFusion plans as a TopK (a sort with a fetch of K). For small K that
+# avoids sorting every row; for K near the row count the heap may cost more
+# than the full sort. This suite measures where the two cross for LTSeq,
+# whose sort adds a position key for stability (#268) and whose tail() counts
+# the rows (len()) before it returns its plan. Every case times the call and
+# the collect() of its result, so tail()'s count is inside the timed region.
+# len(t.sort("a")) is timed on its own to isolate that count.
+
+TOPK_ROWS = 5_000_000
+TOPK_SEED = 580
+TOPK_PARTITIONS = (1, 8)
+TOPK_ITERATIONS = 5
+TOPK_KEY = "a"
+# Prefix sizes of the sweep below the fractions of the row count.
+TOPK_SWEEP_PREFIXES = (
+    15, 100, 1_000, 2_000, 5_000, 10_000, 15_000, 20_000, 30_000, 50_000, 100_000
+)
+TOPK_SWEEP_FRACTIONS = (0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
+# The offset of every slice in the sweep: small and nonzero, as in slice(10, ...).
+TOPK_SWEEP_OFFSET = 10
+DEFAULT_TOPK_OUTPUT = Path(__file__).parent / "results_topk.json"
+
+
+def topk_input(num_rows: int, seed: int):
+    """``num_rows`` seeded random Int64 keys in column ``a``, as one
+    ``pyarrow`` chunk, so ``from_arrow`` reads them as one in-memory
+    partition."""
+    import numpy as np
+    import pyarrow as pa
+
+    info = np.iinfo(np.int64)
+    keys = np.random.default_rng(seed).integers(
+        info.min, info.max, size=num_rows, dtype=np.int64, endpoint=True
+    )
+    return pa.table({TOPK_KEY: pa.array(keys, pa.int64())})
+
+
+@dataclass(frozen=True)
+class SliceCase:
+    """One timed call on the input table.
+
+    ``offset`` and ``length`` describe a slice of the sorted rows, and are
+    ``None`` for the full sort and the counts.
+    """
+
+    name: str
+    op: Callable[[LTSeq], object]
+    offset: int | None = None
+    length: int | None = None
+
+    @property
+    def k(self) -> int | None:
+        """The slice's fetch: the rows of the sort it keeps."""
+        if self.offset is None or self.length is None:
+            return None
+        return self.offset + self.length
+
+
+def sorted_by_key(t: LTSeq) -> LTSeq:
+    return t.sort(TOPK_KEY)
+
+
+def topk_cases(n: int) -> list[SliceCase]:
+    """The fixed cases at ``n`` rows: the full sort, the counts and the
+    slices #580 names."""
+    return [
+        SliceCase("sort", sorted_by_key),
+        SliceCase("len_input", lambda t: len(t)),
+        SliceCase("len_sort", lambda t: len(sorted_by_key(t))),
+        SliceCase("tail_5", lambda t: sorted_by_key(t).tail(5), n - 5, 5),
+        # tail(5)'s slice without its count.
+        SliceCase("slice_n_minus_5_5", lambda t: sorted_by_key(t).slice(n - 5, 5), n - 5, 5),
+        SliceCase("slice_10_n_minus_20", lambda t: sorted_by_key(t).slice(10, n - 20), 10, n - 20),
+        SliceCase("head_5", lambda t: sorted_by_key(t).head(5), 0, 5),
+        SliceCase("slice_10_5", lambda t: sorted_by_key(t).slice(10, 5), 10, 5),
+    ]
+
+
+def sweep_ks(n: int) -> list[int]:
+    """The fetch sizes K of the sweep at ``n`` rows, from small prefixes
+    through ``n - 10``."""
+    ks = set(TOPK_SWEEP_PREFIXES) | {round(f * n) for f in TOPK_SWEEP_FRACTIONS} | {n - 10}
+    return sorted(k for k in ks if TOPK_SWEEP_OFFSET < k <= n - 10)
+
+
+def sweep_cases(n: int) -> list[SliceCase]:
+    """``slice(10, K - 10)`` of the sorted rows for every K of ``sweep_ks``."""
+    offset = TOPK_SWEEP_OFFSET
+
+    def case(k: int) -> SliceCase:
+        length = k - offset
+        return SliceCase(
+            f"sweep_k{k}",
+            lambda t: sorted_by_key(t).slice(offset, length),
+            offset,
+            length,
+        )
+
+    return [case(k) for k in sweep_ks(n)]
+
+
+def median(values: Sequence[float]) -> float:
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2
+
+
+def plan_outline(physical: str) -> str:
+    """The operators of a physical plan, root first, each with its TopK,
+    fetch and skip: enough to tell a TopK from a full sort."""
+    import re
+
+    parts = []
+    for line in physical.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        name = line.split(":", 1)[0].split(" ", 1)[0]
+        extras = re.findall(r"TopK\(fetch=\d+\)|\b(?:fetch|skip)=\d+", line)
+        parts.append(name + (f"[{', '.join(extras)}]" if extras else ""))
+    return " <- ".join(parts)
+
+
+def input_partitions(t: LTSeq) -> int:
+    """The partitions of the scan under ``t``'s plan: the leaf operator's."""
+    operators = t._explain_pipeline()["operators"]
+    return operators[-1]["partitions"]
+
+
+def k_list(ks: Sequence[int]) -> str:
+    """``K=a``, ``K=a and K=b`` or ``K=a, K=b and K=c``."""
+    named = [f"K={k}" for k in ks]
+    return named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
+
+
+def crossover(sort_ms: Sequence[float], sweep: Sequence[tuple[int, Sequence[float]]]) -> dict:
+    """Where the sliced sort stops being cheaper than the full sort.
+
+    A K is ``faster`` when its slowest sample beats the full sort's fastest,
+    ``slower`` when its fastest sample is slower than the full sort's
+    slowest, and ``overlap`` otherwise. The crossing is bracketed by the
+    largest K up to which every K is faster and the smallest K from which
+    every K is slower; it is conclusive when those two K are neighbours in
+    the sweep, or when every K is faster or every K is slower.
+
+    An inconclusive summary names what lies between the two: the K whose
+    samples overlap the full sort's, and the K that are clearly faster or
+    slower there, which make the verdicts non-monotonic in K. The two are
+    told apart because they mean different things: an overlap is noise, a
+    faster K after a slower one is a reversal the samples resolve.
+    """
+    lo, hi, mid = min(sort_ms), max(sort_ms), median(sort_ms)
+    points = []
+    for k, samples in sorted(sweep):
+        if max(samples) < lo:
+            verdict = "faster"
+        elif min(samples) > hi:
+            verdict = "slower"
+        else:
+            verdict = "overlap"
+        points.append({"k": k, "ratio": median(samples) / mid, "verdict": verdict})
+
+    faster_through = None
+    for p in points:
+        if p["verdict"] != "faster":
+            break
+        faster_through = p["k"]
+    slower_from = None
+    for p in reversed(points):
+        if p["verdict"] != "slower":
+            break
+        slower_from = p["k"]
+
+    ks = [p["k"] for p in points]
+    start = 0 if faster_through is None else ks.index(faster_through) + 1
+    end = len(ks) if slower_from is None else ks.index(slower_from)
+    between = points[start:end]
+    if not points:
+        summary, conclusive = "no sweep", False
+    elif faster_through == ks[-1]:
+        summary, conclusive = f"no crossing: every K through {ks[-1]} is faster than the full sort", True
+    elif slower_from == ks[0]:
+        summary, conclusive = f"no crossing: every K from {ks[0]} is slower than the full sort", True
+    elif not between:
+        summary, conclusive = f"crosses between K={faster_through} and K={slower_from}", True
+    else:
+        low = "the smallest K" if faster_through is None else f"K={faster_through}"
+        high = "the largest K" if slower_from is None else f"K={slower_from}"
+        reasons = []
+        overlapping = [p["k"] for p in between if p["verdict"] == "overlap"]
+        if overlapping:
+            reasons.append(f"the samples at {k_list(overlapping)} overlap the full sort's")
+        separated = [p for p in between if p["verdict"] != "overlap"]
+        if separated:
+            # Between the bracket the first K is not faster and the last is
+            # not slower, so a separated K there breaks the order in K.
+            reasons.append(
+                "the verdicts are not monotonic in K ("
+                + ", ".join(f"{p['verdict']} at K={p['k']}" for p in separated)
+                + ")"
+            )
+        summary = f"inconclusive between {low} and {high}: " + "; ".join(reasons)
+        conclusive = False
+    return {
+        "faster_through": faster_through,
+        "slower_from": slower_from,
+        "conclusive": conclusive,
+        "summary": summary,
+        "points": points,
+    }
+
+
+def run_topk_layout(
+    data,
+    *,
+    target_partitions: int | None,
+    batch_size: int | None,
+    sweep: bool,
+    warmup: int,
+    iterations: int,
+) -> dict:
+    """Every case on ``data`` at one engine layout.
+
+    The table is built under the pin, outside the timer, and each case's
+    call and the collect() of its result are timed together. Each case's
+    physical plan is read once, untimed.
+    """
+    n = data.num_rows
+    with pinned_engine(target_partitions=target_partitions, batch_size=batch_size) as engine:
+        t = LTSeq.from_arrow(data)
+        partitions = input_partitions(t)
+        if partitions != 1:
+            raise RuntimeError(f"the input should be one partition, the scan has {partitions}")
+        print(
+            f"\nLayout: {engine['target_partitions']} target partitions, "
+            f"batch size {engine['batch_size']}, input partitions {partitions}"
+        )
+        cases = topk_cases(n) + (sweep_cases(n) if sweep else [])
+        rows = []
+        for case in cases:
+            samples = time_op(lambda: case.op(t), warmup=warmup, iterations=iterations)
+            result = case.op(t)
+            plan = result.explain_plan()[1] if isinstance(result, LTSeq) else None
+            row = {
+                "name": case.name,
+                "offset": case.offset,
+                "length": case.length,
+                "k": case.k,
+                "samples_ms": [round(s, 3) for s in samples],
+                "median_ms": round(median(samples), 3),
+                "min_ms": round(min(samples), 3),
+                "max_ms": round(max(samples), 3),
+                "physical_plan": plan,
+                "plan_outline": plan_outline(plan) if plan else None,
+            }
+            rows.append(row)
+            print(f"  {case.name:<24} median {row['median_ms']:>10.2f} ms", flush=True)
+
+    sort_row = next(r for r in rows if r["name"] == "sort")
+    for r in rows:
+        r["ratio_to_sort"] = round(r["median_ms"] / sort_row["median_ms"], 4)
+    swept = [(r["k"], r["samples_ms"]) for r in rows if r["name"].startswith("sweep_")]
+    return {
+        "engine": engine,
+        "input_partitions": partitions,
+        "results": rows,
+        "crossover": crossover(sort_row["samples_ms"], swept) if swept else None,
+    }
+
+
+def print_topk_layout(layout: dict) -> None:
+    engine = layout["engine"]
+    print("\n" + "=" * 100)
+    print(
+        f"Sorted slices: {engine['target_partitions']} target partitions, "
+        f"batch size {engine['batch_size']}"
+    )
+    print("-" * 100)
+    print(f"{'Case':<24} {'K':>9} {'Median ms':>10} {'Min ms':>10} {'Max ms':>10} {'/ sort':>7}  Plan")
+    print("-" * 100)
+    for r in layout["results"]:
+        k = "" if r["k"] is None else f"{r['k']:,}"
+        print(
+            f"{r['name']:<24} {k:>9} {r['median_ms']:>10.2f} {r['min_ms']:>10.2f} "
+            f"{r['max_ms']:>10.2f} {r['ratio_to_sort']:>7.3f}  {r['plan_outline'] or '(count)'}"
+        )
+    if layout["crossover"]:
+        print("-" * 100)
+        print(f"Crossover: {layout['crossover']['summary']}")
+
+
+def run_topk_suite(args: argparse.Namespace) -> dict:
+    """The sorted-slice suite of #580 at each layout, saved to ``args.output``."""
+    print(f"Generating {args.rows:,} random Int64 keys (seed {args.seed})...")
+    data = topk_input(args.rows, args.seed)
+    # An explicit count, even an invalid one, replaces the default layouts:
+    # pinned_engine rejects a count below 1 instead of sweeping both.
+    layouts = list(TOPK_PARTITIONS) if args.target_partitions is None else [args.target_partitions]
+    runs = [
+        run_topk_layout(
+            data,
+            target_partitions=p,
+            batch_size=args.batch_size,
+            sweep=args.sweep,
+            warmup=1,
+            iterations=args.iterations,
+        )
+        for p in layouts
+    ]
+    for layout in runs:
+        print_topk_layout(layout)
+    report = {
+        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "host": collect_host_info(),
+        "input": {
+            "rows": args.rows,
+            "seed": args.seed,
+            "column": TOPK_KEY,
+            "type": "int64",
+            "chunks": data[TOPK_KEY].num_chunks,
+        },
+        "warmup": 1,
+        "iterations": args.iterations,
+        "sweep_offset": TOPK_SWEEP_OFFSET if args.sweep else None,
+        "layouts": runs,
+    }
+    with open(args.output, "w") as f:
+        json.dump(report, f, indent=2)
+    print(f"\nResults saved to {args.output}")
+    return report
+
+
 DEFAULT_OUTPUT = Path(__file__).parent / "results.json"
 
 
@@ -711,7 +1080,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--target-partitions",
         type=int,
         help="pin the engine's partition count "
-        f"(default: the CPU count, {defaults['default_target_partitions']})",
+        f"(default: the CPU count, {defaults['default_target_partitions']}; "
+        f"the topk suite runs at {' and '.join(map(str, TOPK_PARTITIONS))})",
     )
     parser.add_argument(
         "--batch-size",
@@ -721,15 +1091,81 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--output",
         type=Path,
-        default=DEFAULT_OUTPUT,
-        help="where to write the results JSON (default: benchmarks/results.json)",
+        help="where to write the results JSON (default: benchmarks/results.json, "
+        "or benchmarks/results_topk.json for the topk suite)",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--suite",
+        choices=("core", "topk"),
+        default="core",
+        help="core: the operator, I/O and end-to-end cases (default); topk: "
+        "sorted tail, head and slices of seeded random Int64 keys against the "
+        "full sort (#580)",
+    )
+    topk = parser.add_argument_group("topk suite")
+    topk.add_argument(
+        "--sweep",
+        action="store_true",
+        help="also sweep slice(10, K - 10) from small K through nearly every "
+        "row and report where it crosses the full sort (slow)",
+    )
+    topk.add_argument(
+        "--rows",
+        type=int,
+        help=f"rows of the input (default: {TOPK_ROWS:,})",
+    )
+    topk.add_argument(
+        "--seed",
+        type=int,
+        help=f"seed of the random keys (default: {TOPK_SEED})",
+    )
+    topk.add_argument(
+        "--iterations",
+        type=int,
+        help=f"timed runs of each case, after one warmup (default: {TOPK_ITERATIONS})",
+    )
+    args = parser.parse_args(argv)
+    # The value-taking topk options default to None, so that a flag given at
+    # its default value is still seen as given; their defaults are applied
+    # only after this check.
+    topk_options = (
+        ("--rows", "rows", TOPK_ROWS),
+        ("--seed", "seed", TOPK_SEED),
+        ("--iterations", "iterations", TOPK_ITERATIONS),
+    )
+    if args.suite == "core":
+        given = (["--sweep"] if args.sweep else []) + [
+            flag for flag, dest, _ in topk_options if getattr(args, dest) is not None
+        ]
+        if given:
+            parser.error(f"{', '.join(given)} only apply to --suite topk")
+    for _, dest, default in topk_options:
+        if getattr(args, dest) is None:
+            setattr(args, dest, default)
+    layout_options = (
+        ("--target-partitions", args.target_partitions),
+        ("--batch-size", args.batch_size),
+    )
+    for flag, value in layout_options:
+        if value is not None and value < 1:
+            parser.error(f"{flag} must be at least 1")
+    if args.iterations < 1:
+        parser.error("--iterations must be at least 1")
+    if args.rows < 100:
+        parser.error("--rows must be at least 100")
+    if args.output is None:
+        args.output = DEFAULT_TOPK_OUTPUT if args.suite == "topk" else DEFAULT_OUTPUT
+    return args
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     """Run all benchmarks. ``argv`` defaults to the command line's arguments."""
     args = parse_args(argv)
+    if args.suite == "topk":
+        print("LTSeq sorted-slice benchmarks (#580)")
+        print("=" * 70)
+        run_topk_suite(args)
+        return
 
     print("LTSeq Performance Benchmarks")
     print("=" * 70)

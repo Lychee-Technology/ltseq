@@ -140,6 +140,54 @@ timings included CSV parsing, `len()` let the `derive`, `window`, `sort`, and
 `read_*` cases skip some or all of the measured work, and `search_first` timed
 plan construction only.
 
+### Sorted slices across TopK fetch sizes
+
+`--suite topk` (#580) measures what a slice of a sorted table costs against
+the full sort. A slice keeps K = offset + length rows of the sort, which
+DataFusion plans as a TopK (`SortExec: TopK(fetch=K)`); `tail(n)` counts the
+rows with `len()` before it returns that plan. It is the baseline for the two
+implementation PRs under #345, so both can rerun it before and after their
+change:
+
+```bash
+maturin develop --release
+uv run python benchmarks/bench_core.py --suite topk           # fixed cases: minutes
+uv run python benchmarks/bench_core.py --suite topk --sweep   # plus the K sweep: about half an hour
+```
+
+The input is 5,000,000 random Int64 keys in column `a`, drawn with
+`numpy.random.default_rng(580)` (`--rows`, `--seed`), held in one Arrow
+chunk, so `from_arrow` reads it as one in-memory partition; the run fails if
+the scan has more. It runs at target partitions 1 and 8 (or at
+`--target-partitions` alone), building the table under each layout before
+timing. Each case gets one warmup and five timed runs (`--iterations`), and
+times the call and the `collect()` of its result, so `tail()`'s count is
+inside the timed region:
+
+| Case | Call |
+|---|---|
+| `sort` | `t.sort("a")` |
+| `len_input` | `len(t)` |
+| `len_sort` | `len(t.sort("a"))`: the count `tail()` makes |
+| `tail_5` | `t.sort("a").tail(5)` |
+| `slice_n_minus_5_5` | `t.sort("a").slice(N - 5, 5)`: `tail(5)` without its count |
+| `slice_10_n_minus_20` | `t.sort("a").slice(10, N - 20)` |
+| `head_5` | `t.sort("a").head(5)` |
+| `slice_10_5` | `t.sort("a").slice(10, 5)` |
+| `sweep_k<K>` (`--sweep`) | `t.sort("a").slice(10, K - 10)`, K from 15 through N - 10 |
+
+The table printed for each layout gives every case's median, minimum and
+maximum, its median over the full sort's, and an outline of its physical
+plan. With `--sweep` it also reports where the sweep crosses the full sort: a
+K is faster when its slowest run beats the sort's fastest and slower when its
+fastest run is slower than the sort's slowest, and the crossing is conclusive
+only when the last K that is faster and the first K that is slower are
+neighbours in the sweep (or when every K is faster, or every K slower). An
+inconclusive report names the K between those two and why: K whose runs
+overlap the sort's, and K that are clearly faster or slower out of order, so
+that the verdicts are not monotonic in K. `benchmarks/results_topk.json` (or `--output`)
+holds every sample, the full physical plans and the host.
+
 ## ClickBench Comparison
 
 Run all three ClickBench rounds against the full sorted dataset:
