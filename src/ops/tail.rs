@@ -19,8 +19,10 @@
 //! rows' own values at every level: a list's elements, a dictionary's
 //! values the rows use, a view array's bytes. The values kept of a
 //! dictionary stay in its order, and batches of one dictionary share the
-//! copy ([`compact_dictionaries`]), so an ordered dictionary ranks them as
-//! before; its flag is kept above the tail by [`KeepOrderedDictionaries`].
+//! copy ([`compact_dictionaries`]). Batches of different ordered
+//! dictionaries share one too, which ranks its values as each of them does
+//! ([`SharedRanking`]), so an ordered dictionary ranks its values as before;
+//! its flag is kept above the tail by [`KeepOrderedDictionaries`].
 //!
 //! The input is planned as a table of its own ([`TailSource`]), and its
 //! physical plan sits inside [`TailExec`] rather than under it, so no
@@ -50,9 +52,11 @@
 //! (`stack::guarded`), as deep expressions do (#335); reading one reads the
 //! other in a task of its own ([`TailExec::execute`]).
 
-use std::collections::{HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
+use std::ops::ControlFlow;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -62,9 +66,10 @@ use datafusion::arrow::array::{
     make_array, Array, ArrayRef, AsArray, MutableArrayData, RecordBatch, RecordBatchOptions,
     UInt64Array,
 };
-use datafusion::arrow::compute::{cast, take};
+use datafusion::arrow::compute::{cast, interleave, take};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::error::ArrowError;
+use datafusion::arrow::row::{RowConverter, SortField};
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::runtime::SpawnedTask;
@@ -655,8 +660,16 @@ impl Suffix {
             .into_iter()
             .map(|batch| batch.into_parts().1.into_iter())
             .collect();
+        // Arrow keeps a dictionary's ordered flag on the field.
+        let ordered = |column: usize| {
+            let mut fields = layout.iter().zip(schema.fields());
+            fields.any(|(from, f)| *from == Some(column) && f.dict_is_ordered() == Some(true))
+        };
         let columns = (0..width)
-            .map(|_| compact(held.iter_mut().filter_map(Iterator::next).collect()))
+            .map(|column| {
+                let arrays = held.iter_mut().filter_map(Iterator::next).collect();
+                compact(arrays, ordered(column))
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut out = Vec::new();
@@ -700,13 +713,15 @@ impl Suffix {
 /// dictionaries and views it would share are copied here.
 ///
 /// The arrays stay apart, but they are copied together so that those of one
-/// dictionary keep one dictionary ([`compact_dictionaries`]).
-fn compact(arrays: Vec<ArrayRef>) -> Result<Vec<ArrayRef>, ArrowError> {
+/// dictionary keep one dictionary, and those of several `ordered` ones one
+/// ranking ([`compact_dictionaries`]). `ordered` is the flag of the
+/// column's field; the fields nested in its type hold their own.
+fn compact(arrays: Vec<ArrayRef>, ordered: bool) -> Result<Vec<ArrayRef>, ArrowError> {
     let Some(data_type) = arrays.first().map(|array| array.data_type().clone()) else {
         return Ok(arrays);
     };
     match &data_type {
-        DataType::Dictionary(key_type, _) => compact_dictionaries(&arrays, key_type),
+        DataType::Dictionary(key_type, _) => compact_dictionaries(&arrays, key_type, ordered),
         // `gc` copies the bytes the views use, but keeps the null buffer it
         // is given: it is given a copy.
         DataType::Utf8View => arrays
@@ -726,12 +741,13 @@ fn compact(arrays: Vec<ArrayRef>) -> Result<Vec<ArrayRef>, ArrowError> {
                 .map(|array| copied(&array).map(|copy| copy.to_data()))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut children = vec![Vec::new(); copies.len()];
-            for i in 0..copies[0].child_data().len() {
+            for (i, field) in nested_fields(&data_type).into_iter().enumerate() {
                 let child = copies
                     .iter()
                     .map(|copy| make_array(copy.child_data()[i].clone()))
                     .collect();
-                for (children, child) in children.iter_mut().zip(compact(child)?) {
+                let child = compact(child, field.dict_is_ordered() == Some(true))?;
+                for (children, child) in children.iter_mut().zip(child) {
                     children.push(child.to_data());
                 }
             }
@@ -760,32 +776,35 @@ fn copied(array: &ArrayRef) -> Result<ArrayRef, ArrowError> {
 /// Whether a value nested in `data_type` is a dictionary or a view, whose
 /// buffers `MutableArrayData` shares.
 fn shares_below(data_type: &DataType) -> bool {
-    nested_types(data_type).into_iter().any(|nested| {
+    nested_fields(data_type).into_iter().any(|nested| {
         matches!(
-            nested,
+            nested.data_type(),
             DataType::Dictionary(_, _) | DataType::Utf8View | DataType::BinaryView
-        ) || shares_below(nested)
+        ) || shares_below(nested.data_type())
     })
 }
 
 /// Whether `data_type` is a dictionary or holds one nested.
 fn holds_dictionary(data_type: &DataType) -> bool {
     matches!(data_type, DataType::Dictionary(_, _))
-        || nested_types(data_type).into_iter().any(holds_dictionary)
+        || nested_fields(data_type)
+            .into_iter()
+            .any(|nested| holds_dictionary(nested.data_type()))
 }
 
-/// The types of the values nested directly in `data_type`.
-fn nested_types(data_type: &DataType) -> Vec<&DataType> {
+/// The fields nested directly in `data_type`, one for each child of an
+/// array of that type, in their order.
+fn nested_fields(data_type: &DataType) -> Vec<&Field> {
     match data_type {
         DataType::List(field)
         | DataType::LargeList(field)
         | DataType::ListView(field)
         | DataType::LargeListView(field)
         | DataType::FixedSizeList(field, _)
-        | DataType::Map(field, _) => vec![field.data_type()],
-        DataType::Struct(fields) => fields.iter().map(|f| f.data_type()).collect(),
-        DataType::Union(fields, _) => fields.iter().map(|(_, f)| f.data_type()).collect(),
-        DataType::RunEndEncoded(_, values) => vec![values.data_type()],
+        | DataType::Map(field, _) => vec![field],
+        DataType::Struct(fields) => fields.iter().map(|f| f.as_ref()).collect(),
+        DataType::Union(fields, _) => fields.iter().map(|(_, f)| f.as_ref()).collect(),
+        DataType::RunEndEncoded(run_ends, values) => vec![run_ends, values],
         _ => Vec::new(),
     }
 }
@@ -793,13 +812,11 @@ fn nested_types(data_type: &DataType) -> Vec<&DataType> {
 /// `arrays` with new keys and, for values, the ones their rows use,
 /// [`compact`]ed, in the order the dictionary has them.
 ///
-/// An ordered dictionary ranks its values by their index, so the values
-/// kept stay in that order (R3-F1). Consecutive arrays of one dictionary
-/// also keep one: numbered apart, `low < medium < high` could come back as
-/// `[high]` in one batch and `[low]` in the next, which rank the two right
-/// each on its own, but which a reader that joins them, as pandas does,
-/// puts in the order it meets them. Arrays of different dictionaries stay
-/// apart, as their values together may not fit the key type (R2-F1).
+/// Consecutive arrays of one dictionary keep one. An `ordered` dictionary
+/// also ranks its values by their index, and a reader that joins the
+/// arrays, as pandas does, ranks the values of all of them in the order it
+/// meets them. So what one array keeps depends on the others
+/// ([`kept_values`]).
 ///
 /// The new numbers are kept in a map of the keys the rows use, not in a
 /// table as long as the dictionary: the rows of a tail are few, and the
@@ -807,56 +824,312 @@ fn nested_types(data_type: &DataType) -> Vec<&DataType> {
 fn compact_dictionaries(
     arrays: &[ArrayRef],
     key_type: &DataType,
+    ordered: bool,
 ) -> Result<Vec<ArrayRef>, ArrowError> {
-    let mut keys = Vec::with_capacity(arrays.len());
-    let mut values = Vec::new();
-    let runs = arrays.chunk_by(|a, b| {
-        same_values(
-            a.as_any_dictionary().values(),
-            b.as_any_dictionary().values(),
-        )
-    });
-    let mut lengths = Vec::new();
-    for run in runs {
-        let mut renumbered: HashMap<usize, u64> = HashMap::new();
-        for array in run {
-            renumbered.extend(used_keys(array).into_iter().flatten().map(|key| (key, 0)));
-        }
-        let mut used: Vec<u64> = renumbered.keys().map(|&key| key as u64).collect();
-        used.sort_unstable();
-        for (new, old) in used.iter().enumerate() {
-            renumbered.insert(*old as usize, new as u64);
-        }
+    let runs: Vec<&[ArrayRef]> = arrays
+        .chunk_by(|a, b| {
+            same_values(
+                a.as_any_dictionary().values(),
+                b.as_any_dictionary().values(),
+            )
+        })
+        .collect();
+    let dictionaries: Vec<Dictionary> = runs
+        .iter()
+        .map(|run| {
+            let used: HashSet<usize> = run.iter().flat_map(used_keys).flatten().collect();
+            let mut used: Vec<usize> = used.into_iter().collect();
+            used.sort_unstable();
+            Dictionary {
+                values: Arc::clone(run[0].as_any_dictionary().values()),
+                used,
+            }
+        })
+        .collect();
+    let (numbers, values) = kept_values(&dictionaries, key_type, ordered)?;
+    let values = compact(values, false)?;
+    let mut out = Vec::with_capacity(arrays.len());
+    for (i, (run, numbers)) in runs.into_iter().zip(numbers).enumerate() {
+        // One array of values for each run, or one for them all.
+        let values = values.get(i).unwrap_or(&values[0]).to_data();
         for array in run {
             let new: UInt64Array = used_keys(array)
                 .into_iter()
-                .map(|key| key.map(|key| renumbered[&key]))
+                .map(|key| key.map(|key| numbers[&key]))
                 .collect();
-            keys.push(cast(&new, key_type)?.to_data());
-        }
-        values.push(take(
-            run[0].as_any_dictionary().values().as_ref(),
-            &UInt64Array::from(used),
-            None,
-        )?);
-        lengths.push(run.len());
-    }
-    let values = compact(values)?;
-    let values = values
-        .iter()
-        .zip(lengths)
-        .flat_map(|(values, length)| std::iter::repeat_n(values.to_data(), length));
-    keys.into_iter()
-        .zip(values)
-        .map(|(keys, values)| {
-            Ok(make_array(
-                keys.into_builder()
-                    .data_type(arrays[0].data_type().clone())
-                    .child_data(vec![values])
+            out.push(make_array(
+                cast(&new, key_type)?
+                    .to_data()
+                    .into_builder()
+                    .data_type(array.data_type().clone())
+                    .child_data(vec![values.clone()])
                     .build()?,
-            ))
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// A dictionary's values, and the indices of those the tail's rows use, in
+/// increasing order.
+struct Dictionary {
+    values: ArrayRef,
+    used: Vec<usize>,
+}
+
+/// The new numbers of the values each of several dictionaries uses, by their
+/// old ones, and the values they number: an array for each, or one for them
+/// all.
+type KeptValues = (Vec<HashMap<usize, u64>>, Vec<ArrayRef>);
+
+/// The values to keep of `dictionaries`, and their new numbers.
+///
+/// A dictionary without the ordered flag keeps the values its rows use, and
+/// nothing more is asked of it. Ordered ones that differ were once compacted
+/// the same way, and `[high]` of `low < medium < high` followed by `[low,
+/// medium]` of `low < medium < high < extra` read as `high < low < medium`
+/// (R4-F1). No rule for one dictionary at a time can prevent that, as the
+/// ranking of `low` and `high` is in values that neither batch's rows use
+/// together. So the ranking is taken from all of them at once
+/// ([`SharedRanking`]), whatever else they hold:
+///
+/// - Where one order of the used values agrees with every dictionary and
+///   they fit the key type, all share one dictionary in that order. Every
+///   reader then ranks them the same, one that joins the batches (pandas, a
+///   filter's output) or drops some included.
+/// - Where they do not fit (R2-F1), or two dictionaries rank two of the
+///   values in opposite ways, each keeps its own, with every value of it
+///   that any batch uses. That is a part of the dictionary, so it fits its
+///   keys, and a reader that joins the batches meets the used values in the
+///   order it met them in the whole dictionaries.
+fn kept_values(
+    dictionaries: &[Dictionary],
+    key_type: &DataType,
+    ordered: bool,
+) -> Result<KeptValues, ArrowError> {
+    let ranking = if ordered && dictionaries.len() > 1 {
+        SharedRanking::try_new(dictionaries)?
+    } else {
+        None
+    };
+    if let Some(ranking) = &ranking {
+        if let Some(kept) = ranking.one_dictionary(key_type)? {
+            return Ok(kept);
+        }
+    }
+    let mut numbers = Vec::with_capacity(dictionaries.len());
+    let mut values = Vec::with_capacity(dictionaries.len());
+    for dictionary in dictionaries {
+        let mut kept = dictionary.used.clone();
+        if let Some(ranking) = &ranking {
+            ranking.find(&dictionary.values, |index, _| kept.push(index))?;
+            kept.sort_unstable();
+            kept.dedup();
+        }
+        numbers.push(kept.iter().copied().zip(0..).collect());
+        let kept = UInt64Array::from_iter_values(kept.into_iter().map(|index| index as u64));
+        values.push(take(dictionary.values.as_ref(), &kept, None)?);
+    }
+    Ok((numbers, values))
+}
+
+/// The distinct values the rows of a tail use of several ordered
+/// dictionaries, to find each in the dictionaries whose rows do not use it.
+///
+/// Its space grows with the values used and the pairs of them that follow
+/// one another in some dictionary, not with the dictionaries' lengths: those
+/// are read [`SharedRanking::STEP`] values at a time (R2-F2).
+struct SharedRanking<'a> {
+    dictionaries: &'a [Dictionary],
+    converter: RowConverter,
+    /// Each distinct value, encoded, and its id.
+    ids: HashMap<Box<[u8]>, usize>,
+    /// Where each id was first used: a dictionary and an index in it.
+    places: Vec<(usize, usize)>,
+    /// The ids of each dictionary's used values, in the order of `used`.
+    used: Vec<Vec<usize>>,
+}
+
+impl<'a> SharedRanking<'a> {
+    /// How many of a dictionary's values are encoded at a time.
+    const STEP: usize = 1024;
+
+    /// `None` for values Arrow's row format cannot encode: dictionaries of
+    /// lists or structs, nested in the dictionary. Each of those ranks its
+    /// own values, and pandas joins no dictionaries of nested values.
+    fn try_new(dictionaries: &'a [Dictionary]) -> Result<Option<Self>, ArrowError> {
+        let fields = vec![SortField::new(dictionaries[0].values.data_type().clone())];
+        if !RowConverter::supports_fields(&fields) {
+            return Ok(None);
+        }
+        let mut ranking = SharedRanking {
+            dictionaries,
+            converter: RowConverter::new(fields)?,
+            ids: HashMap::new(),
+            places: Vec::new(),
+            used: Vec::with_capacity(dictionaries.len()),
+        };
+        for (d, dictionary) in dictionaries.iter().enumerate() {
+            let indices = dictionary.used.iter().map(|&index| index as u64);
+            let indices = UInt64Array::from_iter_values(indices);
+            let values = take(dictionary.values.as_ref(), &indices, None)?;
+            let (ids, places) = (&mut ranking.ids, &mut ranking.places);
+            let mut used = Vec::with_capacity(values.len());
+            encoded(&ranking.converter, &values, |i, value| {
+                let id = ids.get(value).copied().unwrap_or_else(|| {
+                    ids.insert(value.into(), places.len());
+                    places.push((d, dictionary.used[i]));
+                    places.len() - 1
+                });
+                used.push(id);
+                ControlFlow::Continue(())
+            })?;
+            ranking.used.push(used);
+        }
+        Ok(Some(ranking))
+    }
+
+    /// Calls `found` with the first index in `values` of each used value
+    /// they hold, and its id, in the order of `values`.
+    fn find(
+        &self,
+        values: &ArrayRef,
+        mut found: impl FnMut(usize, usize),
+    ) -> Result<(), ArrowError> {
+        let mut seen = vec![false; self.places.len()];
+        let mut left = seen.len();
+        encoded(&self.converter, values, |index, value| {
+            if let Some(&id) = self.ids.get(value) {
+                if !std::mem::replace(&mut seen[id], true) {
+                    found(index, id);
+                    left -= 1;
+                }
+            }
+            if left == 0 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
         })
-        .collect()
+    }
+
+    /// The ids in an order that agrees with every dictionary, or `None` if
+    /// there is none. Two values no dictionary ranks, directly or through
+    /// other used values, come in the order a reader of the whole
+    /// dictionaries meets them, as far as the rest allows.
+    fn order(&self) -> Result<Option<Vec<usize>>, ArrowError> {
+        let values = self.places.len();
+        // The place each id is met at, and the pairs of ids next to one
+        // another in some dictionary.
+        let mut met = vec![usize::MAX; values];
+        let mut count = 0;
+        let mut pairs: HashSet<(usize, usize)> = HashSet::new();
+        for dictionary in self.dictionaries {
+            let mut previous = None;
+            self.find(&dictionary.values, |_, id| {
+                if met[id] == usize::MAX {
+                    met[id] = count;
+                    count += 1;
+                }
+                pairs.extend(previous.replace(id).map(|previous| (previous, id)));
+            })?;
+        }
+        let mut above: Vec<Vec<usize>> = vec![Vec::new(); values];
+        let mut below = vec![0_usize; values];
+        for (low, high) in pairs {
+            above[low].push(high);
+            below[high] += 1;
+        }
+        let mut next: BinaryHeap<_> = (0..values)
+            .filter(|&id| below[id] == 0)
+            .map(|id| Reverse((met[id], id)))
+            .collect();
+        let mut order = Vec::with_capacity(values);
+        while let Some(Reverse((_, id))) = next.pop() {
+            order.push(id);
+            for &high in &above[id] {
+                below[high] -= 1;
+                if below[high] == 0 {
+                    next.push(Reverse((met[high], high)));
+                }
+            }
+        }
+        // The values of a cycle are never reached.
+        Ok((order.len() == values).then_some(order))
+    }
+
+    /// One dictionary of every used value and the numbers of each
+    /// dictionary's, or `None` if the values do not fit one or have no
+    /// [`SharedRanking::order`].
+    fn one_dictionary(&self, key_type: &DataType) -> Result<Option<KeptValues>, ArrowError> {
+        // `interleave` joins the dictionaries nested in the values by their
+        // values, which would lose a ranking of theirs.
+        if self.places.len() > key_capacity(key_type)
+            || holds_dictionary(self.dictionaries[0].values.data_type())
+        {
+            return Ok(None);
+        }
+        let Some(order) = self.order()? else {
+            return Ok(None);
+        };
+        let arrays: Vec<&dyn Array> = self
+            .dictionaries
+            .iter()
+            .map(|dictionary| dictionary.values.as_ref())
+            .collect();
+        let places: Vec<(usize, usize)> = order.iter().map(|&id| self.places[id]).collect();
+        // Strings that fit their arrays apart can overflow the offsets of
+        // one.
+        let values = match interleave(&arrays, &places) {
+            Err(ArrowError::OffsetOverflowError(_)) => return Ok(None),
+            values => values?,
+        };
+        let mut rank = vec![0; order.len()];
+        for (new, id) in order.into_iter().enumerate() {
+            rank[id] = new as u64;
+        }
+        let numbers = self
+            .dictionaries
+            .iter()
+            .zip(&self.used)
+            .map(|(dictionary, ids)| {
+                let ranks = ids.iter().map(|&id| rank[id]);
+                dictionary.used.iter().copied().zip(ranks).collect()
+            })
+            .collect();
+        Ok(Some((numbers, vec![values])))
+    }
+}
+
+/// Calls `f` with the index and the encoding of each of `values`, until it
+/// breaks.
+fn encoded(
+    converter: &RowConverter,
+    values: &ArrayRef,
+    mut f: impl FnMut(usize, &[u8]) -> ControlFlow<()>,
+) -> Result<(), ArrowError> {
+    for start in (0..values.len()).step_by(SharedRanking::STEP) {
+        let step = values.slice(start, SharedRanking::STEP.min(values.len() - start));
+        let rows = converter.convert_columns(&[step])?;
+        for (i, row) in rows.iter().enumerate() {
+            if f(start + i, row.as_ref()).is_break() {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How many values a dictionary with keys of `key_type` can number.
+fn key_capacity(key_type: &DataType) -> usize {
+    match key_type {
+        DataType::Int8 => 1 << 7,
+        DataType::UInt8 => 1 << 8,
+        DataType::Int16 => 1 << 15,
+        DataType::UInt16 => 1 << 16,
+        DataType::Int32 => 1 << 31,
+        _ => usize::MAX,
+    }
 }
 
 /// Whether two dictionaries hold the same values in the same order: most
@@ -1123,7 +1396,7 @@ mod tests {
 
     /// [`compact`] of one array.
     fn compact_one(array: &ArrayRef) -> Result<ArrayRef, ArrowError> {
-        Ok(compact(vec![Arc::clone(array)])?.remove(0))
+        Ok(compact(vec![Arc::clone(array)], false)?.remove(0))
     }
 
     fn schema() -> SchemaRef {
@@ -1679,10 +1952,13 @@ mod tests {
     /// The values kept of a dictionary stay in its order, and batches of one
     /// dictionary, or of equal ones, share the values kept, at the top and
     /// below a list and a struct: numbered by first use and apart, `low <
-    /// medium < high` came back as `[high]`, `[medium, low]` (R3-F1).
+    /// medium < high` came back as `[high]`, `[medium, low]` (R3-F1). One
+    /// that ranks the values the other way stays apart; where the flag says
+    /// that a rank means something, it also keeps the values the others use,
+    /// so that a reader joining them ranks all as in the input (R4-F1).
     #[test]
     fn batches_of_one_dictionary_keep_its_order_in_one_dictionary() {
-        use datafusion::arrow::array::{DictionaryArray, Int8Array, StringArray, StructArray};
+        use datafusion::arrow::array::{DictionaryArray, Int8Array, StringArray};
         use datafusion::arrow::datatypes::Int8Type;
         let ranked = || ["none", "low", "unused", "medium", "high", "top"];
         let dictionary = |keys: Vec<Option<i8>>, values: Vec<&str>| -> ArrayRef {
@@ -1693,26 +1969,6 @@ mod tests {
                 )
                 .expect("dictionary"),
             )
-        };
-        let nest = |d: &ArrayRef| -> [ArrayRef; 3] {
-            let offsets = datafusion::arrow::buffer::OffsetBuffer::from_lengths(vec![1; d.len()]);
-            let item = Arc::new(Field::new_list_field(d.data_type().clone(), true));
-            let field = Arc::new(Field::new("d", d.data_type().clone(), true));
-            [
-                Arc::clone(d),
-                Arc::new(datafusion::arrow::array::ListArray::new(
-                    item,
-                    offsets,
-                    Arc::clone(d),
-                    None,
-                )),
-                Arc::new(StructArray::from(vec![(field, Arc::clone(d))])),
-            ]
-        };
-        let inner = |column: &ArrayRef| match column.data_type() {
-            DataType::List(_) => Arc::clone(column.as_list::<i32>().values()),
-            DataType::Struct(_) => Arc::clone(column.as_struct().column(0)),
-            _ => Arc::clone(column),
         };
         let kept = |column: &ArrayRef| -> Vec<String> {
             let d = inner(column);
@@ -1728,14 +1984,15 @@ mod tests {
         let equal = dictionary(vec![Some(1), Some(4)], ranked().into());
         // The same values ranked the other way: a dictionary of its own.
         let reversed = dictionary(vec![Some(1), Some(4)], ranked().into_iter().rev().collect());
-        for i in 0..3 {
+        for (i, ordered) in (0..3).flat_map(|i| [(i, false), (i, true)]) {
+            let nest = |d: &ArrayRef| Arc::clone(&nest(d, ordered)[i]);
             let arrays = vec![
-                nest(&whole)[i].slice(1, 2),
-                nest(&whole)[i].slice(3, 3),
-                nest(&equal)[i].slice(0, 2),
-                nest(&reversed)[i].slice(0, 2),
+                nest(&whole).slice(1, 2),
+                nest(&whole).slice(3, 3),
+                nest(&equal).slice(0, 2),
+                nest(&reversed).slice(0, 2),
             ];
-            let compacted = compact(arrays.clone()).expect("compact");
+            let compacted = compact(arrays.clone(), ordered).expect("compact");
             assert_eq!(compacted.len(), arrays.len());
             for (new, old) in compacted.iter().zip(&arrays) {
                 assert_eq!(new.to_data(), old.to_data(), "{i}");
@@ -1743,8 +2000,160 @@ mod tests {
             for column in &compacted[..3] {
                 assert_eq!(kept(column), ["low", "medium", "high"], "{i}");
             }
-            assert_eq!(kept(&compacted[3]), ["high", "low"], "{i}");
+            let apart: &[&str] = if ordered {
+                &["high", "medium", "low"]
+            } else {
+                &["high", "low"]
+            };
+            assert_eq!(kept(&compacted[3]), apart, "{i}");
         }
+    }
+
+    /// `d` at the top, in lists of one element and in a struct; the nested
+    /// ones with the `ordered` flag on their field.
+    fn nest(d: &ArrayRef, ordered: bool) -> [ArrayRef; 3] {
+        use datafusion::arrow::array::{ListArray, StructArray};
+        let offsets = datafusion::arrow::buffer::OffsetBuffer::from_lengths(vec![1; d.len()]);
+        let field = |name: &str| {
+            let field = Field::new(name, d.data_type().clone(), true);
+            Arc::new(field.with_dict_is_ordered(ordered))
+        };
+        [
+            Arc::clone(d),
+            Arc::new(ListArray::new(field("item"), offsets, Arc::clone(d), None)),
+            Arc::new(StructArray::from(vec![(field("d"), Arc::clone(d))])),
+        ]
+    }
+
+    /// The dictionary array of a column that [`nest`] made.
+    fn inner(column: &ArrayRef) -> ArrayRef {
+        match column.data_type() {
+            DataType::List(_) => Arc::clone(column.as_list::<i32>().values()),
+            DataType::Struct(_) => Arc::clone(column.as_struct().column(0)),
+            _ => Arc::clone(column),
+        }
+    }
+
+    /// An ordered dictionary ranks the values of a tail as its input does,
+    /// whatever its batches' dictionaries hold besides (R4-F1).
+    ///
+    /// Random dictionaries of up to 128 values, `Int8` keys and rows that use
+    /// a few of the values, so that most dictionaries differ in values no row
+    /// uses. In the compatible cases each is a part of one order, so any two
+    /// agree on what they share; in the others each has an order of its own.
+    /// Checked for each case, at the top and nested:
+    ///
+    /// - the rows are unchanged, and no batch keeps a value that no row uses;
+    /// - each batch ranks the values it keeps as its own dictionary did;
+    /// - compatible dictionaries whose used values fit the keys share one;
+    /// - where they stay apart, a reader that joins the batches, as pandas
+    ///   does, ranks the values as it did in the input.
+    #[test]
+    fn ordered_dictionaries_that_differ_rank_the_values_kept_as_before() {
+        use datafusion::arrow::array::{DictionaryArray, Int8Array, StringArray};
+        use datafusion::arrow::datatypes::Int8Type;
+        // xorshift: the cases are the same in every run.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut random = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        let words = |column: &ArrayRef| -> Vec<String> {
+            let values = Arc::clone(inner(column).as_any_dictionary().values());
+            let values = values.as_string::<i32>();
+            values.iter().flatten().map(str::to_string).collect()
+        };
+        // What a reader that joins the batches makes of their dictionaries.
+        let joined = |dictionaries: &[Vec<String>]| -> Vec<String> {
+            let mut met = HashSet::new();
+            let all = dictionaries.iter().flatten();
+            all.filter(|word| met.insert(*word)).cloned().collect()
+        };
+        let agree = |order: &[String], part: &[String]| {
+            let shared: Vec<_> = order.iter().filter(|word| part.contains(word)).collect();
+            shared == part.iter().collect::<Vec<_>>()
+        };
+        let (mut one, mut full, mut opposed) = (0, 0, 0);
+        for case in 0..400 {
+            let compatible = case % 4 != 0;
+            // Few values, or more than one dictionary's keys can number.
+            let (size, rows, least) = [(6, 3, 1), (12, 4, 1), (300, 250, 80)][case % 3];
+            let mut arrays = Vec::new();
+            for _ in 0..2 + random(4) {
+                let mut dictionary: Vec<usize> = (0..size).collect();
+                let length = least + random(size.min(128) - least + 1);
+                while dictionary.len() > length {
+                    dictionary.remove(random(dictionary.len()));
+                }
+                if !compatible {
+                    for i in (1..length).rev() {
+                        dictionary.swap(i, random(i + 1));
+                    }
+                }
+                let keys = (0..1 + random(rows))
+                    .map(|_| (random(9) > 0).then(|| random(length) as i8))
+                    .collect::<Int8Array>();
+                let values = dictionary.iter().map(|word| format!("word {word}"));
+                let values = Arc::new(StringArray::from_iter_values(values));
+                arrays.push(Arc::new(
+                    DictionaryArray::<Int8Type>::try_new(keys, values).expect("dictionary"),
+                ) as ArrayRef);
+            }
+            let used: HashSet<String> = arrays
+                .iter()
+                .flat_map(|array| {
+                    let words = words(array);
+                    used_keys(array)
+                        .into_iter()
+                        .flatten()
+                        .map(move |key| words[key].clone())
+                })
+                .collect();
+            // The part of each input dictionary that some row uses.
+            let before: Vec<Vec<String>> = arrays
+                .iter()
+                .map(|array| {
+                    let mut words = words(array);
+                    words.retain(|word| used.contains(word));
+                    words
+                })
+                .collect();
+            for level in 0..3 {
+                let columns: Vec<ArrayRef> = arrays
+                    .iter()
+                    .map(|array| Arc::clone(&nest(array, true)[level]))
+                    .collect();
+                let compacted = compact(columns.clone(), true).expect("compact");
+                assert_eq!(compacted.len(), columns.len());
+                for (new, old) in compacted.iter().zip(&columns) {
+                    assert_eq!(new.data_type(), old.data_type(), "case {case}");
+                    assert_eq!(new.to_data(), old.to_data(), "case {case}");
+                }
+                let after: Vec<Vec<String>> = compacted.iter().map(words).collect();
+                assert!(after.iter().flatten().all(|word| used.contains(word)));
+                for (after, before) in after.iter().zip(&before) {
+                    assert!(agree(after, before), "case {case}: {before:?} {after:?}");
+                }
+                let shared = after.iter().all(|words| words.len() == used.len())
+                    && after.iter().all(|words| *words == after[0]);
+                if compatible && used.len() <= 128 {
+                    assert!(shared, "case {case}: {before:?} {after:?}");
+                }
+                if !shared {
+                    assert_eq!(joined(&after), joined(&before), "case {case}");
+                }
+                one += usize::from(shared);
+                full += usize::from(!shared && used.len() > 128);
+                opposed += usize::from(!shared && used.len() <= 128);
+            }
+        }
+        // Each way was taken often.
+        assert!(
+            one > 100 && full > 100 && opposed > 100,
+            "{one} {full} {opposed}"
+        );
     }
 
     /// Two dictionaries of 100 values with `Int8` keys, no value shared,
@@ -1935,6 +2344,46 @@ mod tests {
                 peak.saturating_sub(result) < 16 << 10,
                 "{what}: {peak} bytes at the peak, {result} in the result"
             );
+        }
+    }
+
+    /// Finding the values one batch uses in the ordered dictionary of
+    /// another reads it a step at a time (R4-F1, R2-F2): two dictionaries of
+    /// a million values that differ in one take a few steps' space.
+    #[test]
+    fn ranking_two_ordered_dictionaries_takes_space_for_a_step_not_their_values() {
+        use datafusion::arrow::array::{DictionaryArray, Int32Array};
+        use datafusion::arrow::datatypes::Int32Type;
+        const VALUES: usize = 1_000_000;
+        let dictionary = |keys: Vec<i32>, values: usize| -> ArrayRef {
+            let values = Int64Array::from_iter_values(0..values as i64);
+            Arc::new(
+                DictionaryArray::<Int32Type>::try_new(Int32Array::from(keys), Arc::new(values))
+                    .expect("dictionary"),
+            )
+        };
+        let last = VALUES as i32 - 1;
+        let arrays = [
+            dictionary(vec![last, 7], VALUES),
+            dictionary(vec![last / 2, 0], VALUES + 1),
+        ];
+        for level in 0..3 {
+            let columns: Vec<ArrayRef> = arrays
+                .iter()
+                .map(|array| Arc::clone(&nest(array, true)[level]))
+                .collect();
+            let given = columns.clone();
+            let (peak, compacted) = counting::peak_since(|| compact(given, true).expect("compact"));
+            for (new, old) in compacted.iter().zip(&columns) {
+                assert_eq!(new.to_data(), old.to_data(), "{level}");
+                let dictionary = inner(new);
+                let values = dictionary.as_any_dictionary().values();
+                let values = values.as_primitive::<datafusion::arrow::datatypes::Int64Type>();
+                let ranked = [0, 7, i64::from(last / 2), i64::from(last)];
+                assert_eq!(values.values(), &ranked, "{level}");
+            }
+            // The values of one dictionary alone are 8 MB.
+            assert!(peak < 128 << 10, "{level}: {peak} bytes at the peak");
         }
     }
 

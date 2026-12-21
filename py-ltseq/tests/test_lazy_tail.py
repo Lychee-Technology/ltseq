@@ -26,7 +26,8 @@ of chained tails, consecutive or with a filter between them, plan, print
 and read without crashing the interpreter (R1-F3). Round 2 added one: a
 tail of chunks whose dictionaries do not fit one returns them apart
 (R2-F1). Round 3 added one: an ordered dictionary stays ordered and ranks
-its values as before, at the top and nested (R3-F1).
+its values as before, at the top and nested (R3-F1). Round 4 added one: so
+do chunks whose ordered dictionaries differ (R4-F1).
 """
 
 from __future__ import annotations
@@ -347,8 +348,9 @@ RANKED = [0, 0] + [4] * 7 + [1] * 7 + [None, 3, 1, 3, 4, 4, 3]
 
 def ranked_table(chunks: str) -> pa.Table:
     """An ordered dictionary at the top, in a struct and in a list, of
-    RANKED: in one chunk, in chunks of one dictionary, or in chunks that
-    each hold a copy of it."""
+    RANKED: in one chunk, in chunks of one dictionary, in chunks that each
+    hold a copy of it, or in chunks whose dictionaries differ in values no
+    row uses, put after the others (`extended`) or among them (`mixed`)."""
 
     def dictionary(keys: list, ranks: pa.Array) -> pa.DictionaryArray:
         return pa.DictionaryArray.from_arrays(pa.array(keys, pa.int8()), ranks, ordered=True)
@@ -358,7 +360,20 @@ def ranked_table(chunks: str) -> pa.Table:
     parts = []
     for start in range(0, len(RANKED), size):
         keys = RANKED[start : start + size]
-        d = dictionary(keys, pa.array(RANKS) if chunks == "copies" else ranks)
+        own = ranks
+        if chunks == "copies":
+            own = pa.array(RANKS)
+        elif chunks == "extended":
+            own = pa.array(RANKS + [f"extra {i}" for i in range(start // 7)])
+        elif chunks == "mixed":
+            # One more value at another place in each chunk, and `unused`
+            # only in the first.
+            held = [r for r in RANKS if start == 0 or r != "unused"]
+            at = start // 7
+            keys = [None if k is None else held.index(RANKS[k]) for k in keys]
+            keys = [k if k is None or k < at else k + 1 for k in keys]
+            own = pa.array([*held[:at], f"extra {at}", *held[at:]])
+        d = dictionary(keys, own)
         s = pa.StructArray.from_arrays([d], names=["d"])
         offsets = pa.array(range(len(keys) + 1), pa.int32())
         ids = pa.array(range(start, start + len(keys)))
@@ -377,13 +392,14 @@ def ranked_columns(table: pa.Table) -> dict[str, list[pa.DictionaryArray]]:
 
 
 @pytest.mark.parametrize("partitions, batch_size", [(1, 7), (8, 7), (1, None), (8, None)])
-@pytest.mark.parametrize("chunks", ["one", "shared", "copies"])
+@pytest.mark.parametrize("chunks", ["one", "shared", "copies", "extended", "mixed"])
 def test_an_ordered_dictionary_stays_ordered_and_keeps_its_ranking(chunks, partitions, batch_size):
     """R3-F1: a tail returned an ordered dictionary unordered, and numbered
     the values kept by their first use, so `low < medium < high` came back
     as `high, medium, low`; and each batch by itself, so pandas joined
     `[high]` and `[low]` into a reversed ranking. On several partitions, a
-    filter after the tail returned each value many times over."""
+    filter after the tail returned each value many times over. R4-F1: so did
+    chunks whose dictionaries were not equal."""
     table = ranked_table(chunks)
     rows = table.to_pylist()
     with pinned_engine(target_partitions=partitions, batch_size=batch_size):
@@ -436,6 +452,75 @@ def test_a_tail_of_the_reviewers_ordered_dictionary():
         assert chunk.type == d.type and chunk.type.ordered
         assert chunk.dictionary.to_pylist() == kept
         assert chunk.to_pylist() == d.to_pylist()[-k:]
+
+
+def ordered_chunks(*chunks: tuple[list, list]) -> pa.Table:
+    """An ordered int8 dictionary column `d` of (keys, values) chunks."""
+    arrays = [
+        pa.DictionaryArray.from_arrays(pa.array(keys, pa.int8()), pa.array(values), ordered=True)
+        for keys, values in chunks
+    ]
+    d = pa.chunked_array(arrays)
+    return pa.table({"id": range(len(d)), "d": d})
+
+
+@pytest.mark.parametrize("partitions", [1, 8])
+def test_ordered_chunks_that_differ_in_unused_values_compare_as_before(partitions):
+    """R4-F1: the tail returned `[high]`, then `[low, medium]`, which pandas
+    joins into `high < low < medium`."""
+    low_to_high = ["low", "medium", "high"]
+    with pinned_engine(target_partitions=partitions):
+        # The review's case.
+        extended = ordered_chunks(([0, 2], low_to_high), ([1, 0], [*low_to_high, "extra"]))
+        t = LTSeq.from_arrow(extended)
+        got, want = t.tail(3).to_pandas()["d"], t.slice(1, 3).to_pandas()["d"]
+        assert list(got) == list(want) == ["high", "medium", "low"]
+        assert list(got.cat.categories) == low_to_high
+        assert (got.min(), got.max()) == (want.min(), want.max()) == ("low", "high")
+        for word in low_to_high:
+            assert list(got < word) == list(want < word), word
+        assert list(got.sort_values()) == low_to_high
+
+        # The first chunk leaves out `medium`, which only the second ranks:
+        # both agree on `low < medium < high`.
+        inserted = ordered_chunks(([0, 1], ["low", "high"]), ([1, 0], low_to_high))
+        for tail in (
+            LTSeq.from_arrow(inserted).tail(3),
+            LTSeq.from_arrow(inserted).tail(3).filter(lambda r: r.id > 0),
+        ):
+            assert list(tail.to_pandas()["d"].cat.categories) == low_to_high
+
+
+@pytest.mark.parametrize("partitions", [1, 8])
+def test_ordered_chunks_that_cannot_share_a_dictionary_rank_as_the_input(partitions):
+    """R4-F1: values that do not fit one int8 dictionary, or that two chunks
+    rank in opposite ways, stay in their chunks' dictionaries, and pandas
+    ranks them as it does in a slice of the same rows."""
+    words = [f"w{i:03}" for i in range(200)]
+    tables = {
+        # Each chunk's rows leave out values that the next one's use.
+        "full": ordered_chunks(
+            (list(range(99, -1, -3)), words[:100]),
+            (list(range(120, 0, -1)), words[50:175]),
+            (list(range(99, 9, -1)), words[100:]),
+        ),
+        "opposed": ordered_chunks(
+            ([0, 2], ["low", "medium", "high"]), ([1, 2, 1], ["high", "medium", "low"])
+        ),
+    }
+    with pinned_engine(target_partitions=partitions):
+        for name, table in tables.items():
+            t = LTSeq.from_arrow(table)
+            n = len(table) - 1
+            result = t.tail(n).to_arrow()
+            assert result.schema == table.schema, name
+            assert result.to_pylist() == table.to_pylist()[1:], name
+            got, want = t.tail(n).to_pandas()["d"], t.slice(1, n).to_pandas()["d"]
+            used = set(want)
+            assert name != "full" or len(used) > 128
+            categories = [c for c in want.cat.categories if c in used]
+            assert list(got.cat.categories) == categories, name
+            assert (got.min(), got.max()) == (want.min(), want.max()), name
 
 
 DEEP = textwrap.dedent(
