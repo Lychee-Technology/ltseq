@@ -57,7 +57,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
-use std::ops::ControlFlow;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -70,7 +70,6 @@ use datafusion::arrow::array::{
 use datafusion::arrow::compute::{cast, interleave, take};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::error::ArrowError;
-use datafusion::arrow::row::{RowConverter, SortField};
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::runtime::SpawnedTask;
@@ -104,6 +103,7 @@ use futures_util::{stream, FutureExt, StreamExt, TryStreamExt};
 
 use crate::error::LtseqError;
 use crate::metadata::sort_specs_to_df_sort_exprs;
+use crate::ops::in_place::InPlace;
 use crate::rewrite_guard::StableOrderExec;
 use crate::LTSeqTable;
 
@@ -926,12 +926,11 @@ fn kept_values(
     ordered: bool,
 ) -> Result<KeptValues, ArrowError> {
     if ordered && dictionaries.len() > 1 {
-        if let Some(ranking) = SharedRanking::try_new(dictionaries)? {
-            return match ranking.one_dictionary(key_type)? {
-                Some(kept) => Ok(kept),
-                None => ranking.apart(),
-            };
-        }
+        let ranking = SharedRanking::new(dictionaries);
+        return match ranking.one_dictionary(key_type)? {
+            Some(kept) => Ok(kept),
+            None => ranking.apart(),
+        };
     }
     let mut kept = KeptValues {
         numbers: Vec::with_capacity(dictionaries.len()),
@@ -951,21 +950,29 @@ fn kept_values(
 /// The distinct values the rows of a tail use of several ordered
 /// dictionaries, to find each in the dictionaries whose rows do not use it.
 ///
-/// Its space grows with the values each dictionary's rows use, not with the
-/// dictionaries' lengths, which are read [`SharedRanking::STEP`] values at a
-/// time (R2-F2), nor with the used values each dictionary holds: those are
-/// as many as the rows for every dictionary, so a list of them for each, or
-/// of the pairs next to one another in some dictionary, can be quadratic in
-/// the rows (R5-F1).
+/// Its space grows with the number of values each dictionary's rows use, not
+/// with the dictionaries' lengths (R2-F2), nor with the used values each
+/// dictionary holds: those are as many as the rows for every dictionary, so
+/// a list of them for each, or of the pairs next to one another in some
+/// dictionary, can be quadratic in the rows (R5-F1). Nor does it grow with
+/// the bytes of any value, used or not: values are hashed and compared where
+/// they are ([`InPlace`]), one at a time, and none is copied to look it up
+/// (R6-F1).
 struct SharedRanking<'a> {
     dictionaries: &'a [Dictionary],
-    converter: RowConverter,
-    /// Each distinct value, encoded, and its id.
-    ids: HashMap<Box<[u8]>, usize>,
+    /// Each dictionary's values.
+    values: Vec<InPlace<'a>>,
+    hasher: RandomState,
+    /// The last id of each hash of a used value.
+    ids: HashMap<u64, usize>,
+    /// For each id, the one before it whose value has the same hash.
+    before: Vec<Option<usize>>,
     /// Where each id was first used: a dictionary and an index in it.
     places: Vec<(usize, usize)>,
-    /// The length of each id's encoding.
+    /// About how many bytes each id's value takes.
     sizes: Vec<usize>,
+    /// Those of `sizes` that are more than [`SharedRanking::SMALL`].
+    large: HashSet<usize>,
     /// The ids of each dictionary's used values, in the order of `used`.
     used: Vec<Vec<usize>>,
 }
@@ -981,112 +988,119 @@ struct Chain {
 }
 
 impl<'a> SharedRanking<'a> {
-    /// How many of a dictionary's values are encoded at a time.
-    const STEP: usize = 1024;
+    /// The size of a value up to which it is hashed whatever its size is.
+    const SMALL: usize = 64;
     /// How many ids [`SharedRanking::order`] holds of each dictionary.
     const AHEAD: usize = 16;
-    /// How many bytes of encoded values the dictionaries kept apart may
-    /// hold whatever the rows use ([`SharedRanking::apart`]), and how many
+    /// How many bytes of values the dictionaries kept apart may hold
+    /// whatever the rows use ([`SharedRanking::apart`]), and how many
     /// times the bytes the rows use of each.
     const LEAST_BYTES: usize = 64 << 10;
     const TIMES_USED: usize = 4;
 
-    /// `None` for values Arrow's row format cannot encode: dictionaries of
-    /// lists or structs, nested in the dictionary. Each of those ranks its
-    /// own values, and pandas joins no dictionaries of nested values.
-    fn try_new(dictionaries: &'a [Dictionary]) -> Result<Option<Self>, ArrowError> {
-        let fields = vec![SortField::new(dictionaries[0].values.data_type().clone())];
-        if !RowConverter::supports_fields(&fields) {
-            return Ok(None);
-        }
+    fn new(dictionaries: &'a [Dictionary]) -> Self {
         let mut ranking = SharedRanking {
             dictionaries,
-            converter: RowConverter::new(fields)?,
+            values: dictionaries
+                .iter()
+                .map(|dictionary| InPlace::new(dictionary.values.as_ref()))
+                .collect(),
+            hasher: RandomState::new(),
             ids: HashMap::new(),
+            before: Vec::new(),
             places: Vec::new(),
             sizes: Vec::new(),
+            large: HashSet::new(),
             used: Vec::with_capacity(dictionaries.len()),
         };
         for (d, dictionary) in dictionaries.iter().enumerate() {
-            let indices = dictionary.used.iter().map(|&index| index as u64);
-            let indices = UInt64Array::from_iter_values(indices);
-            let values = take(dictionary.values.as_ref(), &indices, None)?;
-            let (ids, places) = (&mut ranking.ids, &mut ranking.places);
-            let sizes = &mut ranking.sizes;
-            let mut used = Vec::with_capacity(values.len());
-            encoded(&ranking.converter, &values, |i, value| {
-                let id = ids.get(value).copied().unwrap_or_else(|| {
-                    ids.insert(value.into(), places.len());
-                    places.push((d, dictionary.used[i]));
-                    sizes.push(value.len());
-                    places.len() - 1
-                });
-                used.push(id);
-                ControlFlow::Continue(())
-            })?;
+            let used = dictionary.used.iter().map(|&index| {
+                let hash = ranking.hash(d, index);
+                ranking.hashed(hash, d, index).unwrap_or_else(|| {
+                    let id = ranking.places.len();
+                    ranking.before.push(ranking.ids.insert(hash, id));
+                    ranking.places.push((d, index));
+                    let size = ranking.values[d].size(index);
+                    ranking.sizes.push(size);
+                    if size > Self::SMALL {
+                        ranking.large.insert(size);
+                    }
+                    id
+                })
+            });
+            let used = used.collect();
             ranking.used.push(used);
         }
-        Ok(Some(ranking))
+        ranking
     }
 
-    /// Calls `found` with the first index in `values` of each used value
-    /// they hold, and its id, in the order of `values`.
-    fn find(
-        &self,
-        values: &ArrayRef,
-        mut found: impl FnMut(usize, usize),
-    ) -> Result<(), ArrowError> {
+    fn hash(&self, d: usize, index: usize) -> u64 {
+        let mut hasher = self.hasher.build_hasher();
+        self.values[d].hash(index, &mut hasher);
+        hasher.finish()
+    }
+
+    /// The id of the value at `index` in dictionary `d`, or `None` if no row
+    /// uses that value. A large value that no used one is as long as is told
+    /// by its size, without reading it.
+    fn id(&self, d: usize, index: usize) -> Option<usize> {
+        let size = self.values[d].size(index);
+        if size > Self::SMALL && !self.large.contains(&size) {
+            return None;
+        }
+        self.hashed(self.hash(d, index), d, index)
+    }
+
+    /// [`SharedRanking::id`] of a value whose hash is `hash`.
+    fn hashed(&self, hash: u64, d: usize, index: usize) -> Option<usize> {
+        let mut next = self.ids.get(&hash).copied();
+        while let Some(id) = next {
+            let (other, place) = self.places[id];
+            if self.values[d].same(index, &self.values[other], place) {
+                return Some(id);
+            }
+            next = self.before[id];
+        }
+        None
+    }
+
+    /// Calls `found` with the first index in dictionary `d` of each used
+    /// value it holds, and its id, in the order of the dictionary.
+    fn find(&self, d: usize, mut found: impl FnMut(usize, usize)) {
         let mut seen = vec![false; self.places.len()];
         let mut left = seen.len();
-        encoded(&self.converter, values, |index, value| {
-            if let Some(&id) = self.ids.get(value) {
+        for index in 0..self.dictionaries[d].values.len() {
+            if left == 0 {
+                break;
+            }
+            if let Some(id) = self.id(d, index) {
                 if !std::mem::replace(&mut seen[id], true) {
                     found(index, id);
                     left -= 1;
                 }
             }
-            if left == 0 {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
+        }
     }
 
     /// The first id of dictionary `d` that is not `placed`, in the order of
     /// its values from where `chain` is, or `None` at its end. It stays
     /// ahead in the chain.
-    fn front(
-        &self,
-        d: usize,
-        chain: &mut Chain,
-        placed: &[bool],
-    ) -> Result<Option<usize>, ArrowError> {
-        let mut step = Self::AHEAD;
+    fn front(&self, d: usize, chain: &mut Chain, placed: &[bool]) -> Option<usize> {
         loop {
             while let Some(&id) = chain.ahead.last() {
                 if !placed[id] {
-                    return Ok(Some(id));
+                    return Some(id);
                 }
                 chain.ahead.pop();
             }
             if chain.next == chain.end {
-                return Ok(None);
+                return None;
             }
-            // Longer steps where few of the values are used.
-            let len = step.min(chain.end - chain.next);
-            step = (step * 2).min(Self::STEP);
-            let values = self.dictionaries[d].values.slice(chain.next, len);
-            let mut read = len;
-            encoded(&self.converter, &values, |i, value| {
-                chain.ahead.extend(self.ids.get(value));
-                if chain.ahead.len() == Self::AHEAD {
-                    read = i + 1;
-                    return ControlFlow::Break(());
-                }
-                ControlFlow::Continue(())
-            })?;
-            chain.next += read;
+            while chain.next < chain.end && chain.ahead.len() < Self::AHEAD {
+                let id = self.id(d, chain.next);
+                chain.ahead.extend(id);
+                chain.next += 1;
+            }
             chain.ahead.reverse();
         }
     }
@@ -1099,23 +1113,23 @@ impl<'a> SharedRanking<'a> {
     /// Each dictionary is a chain of ids, and an id is next when it is at
     /// the front of every chain that holds it. The chains are read again as
     /// their fronts are placed, a few ids at a time, not held.
-    fn order(&self) -> Result<Option<Vec<usize>>, ArrowError> {
+    fn order(&self) -> Option<Vec<usize>> {
         let values = self.places.len();
         // The place each id is met at, and how many dictionaries hold it.
         let mut met = vec![usize::MAX; values];
         let mut count = 0;
         let mut holders = vec![0_usize; values];
         let mut chains = Vec::with_capacity(self.dictionaries.len());
-        for dictionary in self.dictionaries {
+        for d in 0..self.dictionaries.len() {
             let mut end = 0;
-            self.find(&dictionary.values, |index, id| {
+            self.find(d, |index, id| {
                 if met[id] == usize::MAX {
                     met[id] = count;
                     count += 1;
                 }
                 holders[id] += 1;
                 end = index + 1;
-            })?;
+            });
             chains.push(Chain {
                 ahead: Vec::new(),
                 next: 0,
@@ -1130,7 +1144,7 @@ impl<'a> SharedRanking<'a> {
         let mut moved: Vec<usize> = (0..chains.len()).collect();
         loop {
             for d in moved {
-                if let Some(id) = self.front(d, &mut chains[d], &placed)? {
+                if let Some(id) = self.front(d, &mut chains[d], &placed) {
                     fronts[id].push(d);
                     if fronts[id].len() == holders[id] {
                         next.push(Reverse((met[id], id)));
@@ -1145,7 +1159,7 @@ impl<'a> SharedRanking<'a> {
             moved = std::mem::take(&mut fronts[id]);
         }
         // The values of a cycle never come to the front of all their chains.
-        Ok((order.len() == values).then_some(order))
+        (order.len() == values).then_some(order)
     }
 
     /// One dictionary of every used value and the numbers of each
@@ -1157,7 +1171,7 @@ impl<'a> SharedRanking<'a> {
         if self.places.len() > key_capacity(key_type) || self.nests_dictionary() {
             return Ok(None);
         }
-        let Some(order) = self.order()? else {
+        let Some(order) = self.order() else {
             return Ok(None);
         };
         let arrays: Vec<&dyn Array> = self
@@ -1213,7 +1227,7 @@ impl<'a> SharedRanking<'a> {
 
     /// The part of each dictionary that [`SharedRanking::apart`] keeps:
     /// every used value it holds, or those its rows use and those met first
-    /// in it. `None` if the parts take more than `limit` bytes, encoded.
+    /// in it. `None` if the parts take more than about `limit` bytes.
     fn parts(&self, every: bool, limit: usize) -> Result<Option<KeptValues>, ArrowError> {
         let values = self.places.len();
         let mut kept = KeptValues {
@@ -1237,14 +1251,14 @@ impl<'a> SharedRanking<'a> {
             }
             let mut part = Vec::new();
             let mut indices = Vec::new();
-            self.find(&dictionary.values, |index, id| {
+            self.find(d, |index, id| {
                 let first = !std::mem::replace(&mut met[id], true);
                 if every || first || user[id] == d {
                     number[id] = part.len() as u64;
                     part.push(id);
                     indices.push(index as u64);
                 }
-            })?;
+            });
             kept.numbers.push(self.numbers(d, &number));
             if let Some(&same) = parts.get(part.as_slice()).filter(|_| shares) {
                 kept.which.push(same);
@@ -1276,25 +1290,6 @@ impl<'a> SharedRanking<'a> {
     fn nests_dictionary(&self) -> bool {
         holds_dictionary(self.dictionaries[0].values.data_type())
     }
-}
-
-/// Calls `f` with the index and the encoding of each of `values`, until it
-/// breaks.
-fn encoded(
-    converter: &RowConverter,
-    values: &ArrayRef,
-    mut f: impl FnMut(usize, &[u8]) -> ControlFlow<()>,
-) -> Result<(), ArrowError> {
-    for start in (0..values.len()).step_by(SharedRanking::STEP) {
-        let step = values.slice(start, SharedRanking::STEP.min(values.len() - start));
-        let rows = converter.convert_columns(&[step])?;
-        for (i, row) in rows.iter().enumerate() {
-            if f(start + i, row.as_ref()).is_break() {
-                return Ok(());
-            }
-        }
-    }
-    Ok(())
 }
 
 /// How many values a dictionary with keys of `key_type` can number.
@@ -2540,10 +2535,10 @@ mod tests {
     }
 
     /// Finding the values one batch uses in the ordered dictionary of
-    /// another reads it a step at a time (R4-F1, R2-F2): two dictionaries of
-    /// a million values that differ in one take a few steps' space.
+    /// another reads it a value at a time (R4-F1, R2-F2): two dictionaries of
+    /// a million values that differ in one take a few kilobytes.
     #[test]
-    fn ranking_two_ordered_dictionaries_takes_space_for_a_step_not_their_values() {
+    fn ranking_two_ordered_dictionaries_takes_no_space_for_their_values() {
         use datafusion::arrow::array::{DictionaryArray, Int32Array};
         use datafusion::arrow::datatypes::Int32Type;
         const VALUES: usize = 1_000_000;
@@ -2575,7 +2570,112 @@ mod tests {
                 assert_eq!(values.values(), &ranked, "{level}");
             }
             // The values of one dictionary alone are 8 MB.
-            assert!(peak < 128 << 10, "{level}: {peak} bytes at the peak");
+            assert!(peak < 16 << 10, "{level}: {peak} bytes at the peak");
+        }
+    }
+
+    /// Ranking ordered dictionaries copies no value to compare it: 1,023
+    /// unused values of 128 KB each, which share one buffer of that size,
+    /// took 137 MB while each chunk's one row uses a value of one byte
+    /// (R6-F1). For string, binary and list views, and string views in lists;
+    /// with the dictionaries in one order, of no common value (the review's)
+    /// and in opposite orders, which stay apart; at the top and nested.
+    #[test]
+    fn ranking_ordered_dictionaries_takes_no_space_for_the_bytes_of_their_values() {
+        use datafusion::arrow::array::{
+            make_view, BinaryViewArray, DictionaryArray, Int32Array, ListArray, ListViewArray,
+            StringViewArray, UInt8Array,
+        };
+        use datafusion::arrow::buffer::{Buffer, OffsetBuffer};
+        use datafusion::arrow::datatypes::Int32Type;
+        const LONG: usize = 128 << 10;
+        let bytes = [&[b'x'; LONG][..], b"aby"].concat();
+        let (shared, elements) = (
+            Buffer::from(bytes.as_slice()),
+            Arc::new(UInt8Array::from(bytes.clone())) as ArrayRef,
+        );
+        // The values at `spans` of the shared bytes.
+        let values = |kind: &str, spans: &[(usize, usize)]| -> ArrayRef {
+            let views = spans
+                .iter()
+                .map(|&(start, len)| make_view(&bytes[start..start + len], 0, start as u32));
+            let views = views.collect();
+            let strings = |views| StringViewArray::new(views, vec![shared.clone()], None);
+            match kind {
+                "strings" => Arc::new(strings(views)),
+                "binary" => Arc::new(BinaryViewArray::new(views, vec![shared.clone()], None)),
+                "list views" => Arc::new(ListViewArray::new(
+                    Arc::new(Field::new_list_field(DataType::UInt8, true)),
+                    spans.iter().map(|span| span.0 as i32).collect(),
+                    spans.iter().map(|span| span.1 as i32).collect(),
+                    Arc::clone(&elements),
+                    None,
+                )),
+                _ => Arc::new(ListArray::new(
+                    Arc::new(Field::new_list_field(DataType::Utf8View, true)),
+                    OffsetBuffer::from_lengths(vec![1; spans.len()]),
+                    Arc::new(strings(views)),
+                    None,
+                )),
+            }
+        };
+        let (a, b, y) = ((LONG, 1), (LONG + 1, 1), (LONG + 2, 1));
+        let long = |rest: &[(usize, usize)]| -> Vec<(usize, usize)> {
+            let long = (0..1023).map(|i| (0, LONG - i));
+            long.chain(rest.iter().copied()).collect()
+        };
+        // Each chunk's dictionary, the key of its one row and what is kept.
+        let cases = [
+            (long(&[y]), 1023, vec![a, b], 1, vec![y, b], vec![y, b]),
+            (long(&[y, b]), 1024, vec![a, y], 1, vec![y, b], vec![y, b]),
+            (
+                long(&[y, b]),
+                1023,
+                vec![b, a, y],
+                0,
+                vec![y, b],
+                vec![b, y],
+            ),
+        ];
+        for kind in ["strings", "binary", "list views", "strings in lists"] {
+            // Nor does a value as long as a used one, which is read.
+            let two = values(kind, &[(0, LONG), (1, LONG)]);
+            let (space, ()) = counting::peak_since(|| {
+                let values = InPlace::new(two.as_ref());
+                let mut hasher = std::hash::DefaultHasher::new();
+                values.hash(0, &mut hasher);
+                assert!(values.same(0, &values, 0) && !values.same(0, &values, 1));
+                assert_eq!(values.size(0), values.size(1));
+            });
+            assert!(space < 1 << 10, "{kind}: {space} bytes for a value");
+            for (case, (first, i, second, j, kept, kept_second)) in cases.iter().enumerate() {
+                let chunk = |spans: &[(usize, usize)], key: i32| -> ArrayRef {
+                    let keys = Int32Array::from(vec![key]);
+                    let values = values(kind, spans);
+                    Arc::new(DictionaryArray::<Int32Type>::try_new(keys, values).expect("keys"))
+                };
+                let arrays = [chunk(first, *i), chunk(second, *j)];
+                for level in 0..3 {
+                    let what = format!("{kind} {case} {level}");
+                    let columns: Vec<ArrayRef> = arrays
+                        .iter()
+                        .map(|array| Arc::clone(&nest(array, true)[level]))
+                        .collect();
+                    let given = columns.clone();
+                    let (peak, compacted) =
+                        counting::peak_since(|| compact(given, true).expect("compact"));
+                    // A quarter of the longest value.
+                    assert!(peak < LONG / 4, "{what}: {peak} bytes at the peak");
+                    for (new, old) in compacted.iter().zip(&columns) {
+                        assert_eq!(new.to_data(), old.to_data(), "{what}");
+                    }
+                    for (new, kept) in compacted.iter().zip([kept, kept_second]) {
+                        let new = inner(new);
+                        let new = new.as_any_dictionary().values().to_data();
+                        assert_eq!(new, values(kind, kept).to_data(), "{what}");
+                    }
+                }
+            }
         }
     }
 

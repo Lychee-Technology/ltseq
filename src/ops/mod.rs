@@ -9,6 +9,7 @@
 //! - **io**: File I/O operations (CSV writing, etc.)
 //! - **sort**: Sort operations
 //! - **tail**: `tail(n)`, a plan that reads its input once
+//! - **in_place**: An array's values hashed and compared without a copy
 //! - **grouping**: Consecutive group identification, first/last row selection
 //! - **join**: Cross-table join operations
 //! - **lookup**: The join of `lookup()`, which checks the target's key
@@ -60,6 +61,7 @@ pub(crate) mod window;
 pub(crate) mod aggregation;
 pub(crate) mod asof_join;
 pub(crate) mod grouping;
+pub(crate) mod in_place;
 pub(crate) mod join;
 pub(crate) mod lookup;
 pub(crate) mod mutation;

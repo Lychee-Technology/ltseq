@@ -29,10 +29,12 @@ tail of chunks whose dictionaries do not fit one returns them apart
 its values as before, at the top and nested (R3-F1). Round 4 added one: so
 do chunks whose ordered dictionaries differ (R4-F1). Round 5 added one:
 those that cannot share a dictionary take space for the rows kept (R5-F1).
+Round 6 added one: ranking them reads long values where they are (R6-F1).
 """
 
 from __future__ import annotations
 
+import struct
 import subprocess
 import sys
 import textwrap
@@ -574,6 +576,33 @@ def test_ordered_chunks_in_opposite_orders_take_space_for_their_rows(partitions)
     assert sizes[1024, 0] < 64 * 1024, sizes
     assert sizes[1024, 0] < 2.5 * sizes[512, 0], sizes
     assert sizes[1024, 100_000] == sizes[1024, 0], sizes
+
+
+@pytest.mark.parametrize("partitions", [1, 8])
+def test_ordered_chunks_of_long_views_that_no_row_uses_rank_as_the_input(partitions):
+    """R6-F1: the review's case, 1,023 string views of about 128 KB in one
+    buffer of that size, then `y`, the one value a row uses. Ranking them
+    against the next chunk's took 137 MB; `src/ops/tail.rs` counts the
+    bytes, and this checks what comes back."""
+    size = 128 * 1024
+    data = pa.py_buffer(b"x" * size)
+    views = [struct.pack("<i4sii", size - i, b"xxxx", 0, 0) for i in range(1023)]
+    views.append(struct.pack("<i12s", 1, b"y"))
+    buffers = [None, pa.py_buffer(b"".join(views)), data]
+    long = pa.Array.from_buffers(pa.string_view(), len(views), buffers)
+    long.validate(full=True)
+    short = pa.array(["a", "b"], pa.string_view())
+    d = pa.chunked_array(
+        pa.DictionaryArray.from_arrays(pa.array([key], pa.int32()), values, ordered=True)
+        for key, values in ((1023, long), (1, short))
+    )
+    with pinned_engine(target_partitions=partitions):
+        result = LTSeq.from_arrow(pa.table({"d": d})).tail(2).to_arrow()["d"]
+    assert result.type == d.type and result.type.ordered
+    assert result.to_pylist() == ["y", "b"]
+    for chunk in result.chunks:
+        assert chunk.dictionary.to_pylist() == ["y", "b"]
+    assert result.nbytes < 1024
 
 
 DEEP = textwrap.dedent(
