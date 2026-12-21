@@ -42,8 +42,9 @@ use std::sync::Arc;
 pub(crate) const POSITION_PREFIX: &str = "__ltseq_position_";
 
 /// Sort `df` by `order` unless its plan already ends in that order: a sort
-/// or a `tail` (`tail::scan_order`) whose keys start with `order`, under
-/// nothing but limits and projections that only pick or rename columns.
+/// whose keys start with `order`, under nothing but limits and projections
+/// that only pick or rename columns. A `tail` ends in such a sort
+/// (`ops::tail`).
 ///
 /// Such a sort would be redundant. A slice is where #311 met one: DataFusion
 /// 55 planned it beneath the slice's offset, which `KeepSortsAboveOffsets`
@@ -292,13 +293,6 @@ fn keys_through(projection: &Projection, order: &[SortExpr]) -> Option<Vec<SortE
 }
 
 fn ends_in_order(plan: &LogicalPlan, order: &[SortExpr]) -> bool {
-    if let Some(have) = crate::ops::tail::scan_order(plan) {
-        return have.len() >= order.len()
-            && have
-                .iter()
-                .zip(order)
-                .all(|(have, want)| same_key(have, want));
-    }
     match plan {
         LogicalPlan::Limit(limit) => ends_in_order(&limit.input, order),
         LogicalPlan::Projection(projection) => through_projection(projection, order)

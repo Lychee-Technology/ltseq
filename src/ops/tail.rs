@@ -12,10 +12,12 @@
 //! batches that can still hold one of the last `n` rows and drops each
 //! batch as soon as later rows cover the suffix, so it holds at most `n`
 //! rows plus one batch. The rows it returns are copied out of their
-//! batches: a slice of an Arrow array keeps the whole array's buffers, and
-//! the input's batches can be slices of something much larger (a sort's
-//! output, an in-memory table), which a small tail would otherwise keep
-//! alive for as long as its result lives.
+//! batches ([`compact`]): a slice of an Arrow array keeps the whole array's
+//! buffers, and the input's batches can be slices of something much larger
+//! (a sort's output, an in-memory table), which a small tail would
+//! otherwise keep alive for as long as its result lives. The copy holds the
+//! rows' own values at every level: a list's elements, a dictionary's
+//! values the rows use, a view array's bytes.
 //!
 //! The input is planned as a table of its own ([`TailSource`]), and its
 //! physical plan sits inside [`TailExec`] rather than under it, so no
@@ -26,31 +28,59 @@
 //! another order first. DataFusion 56 pushes such an order through any
 //! operator that says it keeps its input's order, which a tail does. The
 //! same separation keeps `sort`'s input (`sort::TableOrder`).
+//!
+//! Ties: the scan also returns each row's position in the tail, and the
+//! tail's plan is a stable sort by the declared keys and that position over
+//! the scan, as `sort`'s is by its keys and the input position. The scan
+//! states that it returns its rows in that order, so the sort costs
+//! nothing, but the position goes where the order goes: a filter or a
+//! derive after the tail is read under the sort, which `ordered_df` hoists
+//! above them with its position (`sort::hoist_stable_sort`), so rows equal
+//! on every declared key keep their order in the tail (R1-F1). Without the
+//! position, the order above a repartitioned filter was by the declared
+//! keys alone, and the next tail took tied rows in any order.
+//!
+//! Depth: a tail of a tail is one tail of the shorter length. A tail whose
+//! input holds another tail with something between them nests a
+//! [`TailExec`] in a [`TailExec`]; planning, reading, printing and dropping
+//! one recurse into the other, so each runs on a stack with room for it
+//! (`stack::guarded`), as deep expressions do (#335).
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use async_trait::async_trait;
-use datafusion::arrow::array::{RecordBatch, RecordBatchOptions};
-use datafusion::arrow::compute::BatchCoalescer;
-use datafusion::arrow::datatypes::SchemaRef;
+use datafusion::arrow::array::{
+    make_array, Array, ArrayRef, AsArray, MutableArrayData, RecordBatch, RecordBatchOptions,
+    UInt64Array,
+};
+use datafusion::arrow::compute::{cast, concat_batches, take};
+use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+use datafusion::arrow::error::ArrowError;
 use datafusion::catalog::{Session, TableProvider};
+use datafusion::common::runtime::SpawnedTask;
 use datafusion::common::tree_node::TreeNodeRecursion;
-use datafusion::common::{Column, Result};
+use datafusion::common::{Column, DFSchema, DataFusionError, Result};
 use datafusion::dataframe::DataFrame;
 use datafusion::datasource::TableType;
 use datafusion::execution::session_state::SessionState;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
+use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
 use datafusion::logical_expr::{Expr, LogicalPlan, SortExpr, TableProviderFilterPushDown};
-use datafusion::physical_expr::{EquivalenceProperties, PhysicalExpr};
+use datafusion::physical_expr::{
+    create_physical_sort_expr, EquivalenceProperties, PhysicalExpr, PhysicalSortExpr,
+};
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
     displayable, execute_stream_partitioned, DisplayAs, DisplayFormatType, ExecutionPlan,
-    ExecutionPlanProperties, Partitioning, PlanProperties, ReplaceChildrenOptions,
+    Partitioning, PlanProperties, ReplaceChildrenOptions,
 };
-use futures_util::{stream, StreamExt, TryStreamExt};
+use futures_util::{stream, FutureExt, StreamExt, TryStreamExt};
 
 use crate::error::LtseqError;
 use crate::metadata::sort_specs_to_df_sort_exprs;
@@ -65,21 +95,48 @@ pub fn tail_impl(table: &LTSeqTable, n: usize) -> Result<LTSeqTable, LtseqError>
     if table.dataframe.is_none() {
         return Ok(LTSeqTable::unloaded(Arc::clone(&table.session)));
     }
-    let (state, plan) = crate::ops::sort::in_table_order(table)?.into_parts();
-    let source = TailSource {
-        schema: Arc::clone(plan.schema().inner()),
-        state,
-        plan,
-        n,
-        order: sort_specs_to_df_sort_exprs(&table.sort_specs),
+    let order = sort_specs_to_df_sort_exprs(&table.sort_specs);
+    let source = match shorter_tail(table.require_df()?.logical_plan(), n, &order) {
+        // A tail of a tail is the shorter tail of the first one's input: its
+        // rows are the first tail's in the first tail's order (R1-F3).
+        Some(source) => source,
+        None => {
+            let (state, plan) = crate::ops::sort::in_table_order(table)?.into_parts();
+            let input = plan.schema().inner();
+            let position = (0..)
+                .map(|i| format!("{}{i}", crate::ops::sort::POSITION_PREFIX))
+                .find(|name| input.field_with_name(name).is_err())
+                .expect("an unbounded range has a free name");
+            let mut fields: Vec<Field> = input.fields().iter().map(|f| (**f).clone()).collect();
+            fields.push(Field::new(position, DataType::UInt64, false));
+            TailSource {
+                schema: Arc::new(Schema::new_with_metadata(fields, input.metadata().clone())),
+                state,
+                plan: Deep::new(plan),
+                n,
+                order,
+            }
+        }
     };
+    let position = source.position().name().clone();
+    let columns: Vec<Expr> = source.schema.fields()[..source.width()]
+        .iter()
+        .map(|f| Expr::Column(Column::new_unqualified(f.name())))
+        .collect();
+    let mut keys = source.order.clone();
+    keys.push(SortExpr {
+        expr: Expr::Column(Column::new_unqualified(position)),
+        asc: true,
+        nulls_first: false,
+    });
+    // The scan returns its rows in this order, so the sort is free; it is
+    // there to carry the position to whatever reads the tail's rows.
     let df = table
         .session
         .read_table(Arc::new(source))
+        .and_then(|df| df.sort(keys))
+        .and_then(|df| df.select(columns))
         .map_err(|e| LtseqError::with_context("Failed to plan tail()", e))?;
-    // The rows keep their columns and their order, so the declared order
-    // still describes them. The scan returns them in that order, which
-    // `ordered_df` sees through `scan_order` and so adds no sort.
     Ok(LTSeqTable::from_df_with_schema(
         Arc::clone(&table.session),
         df,
@@ -89,31 +146,107 @@ pub fn tail_impl(table: &LTSeqTable, n: usize) -> Result<LTSeqTable, LtseqError>
     ))
 }
 
-/// The declared order a tail's scan returns its rows in, when `plan` is
-/// such a scan: `sort::ends_in_order` reads it, so a table read after a
-/// tail is not sorted again.
-pub(crate) fn scan_order(plan: &LogicalPlan) -> Option<Vec<SortExpr>> {
-    let LogicalPlan::TableScan(scan) = plan else {
+/// When `plan` is a tail as [`tail_impl`] builds it (the stable sort of a
+/// [`TailSource`]'s scan, under the projection that drops the position),
+/// the tail of its last `n` rows: the tail of the same input with the
+/// shorter length, its rows in `order`.
+fn shorter_tail(plan: &LogicalPlan, n: usize, order: &[SortExpr]) -> Option<TailSource> {
+    let LogicalPlan::Projection(projection) = plan else {
         return None;
     };
-    // A scan the optimizer has narrowed may have dropped a key's column.
-    if scan.projection.is_some() {
+    let LogicalPlan::Sort(sort) = projection.input.as_ref() else {
+        return None;
+    };
+    let LogicalPlan::TableScan(scan) = sort.input.as_ref() else {
+        return None;
+    };
+    if sort.fetch.is_some()
+        || scan.projection.is_some()
+        || !scan.filters.is_empty()
+        || scan.fetch.is_some()
+    {
         return None;
     }
-    let source = datafusion::datasource::source_as_provider(&scan.source).ok()?;
-    let tail = source.downcast_ref::<TailSource>()?;
-    Some(tail.order.clone())
+    let provider = datafusion::datasource::source_as_provider(&scan.source).ok()?;
+    let tail = provider.downcast_ref::<TailSource>()?;
+    let last_is_position = sort.expr.last().is_some_and(
+        |key| matches!(&key.expr, Expr::Column(c) if c.name == *tail.position().name()),
+    );
+    let every_column = projection.expr.len() == tail.width()
+        && projection
+            .expr
+            .iter()
+            .zip(tail.schema.fields().iter())
+            .all(|(expr, field)| matches!(expr, Expr::Column(c) if c.name == *field.name()));
+    (last_is_position && every_column).then(|| TailSource {
+        schema: Arc::clone(&tail.schema),
+        state: tail.state.clone(),
+        plan: Deep::new((*tail.plan).clone()),
+        n: tail.n.min(n),
+        order: order.to_vec(),
+    })
+}
+
+/// `T`, dropped on a stack with room for it (`stack::guarded`): a plan that
+/// holds a tail's plan, which can hold another tail's.
+struct Deep<T>(Option<T>);
+
+impl<T> Deep<T> {
+    fn new(value: T) -> Self {
+        Deep(Some(value))
+    }
+}
+
+impl<T> std::ops::Deref for Deep<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0
+            .as_ref()
+            .expect("a Deep value is taken only when dropped")
+    }
+}
+
+impl<T> Drop for Deep<T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.0.take() {
+            crate::stack::guarded(move || drop(value));
+        }
+    }
+}
+
+/// `F` polled on a stack with room for it (`stack::guarded`): the planning
+/// of a tail's input, which can plan another tail.
+struct Roomy<F>(Pin<Box<F>>);
+
+impl<F: Future> Future for Roomy<F> {
+    type Output = F::Output;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let inner = self.0.as_mut();
+        crate::stack::guarded(|| inner.poll(cx))
+    }
 }
 
 /// The last `n` rows of `plan`, a table's plan set to return its rows in
-/// table order, which is `order` when the table declares one.
-#[derive(Clone)]
+/// table order, which is `order` when the table declares one, and each
+/// row's position among them: `schema` is `plan`'s columns and then the
+/// position.
 struct TailSource {
     schema: SchemaRef,
     state: SessionState,
-    plan: LogicalPlan,
+    plan: Deep<LogicalPlan>,
     n: usize,
     order: Vec<SortExpr>,
+}
+
+impl TailSource {
+    /// How many of the columns are the input's: all but the position.
+    fn width(&self) -> usize {
+        self.schema.fields().len() - 1
+    }
+
+    fn position(&self) -> &Field {
+        self.schema.field(self.width())
+    }
 }
 
 impl fmt::Debug for TailSource {
@@ -151,24 +284,29 @@ impl TableProvider for TailSource {
     /// too, and the tail needs every row before it, so it is ignored.
     async fn scan(
         &self,
-        _session: &dyn Session,
+        session: &dyn Session,
         projection: Option<&[usize]>,
         _filters: &[Expr],
         _limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let width = self.schema.fields().len();
+        let width = self.width();
         let indices: Vec<usize> = match projection {
             Some(indices) => indices.to_vec(),
-            None => (0..width).collect(),
+            None => (0..=width).collect(),
         };
-        // A projection of no column still reads one, so that the batches
-        // carry their row count through the plan beneath.
-        let mut read = indices.clone();
+        // The input columns the output needs; a projection of none still
+        // reads one, so that the batches carry their row count through the
+        // plan beneath.
+        let mut read: Vec<usize> = indices.iter().copied().filter(|&i| i < width).collect();
         if read.is_empty() && width > 0 {
             read.push(0);
         }
-        let df = DataFrame::new(self.state.clone(), self.plan.clone());
-        let df = if read.len() == width && read.iter().copied().eq(0..width) {
+        let layout: Vec<Option<usize>> = indices
+            .iter()
+            .map(|&i| read.iter().position(|&r| r == i))
+            .collect();
+        let df = DataFrame::new(self.state.clone(), (*self.plan).clone());
+        let df = if read.iter().copied().eq(0..width) {
             df
         } else {
             let columns = read
@@ -177,43 +315,89 @@ impl TableProvider for TailSource {
                 .collect::<Vec<_>>();
             df.select(columns)?
         };
-        let input = df.create_physical_plan().await?;
+        // Planning the input plans any tail it holds, and so on down.
+        let input = Roomy(Box::pin(df.create_physical_plan())).await?;
         let schema = Arc::new(self.schema.project(&indices)?);
-        Ok(Arc::new(TailExec::new(input, schema, self.n)))
+        let ordering = self.ordering(&schema, session)?;
+        Ok(Arc::new(TailExec::new(
+            input, schema, layout, self.n, ordering,
+        )))
+    }
+}
+
+impl TailSource {
+    /// The order the rows come in, in `schema`'s columns: the declared
+    /// keys while `schema` has their columns, then the position, when it
+    /// has it. The position alone orders them; a key that precedes it
+    /// holds because the input is in the declared order.
+    fn ordering(&self, schema: &SchemaRef, session: &dyn Session) -> Result<Vec<PhysicalSortExpr>> {
+        let columns = DFSchema::try_from(schema.as_ref().clone())?;
+        let position = self.position().name();
+        let mut ordering = Vec::new();
+        for key in &self.order {
+            let has_columns = key
+                .expr
+                .column_refs()
+                .iter()
+                .all(|c| schema.field_with_name(&c.name).is_ok());
+            if !has_columns {
+                break;
+            }
+            ordering.push(create_physical_sort_expr(
+                key,
+                &columns,
+                session.execution_props(),
+                &PhysicalPlanningContext::default(),
+            )?);
+        }
+        if schema.field_with_name(position).is_ok() {
+            let key = SortExpr {
+                expr: Expr::Column(Column::new_unqualified(position)),
+                asc: true,
+                nulls_first: false,
+            };
+            ordering.push(create_physical_sort_expr(
+                &key,
+                &columns,
+                session.execution_props(),
+                &PhysicalPlanningContext::default(),
+            )?);
+        } else {
+            // Without the position, rows tied on the keys have no order
+            // DataFusion can state.
+            ordering.clear();
+        }
+        Ok(ordering)
     }
 }
 
 /// The last `n` rows of `input`'s partitions read one after another, as one
-/// partition, in `schema`: `input`'s columns, or none of them when `schema`
-/// has no column.
+/// partition, in `schema`: column `k` is `input`'s column `layout[k]`, or
+/// the row's position among the `n` where `layout[k]` is `None`.
 ///
 /// `input` is planned and optimized on its own ([`TailSource`]) and is not
 /// a child: the optimizer sees a leaf.
-#[derive(Debug)]
 pub(crate) struct TailExec {
-    input: Arc<dyn ExecutionPlan>,
+    input: Deep<Arc<dyn ExecutionPlan>>,
     schema: SchemaRef,
+    layout: Vec<Option<usize>>,
     n: usize,
     properties: Arc<PlanProperties>,
 }
 
 impl TailExec {
-    fn new(input: Arc<dyn ExecutionPlan>, schema: SchemaRef, n: usize) -> Self {
-        // The rows come in `input`'s order when it has one partition; read
-        // one partition after another, they are in no order DataFusion can
-        // state. Without columns there is no order to state.
-        let in_order = input.output_partitioning().partition_count() == 1
-            && schema.fields().len() == input.schema().fields().len();
-        let equivalences = in_order
-            .then(|| {
-                input
-                    .equivalence_properties()
-                    .clone()
-                    .with_new_schema(Arc::clone(&schema))
-                    .ok()
-            })
-            .flatten()
-            .unwrap_or_else(|| EquivalenceProperties::new(Arc::clone(&schema)));
+    fn new(
+        input: Arc<dyn ExecutionPlan>,
+        schema: SchemaRef,
+        layout: Vec<Option<usize>>,
+        n: usize,
+        ordering: Vec<PhysicalSortExpr>,
+    ) -> Self {
+        let equivalences = if ordering.is_empty() {
+            EquivalenceProperties::new(Arc::clone(&schema))
+        } else {
+            EquivalenceProperties::new_with_orderings(Arc::clone(&schema), [ordering])
+        };
         let properties = Arc::new(PlanProperties::new(
             equivalences,
             Partitioning::UnknownPartitioning(1),
@@ -221,8 +405,9 @@ impl TailExec {
             Boundedness::Bounded,
         ));
         TailExec {
-            input,
+            input: Deep::new(input),
             schema,
+            layout,
             n,
             properties,
         }
@@ -234,15 +419,27 @@ impl TailExec {
     }
 }
 
+impl fmt::Debug for TailExec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TailExec")
+            .field("schema", &self.schema)
+            .field("n", &self.n)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DisplayAs for TailExec {
     fn fmt_as(&self, t: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "TailExec: n={}", self.n)?;
         // The input is not a child, so the plan's own display would not
-        // show it: show it on one line.
+        // show it: show it on one line. It can hold another tail.
         if matches!(t, DisplayFormatType::Default | DisplayFormatType::Verbose) {
-            let input = displayable(self.input.as_ref()).indent(false).to_string();
-            let nodes: Vec<&str> = input.lines().map(str::trim).collect();
-            write!(f, ", input=[{}]", nodes.join(" <- "))?;
+            let input = crate::stack::guarded(|| {
+                let input = displayable(self.input().as_ref()).indent(false).to_string();
+                let nodes: Vec<&str> = input.lines().map(str::trim).collect();
+                nodes.join(" <- ")
+            });
+            write!(f, ", input=[{input}]")?;
         }
         Ok(())
     }
@@ -294,22 +491,40 @@ impl ExecutionPlan for TailExec {
                 "TailExec has one partition, asked for partition {partition}"
             );
         }
-        let input = Arc::clone(&self.input);
+        let input = Arc::clone(self.input());
         let schema = Arc::clone(&self.schema);
+        let layout = self.layout.clone();
         let n = self.n;
         let batch_size = context.session_config().batch_size();
-        let rows = stream::once(async move {
-            // An operator with several inputs can return one partition per
-            // input, in their order (`in_table_order`): read them in turn.
-            let mut batches = stream::iter(execute_stream_partitioned(input, context)?).flatten();
-            let mut suffix = Suffix::new(n);
-            while let Some(batch) = batches.next().await {
-                suffix.push(batch?)?;
-            }
-            Ok::<_, datafusion::error::DataFusionError>(stream::iter(
-                suffix.finish(&schema, batch_size)?.into_iter().map(Ok),
-            ))
-        })
+        let rows = async move {
+            // The input is read in a task of its own. It can hold another
+            // tail, which reads its input in another, so however deep the
+            // tails nest, each task polls the operators between two of
+            // them: on a worker's own stack, and with a cooperative budget
+            // of its own. Polled in one task, every nested plan's
+            // `CooperativeExec` spent the task's budget on the way down,
+            // and below about 128 of them each poll ran out before it
+            // reached a row, returned `Pending`, and the next began again
+            // at the top (R1-F3).
+            let read = SpawnedTask::spawn(async move {
+                // An operator with several inputs can return one partition
+                // per input, in their order (`in_table_order`): read them in
+                // turn.
+                let mut batches =
+                    stream::iter(execute_stream_partitioned(input, context)?).flatten();
+                let mut suffix = Suffix::new(n);
+                while let Some(batch) = batches.next().await {
+                    suffix.push(batch?)?;
+                }
+                suffix.finish(&schema, &layout, batch_size)
+            });
+            let batches = read
+                .join_unwind()
+                .await
+                .map_err(|e| DataFusionError::ExecutionJoin(Box::new(e)))??;
+            Ok::<_, DataFusionError>(stream::iter(batches.into_iter().map(Ok)))
+        }
+        .into_stream()
         .try_flatten();
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             Arc::clone(&self.schema),
@@ -364,41 +579,174 @@ impl Suffix {
     }
 
     /// The last `n` rows in batches of at most `batch_size` rows, copied
-    /// into buffers of their own, with `schema`'s columns: those of the
-    /// batches, or none.
-    fn finish(mut self, schema: &SchemaRef, batch_size: usize) -> Result<Vec<RecordBatch>> {
+    /// into buffers of their own ([`compact`]), in `schema`: column `k` is
+    /// the batches' column `layout[k]`, or the row's position among the
+    /// last `n` where it is `None`.
+    fn finish(
+        mut self,
+        schema: &SchemaRef,
+        layout: &[Option<usize>],
+        batch_size: usize,
+    ) -> Result<Vec<RecordBatch>> {
         if let Some(front) = self.batches.front_mut() {
             let extra = self.rows.saturating_sub(self.n);
             *front = front.slice(extra, front.num_rows() - extra);
             self.rows -= extra;
         }
-        if schema.fields().is_empty() {
-            if self.rows == 0 {
-                return Ok(Vec::new());
-            }
-            let options = RecordBatchOptions::new().with_row_count(Some(self.rows));
-            return Ok(vec![RecordBatch::try_new_with_options(
-                Arc::clone(schema),
-                Vec::new(),
-                &options,
-            )?]);
-        }
         let Some(first) = self.batches.front() else {
             return Ok(Vec::new());
         };
-        // The coalescer reserves room for a whole batch: no more than the rows.
-        let target = batch_size.min(self.rows).max(1);
-        let mut coalescer = BatchCoalescer::new(first.schema(), target);
-        for batch in self.batches {
-            coalescer.push_batch(batch)?;
-        }
-        coalescer.finish_buffered_batch()?;
+        let input = first.schema();
+        let pieces = self
+            .batches
+            .iter()
+            .map(compact_batch)
+            .collect::<Result<Vec<_>, _>>()?;
+        let rows = match pieces.as_slice() {
+            [one] => one.clone(),
+            pieces => concat_batches(&input, pieces)?,
+        };
         let mut out = Vec::new();
-        while let Some(batch) = coalescer.next_completed_batch() {
-            out.push(batch);
+        let step = batch_size.max(1);
+        let mut start = 0;
+        while start < rows.num_rows() {
+            let len = step.min(rows.num_rows() - start);
+            let batch = rows.slice(start, len);
+            let columns = layout
+                .iter()
+                .map(|column| match column {
+                    Some(j) => Arc::clone(batch.column(*j)),
+                    None => Arc::new(UInt64Array::from_iter_values(
+                        start as u64..(start + len) as u64,
+                    )) as ArrayRef,
+                })
+                .collect();
+            out.push(RecordBatch::try_new_with_options(
+                Arc::clone(schema),
+                columns,
+                &RecordBatchOptions::new().with_row_count(Some(len)),
+            )?);
+            start += len;
         }
         Ok(out)
     }
+}
+
+/// `batch` with every column [`compact`]ed.
+fn compact_batch(batch: &RecordBatch) -> Result<RecordBatch, ArrowError> {
+    let columns = batch
+        .columns()
+        .iter()
+        .map(compact)
+        .collect::<Result<Vec<_>, _>>()?;
+    RecordBatch::try_new_with_options(
+        batch.schema(),
+        columns,
+        &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+    )
+}
+
+/// A copy of `array` in buffers that hold its rows and no others, at every
+/// level (R1-F2).
+///
+/// A slice of an array shares its buffers, and so do the copies most
+/// kernels make of one at some level: a dictionary's values stay whole
+/// under a copy of its keys, and a view array's bytes under a copy of its
+/// views. `MutableArrayData` copies the rows' own range at every level of
+/// the other types (a list's elements, a struct's fields), and the
+/// dictionaries and views it would share are copied here.
+fn compact(array: &ArrayRef) -> Result<ArrayRef, ArrowError> {
+    match array.data_type() {
+        DataType::Dictionary(key_type, _) => compact_dictionary(array, key_type),
+        // `gc` copies the bytes the views use, but keeps the null buffer it
+        // is given: it is given a copy.
+        DataType::Utf8View => Ok(Arc::new(copied(array)?.as_string_view().gc())),
+        DataType::BinaryView => Ok(Arc::new(copied(array)?.as_binary_view().gc())),
+        data_type if !shares_below(data_type) => copied(array),
+        _ => {
+            let copied = copied(array)?.to_data();
+            let children = copied
+                .child_data()
+                .iter()
+                .map(|child| compact(&make_array(child.clone())).map(|c| c.to_data()))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(make_array(
+                copied.into_builder().child_data(children).build()?,
+            ))
+        }
+    }
+}
+
+/// `array` copied by `MutableArrayData`: its rows' own range at every level
+/// but a dictionary's values and a view array's bytes, which it shares.
+fn copied(array: &ArrayRef) -> Result<ArrayRef, ArrowError> {
+    let data = array.to_data();
+    let mut copy = MutableArrayData::new(vec![&data], false, data.len());
+    copy.try_extend(0, 0, data.len())?;
+    Ok(make_array(copy.freeze()))
+}
+
+/// Whether a value nested in `data_type` is a dictionary or a view, whose
+/// buffers `MutableArrayData` shares.
+fn shares_below(data_type: &DataType) -> bool {
+    fn shares(data_type: &DataType) -> bool {
+        matches!(
+            data_type,
+            DataType::Dictionary(_, _) | DataType::Utf8View | DataType::BinaryView
+        ) || shares_below(data_type)
+    }
+    match data_type {
+        DataType::List(field)
+        | DataType::LargeList(field)
+        | DataType::ListView(field)
+        | DataType::LargeListView(field)
+        | DataType::FixedSizeList(field, _)
+        | DataType::Map(field, _) => shares(field.data_type()),
+        DataType::Struct(fields) => fields.iter().any(|f| shares(f.data_type())),
+        DataType::Union(fields, _) => fields.iter().any(|(_, f)| shares(f.data_type())),
+        DataType::RunEndEncoded(_, values) => shares(values.data_type()),
+        _ => false,
+    }
+}
+
+/// A dictionary array whose keys are new and whose values are the ones its
+/// rows use, [`compact`]ed, in the order of their first use.
+fn compact_dictionary(array: &ArrayRef, key_type: &DataType) -> Result<ArrayRef, ArrowError> {
+    let dictionary = array.as_any_dictionary();
+    let keys = dictionary.keys();
+    let mut renumbered: Vec<Option<u64>> = vec![None; dictionary.values().len()];
+    let mut used: Vec<u64> = Vec::new();
+    // `normalized_keys` panics on a dictionary of no values, whose keys
+    // are all NULL.
+    let normalized = if dictionary.values().is_empty() {
+        vec![0; array.len()]
+    } else {
+        dictionary.normalized_keys()
+    };
+    let new_keys: UInt64Array = normalized
+        .into_iter()
+        .enumerate()
+        .map(|(row, key)| {
+            keys.is_valid(row).then(|| {
+                *renumbered[key].get_or_insert_with(|| {
+                    used.push(key as u64);
+                    used.len() as u64 - 1
+                })
+            })
+        })
+        .collect();
+    let values = compact(&take(
+        dictionary.values().as_ref(),
+        &UInt64Array::from(used),
+        None,
+    )?)?;
+    let keys = cast(&new_keys, key_type)?.to_data();
+    Ok(make_array(
+        keys.into_builder()
+            .data_type(array.data_type().clone())
+            .child_data(vec![values.to_data()])
+            .build()?,
+    ))
 }
 
 #[cfg(test)]
@@ -406,7 +754,7 @@ mod tests {
     use super::*;
     use crate::engine::{session_context_with, LayoutOverrides, RUNTIME};
     use crate::metadata::SortSpec;
-    use datafusion::arrow::array::{Array, Int64Array};
+    use datafusion::arrow::array::{Array, ArrayData, Int64Array};
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
     use datafusion::catalog::streaming::StreamingTable;
     use datafusion::physical_plan::streaming::PartitionStream;
@@ -661,7 +1009,9 @@ mod tests {
                     assert!(suffix.rows - front.num_rows() < n, "n={n}");
                 }
             }
-            let out = suffix.finish(&schema, 4).expect("finish");
+            let out = suffix
+                .finish(&schema, &[Some(0), Some(1)], 4)
+                .expect("finish");
             let total = 3 + 9 + 1 + 17 + 2 + 2 + 40 + 5 + 1 + 1;
             assert_eq!(
                 out.iter().map(RecordBatch::num_rows).sum::<usize>(),
@@ -684,7 +1034,9 @@ mod tests {
         .expect("batch");
         let mut suffix = Suffix::new(3);
         suffix.push(big.slice(0, rows as usize)).expect("push");
-        let out = suffix.finish(&schema(), 8192).expect("finish");
+        let out = suffix
+            .finish(&schema(), &[Some(0), Some(1)], 8192)
+            .expect("finish");
         assert_eq!(out.len(), 1);
         let ids = out[0]
             .column(1)
@@ -713,5 +1065,318 @@ mod tests {
             .block_on((**all.require_df().expect("plan")).clone().count())
             .expect("count");
         assert_eq!(counted, 30);
+    }
+
+    /// The address ranges of every buffer of `data`, its null buffers and
+    /// its children's, dictionaries included.
+    fn allocations(data: &ArrayData, out: &mut Vec<(usize, usize)>) {
+        for buffer in data.buffers() {
+            out.push((buffer.as_ptr() as usize, buffer.len()));
+        }
+        if let Some(nulls) = data.nulls() {
+            let buffer = nulls.buffer();
+            out.push((buffer.as_ptr() as usize, buffer.len()));
+        }
+        for child in data.child_data() {
+            allocations(child, out);
+        }
+    }
+
+    /// Columns of `ROWS` rows whose values live below the top level: in a
+    /// list's elements, a dictionary's values, a view array's bytes, a
+    /// struct's fields, with NULLs at each level.
+    const ROWS: usize = 20_000;
+
+    fn nested_columns() -> Vec<(&'static str, ArrayRef)> {
+        use datafusion::arrow::array::{
+            DictionaryArray, FixedSizeListArray, LargeListArray, ListArray, MapArray, StringArray,
+            StringViewArray, StructArray,
+        };
+        use datafusion::arrow::datatypes::{Int16Type, Int32Type, Int64Type, Int8Type};
+        let lists = || {
+            (0..ROWS).map(|i| {
+                (i % 13 != 4).then(|| vec![Some(i as i64), (i % 3 != 0).then_some(-(i as i64))])
+            })
+        };
+        let list: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(lists()));
+        let large: ArrayRef = Arc::new(LargeListArray::from_iter_primitive::<Int64Type, _, _>(
+            lists(),
+        ));
+        let fixed: ArrayRef = Arc::new(FixedSizeListArray::from_iter_primitive::<Int64Type, _, _>(
+            lists(),
+            2,
+        ));
+        // Every row its own value, so the dictionary is as long as the
+        // column, and one NULL key and one NULL value now and then.
+        let words: Vec<Option<String>> = (0..ROWS)
+            .map(|i| (i % 17 != 3).then(|| format!("value number {i}, long enough")))
+            .collect();
+        let values: ArrayRef = Arc::new(StringArray::from(words.clone()));
+        let keys: datafusion::arrow::array::Int32Array = (0..ROWS as i32)
+            .map(|i| (i % 11 != 2).then_some(ROWS as i32 - 1 - i))
+            .collect();
+        let dictionary: ArrayRef = Arc::new(
+            DictionaryArray::<Int32Type>::try_new(keys, Arc::clone(&values)).expect("dictionary"),
+        );
+        let small_keys: datafusion::arrow::array::Int8Array = (0..ROWS)
+            .map(|i| (i % 7 != 1).then_some((i % 100) as i8))
+            .collect();
+        let small: ArrayRef = Arc::new(
+            DictionaryArray::<Int8Type>::try_new(
+                small_keys,
+                Arc::new(StringArray::from_iter_values(
+                    (0..100).map(|i| format!("small dictionary value {i}")),
+                )),
+            )
+            .expect("dictionary"),
+        );
+        let views: ArrayRef = Arc::new(StringViewArray::from(words.clone()));
+        // A list of a dictionary: the dictionary sits below the list.
+        let inner_keys: datafusion::arrow::array::Int16Array =
+            (0..ROWS as i16).map(|i| Some(i % 1000)).collect();
+        let inner: ArrayRef = Arc::new(
+            DictionaryArray::<Int16Type>::try_new(
+                inner_keys,
+                Arc::new(StringArray::from_iter_values(
+                    (0..1000).map(|i| format!("inner dictionary value {i}")),
+                )),
+            )
+            .expect("dictionary"),
+        );
+        let offsets = datafusion::arrow::buffer::OffsetBuffer::from_lengths(vec![1; ROWS]);
+        let list_of_dictionary: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new_list_field(inner.data_type().clone(), true)),
+            offsets.clone(),
+            inner,
+            None,
+        ));
+        let structs: ArrayRef = Arc::new(StructArray::from(vec![
+            (
+                Arc::new(Field::new("list", list.data_type().clone(), true)),
+                Arc::clone(&list),
+            ),
+            (
+                Arc::new(Field::new(
+                    "dictionary",
+                    dictionary.data_type().clone(),
+                    true,
+                )),
+                Arc::clone(&dictionary),
+            ),
+            (
+                Arc::new(Field::new("view", views.data_type().clone(), true)),
+                Arc::clone(&views),
+            ),
+        ]));
+        let entries = StructArray::from(vec![
+            (
+                Arc::new(Field::new("keys", DataType::Utf8, false)),
+                Arc::new(StringArray::from_iter_values(
+                    (0..ROWS).map(|i| format!("key {i}")),
+                )) as ArrayRef,
+            ),
+            (
+                Arc::new(Field::new("values", DataType::Int64, true)),
+                Arc::new(Int64Array::from_iter((0..ROWS as i64).map(Some))) as ArrayRef,
+            ),
+        ]);
+        let map: ArrayRef = Arc::new(
+            MapArray::try_new(
+                Arc::new(Field::new("entries", entries.data_type().clone(), false)),
+                offsets,
+                entries,
+                None,
+                false,
+            )
+            .expect("map"),
+        );
+        vec![
+            ("list", list),
+            ("large list", large),
+            ("fixed-size list", fixed),
+            ("dictionary", dictionary),
+            ("small dictionary", small),
+            ("string view", views),
+            ("list of dictionary", list_of_dictionary),
+            ("struct", structs),
+            ("map", map),
+        ]
+    }
+
+    #[test]
+    fn the_rows_a_tail_returns_keep_no_buffer_of_their_input_at_any_level() {
+        for (what, column) in nested_columns() {
+            let schema = Arc::new(Schema::new(vec![Field::new(
+                "c",
+                column.data_type().clone(),
+                true,
+            )]));
+            let batch = RecordBatch::try_new(Arc::clone(&schema), vec![Arc::clone(&column)])
+                .expect("batch");
+            let mut input = Vec::new();
+            allocations(&column.to_data(), &mut input);
+            // In one batch, and in batches of 7 rows, of which the tail
+            // keeps parts of several.
+            for batch_rows in [ROWS, 7] {
+                for n in [1, 3, 10] {
+                    let mut suffix = Suffix::new(n);
+                    let mut start = 0;
+                    while start < ROWS {
+                        let len = batch_rows.min(ROWS - start);
+                        suffix.push(batch.slice(start, len)).expect("push");
+                        start += len;
+                    }
+                    let out = suffix.finish(&schema, &[Some(0)], 4).expect("finish");
+                    let expected = column.slice(ROWS - n, n);
+                    let mut row = 0;
+                    for part in &out {
+                        let got = part.column(0);
+                        assert_eq!(got.data_type(), column.data_type(), "{what}");
+                        // Values and NULLs, at every level.
+                        assert_eq!(
+                            got.to_data(),
+                            expected.slice(row, got.len()).to_data(),
+                            "{what} n={n}"
+                        );
+                        assert_eq!(
+                            got.logical_null_count(),
+                            expected.slice(row, got.len()).logical_null_count(),
+                            "{what} n={n}"
+                        );
+                        let mut kept = Vec::new();
+                        allocations(&got.to_data(), &mut kept);
+                        for (address, _) in kept {
+                            assert!(
+                                !input
+                                    .iter()
+                                    .any(|&(start, len)| address >= start && address < start + len),
+                                "{what} n={n}: a buffer of the input is kept"
+                            );
+                        }
+                        // A few rows hold a few hundred bytes, not the
+                        // input's megabyte.
+                        assert!(
+                            got.get_array_memory_size() < 16 << 10,
+                            "{what} n={n}: {} bytes",
+                            got.get_array_memory_size()
+                        );
+                        row += got.len();
+                    }
+                    assert_eq!(row, n, "{what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_dictionary_keeps_only_the_values_its_rows_use() {
+        use datafusion::arrow::array::{DictionaryArray, StringArray};
+        use datafusion::arrow::datatypes::Int32Type;
+        let values = Arc::new(StringArray::from(vec![
+            Some("a"),
+            None,
+            Some("c"),
+            Some("d"),
+        ]));
+        let keys = datafusion::arrow::array::Int32Array::from(vec![
+            Some(3),
+            Some(0),
+            None,
+            Some(3),
+            Some(1),
+            Some(0),
+        ]);
+        let column: ArrayRef =
+            Arc::new(DictionaryArray::<Int32Type>::try_new(keys, values).expect("dictionary"));
+        let compacted = compact(&column.slice(1, 5)).expect("compact");
+        let dictionary = compacted.as_any_dictionary();
+        // "a", "d" and the NULL value, in their first use; "c" is unused.
+        let values = dictionary.values().as_string::<i32>();
+        assert_eq!(
+            values.iter().collect::<Vec<_>>(),
+            vec![Some("a"), Some("d"), None]
+        );
+        assert_eq!(compacted.to_data(), column.slice(1, 5).to_data());
+        assert_eq!(compacted.null_count(), 1);
+        assert_eq!(compacted.logical_null_count(), 2);
+        // A dictionary of no values, whose keys are all NULL.
+        let empty: ArrayRef = Arc::new(
+            DictionaryArray::<Int32Type>::try_new(
+                datafusion::arrow::array::Int32Array::from(vec![None, None]),
+                Arc::new(StringArray::from(Vec::<&str>::new())),
+            )
+            .expect("dictionary"),
+        );
+        let compacted = compact(&empty).expect("compact");
+        assert_eq!(compacted.to_data(), empty.to_data());
+    }
+
+    #[test]
+    fn a_tail_of_a_tail_is_one_tail() {
+        let (table, reads) = counted(200, 3, 7);
+        let sorted = sorted_by_k(&table, false);
+        let order = by_k(
+            (0..200i64)
+                .map(|i| ((i % 11 != 5).then_some((i * 7) % 10), i))
+                .collect(),
+            false,
+        );
+        let mut tail = tail_impl(&sorted, 150).expect("tail");
+        for n in [120, 160, 30, 90, 7] {
+            tail = tail_impl(&tail, n).expect("tail");
+        }
+        let plan = (**tail.require_df().expect("plan")).clone();
+        let physical = RUNTIME
+            .block_on(plan.create_physical_plan())
+            .expect("physical plan");
+        let shown = displayable(physical.as_ref()).indent(false).to_string();
+        assert_eq!(shown.matches("TailExec").count(), 1, "{shown}");
+        assert!(shown.contains("TailExec: n=7"), "{shown}");
+        let before = reads.now();
+        assert_eq!(ids(&tail), order[order.len() - 7..]);
+        assert_eq!(reads.now().1 - before.1, 200);
+    }
+
+    /// Tails nested deeper than a thread's stack allows for their plans
+    /// recursed into one another, and more than 128 of them, read in one
+    /// task, spent its cooperative budget before reaching a row (R1-F3).
+    #[test]
+    fn tails_nested_through_filters_plan_print_and_read_on_a_small_stack() {
+        let (table, _) = counted(30, 2, 7);
+        let mut tail = table;
+        for _ in 0..300 {
+            tail = filtered(&tail_impl(&tail, 20).expect("tail"));
+        }
+        let tail = tail_impl(&tail, 3).expect("tail");
+        let plan = (**tail.require_df().expect("plan")).clone();
+        crate::stack::tests::on_a_small_stack(move || {
+            let physical = RUNTIME
+                .block_on(plan.clone().create_physical_plan())
+                .expect("physical plan");
+            let shown = displayable(physical.as_ref()).indent(false).to_string();
+            assert_eq!(shown.matches("TailExec").count(), 301);
+            let operators = crate::ops::explain::physical_operators(&physical);
+            assert_eq!(
+                operators.iter().filter(|o| o.name == "TailExec").count(),
+                301
+            );
+            let batches = RUNTIME.block_on(plan.collect()).expect("collect");
+            let ids: Vec<i64> = batches
+                .iter()
+                .flat_map(|batch| {
+                    batch
+                        .column_by_name("id")
+                        .expect("id")
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .expect("int64")
+                        .values()
+                        .to_vec()
+                })
+                .collect();
+            assert_eq!(ids, vec![27, 28, 29]);
+            drop(physical);
+        });
+        drop(tail);
     }
 }

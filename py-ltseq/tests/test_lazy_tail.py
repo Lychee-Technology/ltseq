@@ -17,9 +17,20 @@ tails, a filter, select or derive on either side of the tail, and a sort on
 another key after it. A table without a declared order is read in the
 order of its plan on one partition, as `sort` reads its input, which is
 the order of its rows in these inputs.
+
+Review round 1 of #584 added three more: rows tied on the declared keys
+keep their order through a filter, select or derive after a tail and into
+the next tail (R1-F1); the rows a tail returns keep no buffer of its input,
+a list's elements and a dictionary's values included (R1-F2); and hundreds
+of chained tails, consecutive or with a filter between them, plan, print
+and read without crashing the interpreter (R1-F3).
 """
 
 from __future__ import annotations
+
+import subprocess
+import sys
+import textwrap
 
 import numpy as np
 import pyarrow as pa
@@ -27,6 +38,7 @@ import pyarrow.compute as pc
 import pytest
 
 from ltseq import LTSeq
+from ltseq._testing import pinned_engine
 
 from . import layouts
 
@@ -178,3 +190,163 @@ def test_the_plan_of_a_tail_reads_the_sort_once():
     # A read of the tail adds no sort above it.
     _, physical = t.tail(5).select("id", "a").explain_plan()
     assert physical.count("SortExec") == 1, physical
+
+
+def tied(n: int) -> pa.Table:
+    """`a` in runs of 60 equal values, so a run spans batches and
+    partitions; `id` numbers the rows in input order."""
+    a = pa.array([i // 60 for i in range(n)], pa.int64())
+    return pa.table({"a": a, "id": np.arange(n)})
+
+
+TIE_ORDERS = {
+    "a": (lambda t: t.sort("a"), [("a", "ascending")]),
+    "a desc": (lambda t: t.sort("a", desc=True), [("a", "descending")]),
+}
+
+AFTER_A_TAIL = {
+    "filter": (
+        lambda t: t.filter(lambda r: r.id % 3 != 0),
+        lambda t: t.filter(pc.not_equal(pc.remainder(t["id"], 3), 0)),
+    ),
+    "derive": (
+        lambda t: t.derive(z=lambda r: r.id + 1),
+        lambda t: t.append_column("z", pc.add(t["id"], 1)),
+    ),
+    "select": (lambda t: t.select("id", "a"), lambda t: t.select(["id", "a"])),
+    "filter, derive": (
+        lambda t: t.filter(lambda r: r.id % 3 != 0).derive(z=lambda r: r.id + 1),
+        lambda t: (lambda f: f.append_column("z", pc.add(f["id"], 1)))(
+            t.filter(pc.not_equal(pc.remainder(t["id"], 3), 0))
+        ),
+    ),
+}
+
+
+def check_ties(t: LTSeq, input_rows: pa.Table) -> None:
+    for name, (order, keys) in TIE_ORDERS.items():
+        s = order(t)
+        # pyarrow's sort is stable: ties keep their input order.
+        whole = input_rows.take(pc.sort_indices(input_rows, sort_keys=keys))
+        for after, (ours, theirs) in AFTER_A_TAIL.items():
+            what = f"{name}: tail(150).{after}"
+            middle = theirs(suffix(whole, 150))
+            assert_same(ours(s.tail(150)).to_arrow(), middle, what)
+            tail = ours(s.tail(150)).tail(5)
+            assert_same(tail.to_arrow(), suffix(middle, 5), f"{what}.tail(5)")
+            even = ours(s.tail(150)).tail(40).filter(lambda r: r.id % 2 == 0).tail(4)
+            last = suffix(middle, 40)
+            assert_same(
+                even.to_arrow(),
+                suffix(last.filter(pc.equal(pc.remainder(last["id"], 2), 0)), 4),
+                f"{what}.tail(40).filter().tail(4)",
+            )
+
+
+@pytest.mark.parametrize("layout", INPUTS)
+def test_ties_keep_their_order_through_what_follows_a_tail(layout, engine_layout, tmp_path):
+    """R1-F1: a filter or derive after a tail was read on several
+    partitions and merged by the declared keys alone, so the next tail
+    took rows tied on them in any order."""
+    input_rows = tied(300)
+    check_ties(layouts.build(layout, input_rows, tmp_path / "input"), input_rows)
+
+
+def test_ties_keep_their_order_at_eight_partitions_and_batches_of_seven():
+    """The review's case: 200 rows equal on `a`, 8 partitions, batches of 7."""
+    with pinned_engine(target_partitions=8, batch_size=7):
+        t = LTSeq.from_arrow(pa.table({"a": [1] * 200, "id": list(range(200))}))
+        filtered = t.sort("a").tail(100).filter(lambda r: r.id > 100).tail(5)
+        assert filtered.to_arrow().column("id").to_pylist() == [195, 196, 197, 198, 199]
+        derived = t.sort("a").tail(100).derive(z=lambda r: r.id + 1).tail(5)
+        assert derived.to_arrow().column("id").to_pylist() == [195, 196, 197, 198, 199]
+        check_ties(t, t.to_arrow())
+
+
+def test_the_rows_a_tail_returns_keep_no_buffer_of_their_input():
+    """R1-F2: two rows of a list column kept the input's 100,000 elements,
+    and two rows of a dictionary column its 100,000 values."""
+    n = 100_000
+    lists = pa.array(
+        [None if i % 9 == 4 else [i, None] for i in range(n)], pa.list_(pa.int64())
+    )
+    words = pa.array([None if i % 13 == 6 else str(i / 7) for i in range(n)]).dictionary_encode()
+    views = pa.array(
+        [f"a value long enough for a view buffer {i}" for i in range(n)], pa.string_view()
+    )
+    structs = pa.StructArray.from_arrays([lists, words], names=["l", "d"])
+    columns = {"id": np.arange(n), "lists": lists, "words": words, "views": views}
+    table = pa.table({**columns, "structs": structs})
+    whole = LTSeq.from_arrow(table)
+    # A table without a declared order has its rows' order under a tail;
+    # read whole, it may not (docs/reference/limitations.md), so the
+    # expected rows come from the input.
+    rows = table.to_pylist()
+    cases = (
+        (whole, rows),
+        (whole.sort("id", desc=True), rows[::-1]),
+        (
+            whole.filter(lambda r: r.words.is_not_null()),
+            [r for r in rows if r["words"] is not None],
+        ),
+    )
+    for t, expected in cases:
+        for k in (1, 2, 30):
+            result = t.tail(k).to_arrow()
+            want = expected[-k:]
+            assert result.schema == table.schema
+            # Values and NULLs at every level, and the types.
+            assert result.to_pylist() == want
+            for name in table.column_names:
+                nulls = sum(row[name] is None for row in want)
+                assert result.column(name).null_count == nulls, name
+            # A few rows of each column, not the input's megabytes.
+            assert result.get_total_buffer_size() < 64 * 1024, result.get_total_buffer_size()
+    dictionary = whole.tail(2).to_arrow().column("words").chunk(0)
+    assert len(dictionary.dictionary) <= 2
+
+
+DEEP = textwrap.dedent(
+    """
+    import sys
+    import pyarrow as pa
+    from ltseq import LTSeq
+
+    shape = sys.argv[1]
+    x = LTSeq.from_arrow(pa.table({"a": [3, 1, 2, 2], "id": [0, 1, 2, 3]}))
+    if shape.startswith("sorted"):
+        x = x.sort("a")
+    for _ in range(500):
+        if shape.endswith("filtered"):
+            x = x.filter(lambda r: r.a > 0)
+        x = x.tail(3)
+    print(shape, flush=True)
+    print([row["id"] for row in x.to_dicts()], flush=True)
+    logical, physical = x.explain_plan()
+    print(physical.count("TailExec"), flush=True)
+    print(x._explain_pipeline()["operator_counts"]["TailExec"], flush=True)
+    """
+)
+
+
+@pytest.mark.parametrize(
+    "shape, ids, tails",
+    [
+        ("chained", [1, 2, 3], 1),
+        ("sorted chained", [2, 3, 0], 1),
+        ("filtered", [1, 2, 3], 500),
+        ("sorted filtered", [2, 3, 0], 500),
+    ],
+)
+def test_hundreds_of_chained_tails_read_and_print(shape, ids, tails):
+    """R1-F3: 500 chained tails crashed the interpreter when read or
+    printed. Consecutive tails are now one tail; tails with a filter
+    between them nest, and each is planned, read and printed with room for
+    the ones it holds. Run in a process of its own so a crash fails the
+    test, and with a timeout, since more than 128 nested tails read in one
+    task used to stop making progress."""
+    run = subprocess.run(
+        [sys.executable, "-c", DEEP, shape], capture_output=True, text=True, timeout=300
+    )
+    assert run.returncode == 0, (run.returncode, run.stdout[-2000:], run.stderr[-2000:])
+    assert run.stdout.split("\n")[:4] == [shape, str(ids), str(tails), str(tails)], run.stdout
