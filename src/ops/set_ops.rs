@@ -111,6 +111,12 @@ fn row_position_expr() -> Expr {
 /// so positions must be assigned over a materialized snapshot. The legacy
 /// SQL path did the same (collect → MemTable → re-scan); this is one scan
 /// fewer and registers nothing.
+///
+/// The collected batches are read back as they are, one stream in their
+/// order (`LTSeqTable::read_collected`), not copied into one batch first
+/// (#155): that copy held the table twice while it was made. A MemTable of
+/// the batches would not do, since DataFusion splits one into partitions
+/// once it holds enough batches, and the partitions come back in any order.
 fn snapshot_single_partition(
     table: &LTSeqTable,
 ) -> Result<datafusion::dataframe::DataFrame, LtseqError> {
@@ -121,15 +127,10 @@ fn snapshot_single_partition(
         LtseqError::Runtime(format!("Failed to collect for position snapshot: {}", e))
     })?;
 
-    // A zero-row plan can collect to no batches: snapshot an empty batch with
-    // the plan's schema then, so the result is a zero-row table, not NoData.
+    // A zero-row plan can collect to no batches: the snapshot then has the
+    // plan's schema, so the result is a zero-row table, not NoData.
     let schema = batches.first().map(|b| b.schema()).unwrap_or(plan_schema);
-    let combined = datafusion::arrow::compute::concat_batches(&schema, &batches)
-        .map_err(|e| LtseqError::Runtime(format!("Failed to combine batches: {}", e)))?;
-
-    table
-        .session
-        .read_batch(combined)
+    LTSeqTable::read_collected(&table.session, batches, schema, &[])
         .map_err(|e| LtseqError::Runtime(format!("Failed to read snapshot: {}", e)))
 }
 

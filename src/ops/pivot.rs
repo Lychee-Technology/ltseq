@@ -12,7 +12,8 @@ use crate::transpiler::Resolver;
 use crate::LTSeqTable;
 use datafusion::arrow::array::{Array, ArrayRef};
 use datafusion::arrow::compute::cast;
-use datafusion::arrow::datatypes::{DataType, Field as ArrowField, Schema as ArrowSchema};
+use datafusion::arrow::datatypes::DataType;
+use datafusion::dataframe::DataFrame;
 use datafusion::logical_expr::expr::Case;
 use datafusion::logical_expr::{ident, lit, Expr};
 use datafusion::scalar::ScalarValue;
@@ -95,32 +96,9 @@ pub fn pivot_impl(
         }
     }
 
-    // Discover distinct pivot values via lazy select + distinct + collect.
-    // This only materializes the pivot column, not the entire table.
-    let pivot_columns = RUNTIME
-        .block_on(async {
-            let distinct_df = (**df)
-                .clone()
-                .select(vec![ident(&pivot_col)])
-                .map_err(|e| LtseqError::Runtime(format!("Failed to select pivot column: {}", e)))?
-                .distinct()
-                .map_err(|e| {
-                    LtseqError::Runtime(format!("Failed to get distinct values: {}", e))
-                })?;
-
-            let batches = distinct_df.collect().await.map_err(|e| {
-                LtseqError::Runtime(format!("Failed to collect distinct pivot values: {}", e))
-            })?;
-
-            let mut columns = PivotColumns::new();
-            for batch in &batches {
-                collect_pivot_values(batch.column(0), &mut columns).map_err(|e| {
-                    LtseqError::Runtime(format!("Failed to extract pivot values: {}", e))
-                })?;
-            }
-            Ok::<_, LtseqError>(columns)
-        })
-        .map_err(|e| LtseqError::Runtime(format!("Failed to discover pivot values: {}", e)))?;
+    // The pivot values name the output columns, so they are found here, at
+    // the call; the aggregate itself stays lazy.
+    let pivot_columns = discover_pivot_columns(df, &pivot_col)?;
 
     // Build group-by expressions for index columns
     let group_exprs: Vec<Expr> = index_cols.iter().map(ident).collect();
@@ -140,44 +118,52 @@ pub fn pivot_impl(
         .collect::<Result<_, String>>()
         .map_err(LtseqError::Validation)?;
 
-    // Execute native aggregate — stays lazy until collect
-    let result_df = RUNTIME
-        .block_on(async {
-            let agg_df = (**df)
-                .clone()
-                .aggregate(group_exprs, agg_exprs)
-                .map_err(|e| format!("Aggregate failed: {}", e))?;
+    // The result is the aggregate's plan, executed by whatever reads it
+    // (#155): its schema is known without running it, so pivot executes
+    // nothing beyond the discovery above.
+    let agg_df = (**df)
+        .clone()
+        .aggregate(group_exprs, agg_exprs)
+        .map_err(|e| LtseqError::Runtime(format!("Aggregate failed: {}", e)))?;
 
-            let batches = agg_df
-                .collect()
-                .await
-                .map_err(|e| format!("Collect failed: {}", e))?;
-            Ok::<_, String>(batches)
-        })
-        .map_err(LtseqError::Runtime)?;
-
-    // Create result schema from the result batches' schema
-    let result_schema = if !result_df.is_empty() {
-        result_df[0].schema()
-    } else {
-        // Build expected schema for empty results
-        let mut fields: Vec<ArrowField> = index_cols
-            .iter()
-            .filter_map(|c| schema.field_with_name(c).ok())
-            .cloned()
-            .collect();
-        for name in pivot_columns.keys() {
-            fields.push(ArrowField::new(name, DataType::Float64, true));
-        }
-        Arc::new(ArrowSchema::new(fields))
-    };
-
-    LTSeqTable::from_batches(
+    Ok(LTSeqTable::from_df(
         Arc::clone(&table.session),
-        result_df,
-        result_schema,
+        agg_df,
         Vec::new(),
-    )
+        None,
+    ))
+}
+
+/// The output columns of a pivot over `df`: the distinct values of
+/// `pivot_col`, found by executing a select of that column alone, distinct.
+///
+/// This is pivot's one execution, and the only one it needs: the values
+/// become the output columns, which a plan must know before it runs.
+fn discover_pivot_columns(df: &DataFrame, pivot_col: &str) -> Result<PivotColumns, LtseqError> {
+    RUNTIME
+        .block_on(async {
+            let distinct_df = df
+                .clone()
+                .select(vec![ident(pivot_col)])
+                .map_err(|e| LtseqError::Runtime(format!("Failed to select pivot column: {}", e)))?
+                .distinct()
+                .map_err(|e| {
+                    LtseqError::Runtime(format!("Failed to get distinct values: {}", e))
+                })?;
+
+            let batches = distinct_df.collect().await.map_err(|e| {
+                LtseqError::Runtime(format!("Failed to collect distinct pivot values: {}", e))
+            })?;
+
+            let mut columns = PivotColumns::new();
+            for batch in &batches {
+                collect_pivot_values(batch.column(0), &mut columns).map_err(|e| {
+                    LtseqError::Runtime(format!("Failed to extract pivot values: {}", e))
+                })?;
+            }
+            Ok::<_, LtseqError>(columns)
+        })
+        .map_err(|e| LtseqError::Runtime(format!("Failed to discover pivot values: {}", e)))
 }
 
 /// Build `CASE WHEN pivot_col IN (v1, v2, ...) THEN value_col END` for the

@@ -206,6 +206,11 @@ RUST_GUARD_PARAMS = [
         set(),
         id="common",
     ),
+    pytest.param(
+        "src/ops/pivot.rs",
+        set(),
+        id="pivot",
+    ),
 ]
 
 
@@ -213,3 +218,62 @@ RUST_GUARD_PARAMS = [
 def test_rust_table_ops_do_not_sql_roundtrip(rel_path: str, allowed_fns: set) -> None:
     violations = _rust_violations((REPO_ROOT / rel_path).read_text(), allowed_fns)
     assert not violations, "\n".join(f"{rel_path}: {v}" for v in violations)
+
+
+# =============================================================================
+# pivot (#155): the distinct pivot values name the output columns, so finding
+# them executes at the call, as ADR 0005 records. The aggregate does not: the
+# result is its plan, executed by whatever reads it. Before #155 pivot also
+# collected the aggregate into a MemTable, which neither guard above caught.
+# =============================================================================
+
+# Tokens of an execution, or of a table built from collected batches.
+RUST_EXECUTION_TOKENS = (
+    "block_on(",
+    ".collect().await",
+    "from_batches(",
+    "from_collected(",
+    "read_collected(",
+    "read_batch(",
+    "MemTable",
+)
+
+
+def _executing_fns(source: str) -> set[str]:
+    source = _RUST_LINE_COMMENT_RE.sub("", source)
+    source = _RUST_TEST_MOD_RE.sub("", source)
+    return {
+        fn_name
+        for fn_name, body in _rust_functions(source)
+        if any(token in body for token in RUST_EXECUTION_TOKENS)
+    }
+
+
+def test_executing_fns_finds_executions_and_tables_of_batches() -> None:
+    source = (
+        "fn lazy() { df.aggregate(g, a) }\n"
+        "fn eager() { RUNTIME.block_on(df.collect()) }\n"
+        "fn rebuilt() { LTSeqTable::from_batches(s, b, schema, specs) }\n"
+        "// fn commented() { block_on(x) }\n"
+    )
+    assert _executing_fns(source) == {"eager", "rebuilt"}
+
+
+def test_pivot_executes_only_to_discover_its_columns() -> None:
+    source = (REPO_ROOT / "src/ops/pivot.rs").read_text()
+    assert _executing_fns(source) == {"discover_pivot_columns"}
+
+
+def test_pivot_result_is_the_aggregate_plan() -> None:
+    import pyarrow as pa
+
+    from ltseq import LTSeq
+
+    t = LTSeq.from_arrow(
+        pa.table({"k": [1, 1, 2], "c": ["a", "b", "a"], "v": [1.0, 2.0, 3.0]})
+    )
+    logical, physical = t.pivot(index="k", columns="c", values="v")._inner.explain_plan()
+    # The aggregate is in the result's plan, over the source's scan, rather
+    # than run at the call and its rows read back from memory.
+    assert "Aggregate:" in logical, logical
+    assert "AggregateExec" in physical, physical
