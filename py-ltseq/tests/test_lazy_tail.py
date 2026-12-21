@@ -476,7 +476,7 @@ def test_ordered_chunks_that_differ_in_unused_values_compare_as_before(partition
         # The review's case.
         extended = ordered_chunks(([0, 2], low_to_high), ([1, 0], [*low_to_high, "extra"]))
         t = LTSeq.from_arrow(extended)
-        got, want = t.tail(3).to_pandas()["d"], t.slice(1, 3).to_pandas()["d"]
+        got, want = t.tail(3).to_pandas()["d"], extended.slice(1).to_pandas()["d"]
         assert list(got) == list(want) == ["high", "medium", "low"]
         assert list(got.cat.categories) == low_to_high
         assert (got.min(), got.max()) == (want.min(), want.max()) == ("low", "high")
@@ -498,7 +498,9 @@ def test_ordered_chunks_that_differ_in_unused_values_compare_as_before(partition
 def test_ordered_chunks_that_cannot_share_a_dictionary_rank_as_the_input(partitions):
     """R4-F1: values that do not fit one int8 dictionary, or that two chunks
     rank in opposite ways, stay in their chunks' dictionaries, and pandas
-    ranks them as it does in a slice of the same rows."""
+    ranks them as it does in the same rows of the input. The reference is
+    the Arrow table's own suffix: a `slice` of rows read on several
+    partitions returns them in the order they arrive (R7-F2)."""
     words = [f"w{i:03}" for i in range(200)]
     tables = {
         # Each chunk's rows leave out values that the next one's use.
@@ -518,7 +520,7 @@ def test_ordered_chunks_that_cannot_share_a_dictionary_rank_as_the_input(partiti
             result = t.tail(n).to_arrow()
             assert result.schema == table.schema, name
             assert result.to_pylist() == table.to_pylist()[1:], name
-            got, want = t.tail(n).to_pandas()["d"], t.slice(1, n).to_pandas()["d"]
+            got, want = t.tail(n).to_pandas()["d"], table.slice(1).to_pandas()["d"]
             used = set(want)
             assert name != "full" or len(used) > 128
             categories = [c for c in want.cat.categories if c in used]
@@ -562,9 +564,13 @@ def test_ordered_chunks_in_opposite_orders_take_space_for_their_rows(partitions)
             sizes[rows, prefix] = sum(size for _, size in buffers)
             # Two dictionaries, each in its own order.
             assert len({chunk.dictionary.buffers()[1].address for chunk in result["d"].chunks}) == 2
-            got = t.tail(rows).to_pandas()["d"]
-            want = t.slice(prefix, rows).to_pandas()["d"]
-            assert list(got.cat.categories) == list(want.cat.categories)
+            # Not a `slice` of `t`, whose rows come in the order the
+            # partitions return them (R7-F2). Read again, as that order varies.
+            want = table.slice(prefix).to_pandas()["d"]
+            for _ in range(5):
+                got = t.tail(rows).to_pandas()["d"]
+                assert list(got) == list(want)
+                assert list(got.cat.categories) == list(want.cat.categories)
             got = t.tail(rows).filter(lambda r: r.d != 0).to_pandas()["d"]
             assert list(got) == list(range(1, rows))
             if partitions == 1:
