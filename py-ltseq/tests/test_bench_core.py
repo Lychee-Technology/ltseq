@@ -354,6 +354,8 @@ def test_sweep_runs_from_small_prefixes_through_nearly_every_row():
         ([(10, [1, 2]), (20, [9, 11]), (30, [20, 21])], 10, 30, False),
         # Faster at every K: no crossing.
         ([(10, [1, 2]), (20, [3, 4])], 20, None, True),
+        # Slower at every K: no crossing either.
+        ([(10, [20, 21]), (20, [30, 31])], None, 10, True),
         # Never clearly faster or slower.
         ([(10, [9, 11]), (20, [9.5, 10.5])], None, None, False),
         # Faster again after a slower K: not a crossing.
@@ -367,6 +369,55 @@ def test_crossover_needs_separated_samples(sweep, faster_through, slower_from, c
     assert result["slower_from"] == slower_from
     assert result["conclusive"] == conclusive
     assert [p["k"] for p in result["points"]] == [k for k, _ in sweep]
+
+
+@pytest.mark.parametrize(
+    "sweep, summary",
+    [
+        (
+            [(10, [1, 2]), (20, [3, 4]), (30, [20, 21]), (40, [30, 31])],
+            "crosses between K=20 and K=30",
+        ),
+        ([(10, [1, 2]), (20, [3, 4])], "no crossing: every K through 20 is faster than the full sort"),
+        # Slower at every K: no overlap to blame.
+        ([(10, [20, 21]), (20, [30, 31])], "no crossing: every K from 10 is slower than the full sort"),
+        # Overlap only: the samples are to blame.
+        (
+            [(10, [1, 2]), (20, [9, 11]), (30, [20, 21])],
+            "inconclusive between K=10 and K=30: the samples at K=20 overlap the full sort's",
+        ),
+        (
+            [(10, [9, 11]), (20, [9.5, 10.5])],
+            "inconclusive between the smallest K and the largest K: "
+            "the samples at K=10 and K=20 overlap the full sort's",
+        ),
+        # The one-partition shape of #580: faster, slower, faster, slower, with
+        # every K separated from the full sort. Not an overlap.
+        (
+            [(10_000, [1, 2]), (15_000, [20, 21]), (20_000, [1, 2]), (30_000, [20, 21])],
+            "inconclusive between K=10000 and K=30000: the verdicts are not monotonic "
+            "in K (slower at K=15000, faster at K=20000)",
+        ),
+        (
+            [(10, [1, 2]), (20, [20, 21]), (30, [1, 2])],
+            "inconclusive between K=10 and the largest K: the verdicts are not monotonic "
+            "in K (slower at K=20, faster at K=30)",
+        ),
+        # Both at once: each is named.
+        (
+            [(10, [1, 2]), (20, [9, 11]), (30, [1, 2]), (40, [20, 21])],
+            "inconclusive between K=10 and K=40: the samples at K=20 overlap the full "
+            "sort's; the verdicts are not monotonic in K (faster at K=30)",
+        ),
+    ],
+)
+def test_crossover_summary_names_why_it_is_inconclusive(sweep, summary):
+    result = bench_core.crossover([8, 10, 12], sweep)
+
+    assert result["summary"] == summary
+    assert result["conclusive"] == (not summary.startswith("inconclusive"))
+    if not any(p["verdict"] == "overlap" for p in result["points"]):
+        assert "overlap" not in summary
 
 
 def test_plan_outline_tells_a_topk_from_a_full_sort():
@@ -389,6 +440,18 @@ def test_topk_flags_need_the_topk_suite():
     args = bench_core.parse_args(["--suite", "topk", "--sweep"])
     assert args.output == bench_core.DEFAULT_TOPK_OUTPUT
     assert (args.rows, args.seed, args.iterations) == (5_000_000, 580, 5)
+    args = bench_core.parse_args(["--suite", "topk", "--rows", "5000000", "--iterations", "5"])
+    assert (args.rows, args.seed, args.iterations) == (5_000_000, 580, 5)
+
+
+@pytest.mark.parametrize(
+    "flag, value",
+    [("--iterations", "5"), ("--rows", "5000000"), ("--seed", "580"), ("--iterations", "2")],
+)
+def test_topk_flags_given_at_their_default_still_need_the_topk_suite(flag, value, capsys):
+    with pytest.raises(SystemExit):
+        bench_core.parse_args([flag, value])
+    assert f"{flag} only apply to --suite topk" in capsys.readouterr().err
 
 
 def test_topk_suite_saves_samples_plans_and_the_layouts(tmp_path):

@@ -182,7 +182,10 @@ plan. With `--sweep` it also reports where the sweep crosses the full sort: a
 K is faster when its slowest run beats the sort's fastest and slower when its
 fastest run is slower than the sort's slowest, and the crossing is conclusive
 only when the last K that is faster and the first K that is slower are
-neighbours in the sweep. `benchmarks/results_topk.json` (or `--output`)
+neighbours in the sweep (or when every K is faster, or every K slower). An
+inconclusive report names the K between those two and why: K whose runs
+overlap the sort's, and K that are clearly faster or slower out of order, so
+that the verdicts are not monotonic in K. `benchmarks/results_topk.json` (or `--output`)
 holds every sample, the full physical plans and the host.
 
 ## ClickBench Comparison

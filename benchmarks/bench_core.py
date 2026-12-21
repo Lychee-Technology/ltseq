@@ -866,6 +866,12 @@ def input_partitions(t: LTSeq) -> int:
     return operators[-1]["partitions"]
 
 
+def k_list(ks: Sequence[int]) -> str:
+    """``K=a``, ``K=a and K=b`` or ``K=a, K=b and K=c``."""
+    named = [f"K={k}" for k in ks]
+    return named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
+
+
 def crossover(sort_ms: Sequence[float], sweep: Sequence[tuple[int, Sequence[float]]]) -> dict:
     """Where the sliced sort stops being cheaper than the full sort.
 
@@ -874,7 +880,13 @@ def crossover(sort_ms: Sequence[float], sweep: Sequence[tuple[int, Sequence[floa
     slowest, and ``overlap`` otherwise. The crossing is bracketed by the
     largest K up to which every K is faster and the smallest K from which
     every K is slower; it is conclusive when those two K are neighbours in
-    the sweep.
+    the sweep, or when every K is faster or every K is slower.
+
+    An inconclusive summary names what lies between the two: the K whose
+    samples overlap the full sort's, and the K that are clearly faster or
+    slower there, which make the verdicts non-monotonic in K. The two are
+    told apart because they mean different things: an overlap is noise, a
+    faster K after a slower one is a reversal the samples resolve.
     """
     lo, hi, mid = min(sort_ms), max(sort_ms), median(sort_ms)
     points = []
@@ -899,18 +911,34 @@ def crossover(sort_ms: Sequence[float], sweep: Sequence[tuple[int, Sequence[floa
         slower_from = p["k"]
 
     ks = [p["k"] for p in points]
+    start = 0 if faster_through is None else ks.index(faster_through) + 1
+    end = len(ks) if slower_from is None else ks.index(slower_from)
+    between = points[start:end]
     if not points:
         summary, conclusive = "no sweep", False
-    elif slower_from is None and faster_through == ks[-1]:
+    elif faster_through == ks[-1]:
         summary, conclusive = f"no crossing: every K through {ks[-1]} is faster than the full sort", True
-    elif faster_through is not None and slower_from is not None and (
-        ks.index(slower_from) == ks.index(faster_through) + 1
-    ):
+    elif slower_from == ks[0]:
+        summary, conclusive = f"no crossing: every K from {ks[0]} is slower than the full sort", True
+    elif not between:
         summary, conclusive = f"crosses between K={faster_through} and K={slower_from}", True
     else:
         low = "the smallest K" if faster_through is None else f"K={faster_through}"
         high = "the largest K" if slower_from is None else f"K={slower_from}"
-        summary = f"inconclusive between {low} and {high}: the samples overlap the full sort's"
+        reasons = []
+        overlapping = [p["k"] for p in between if p["verdict"] == "overlap"]
+        if overlapping:
+            reasons.append(f"the samples at {k_list(overlapping)} overlap the full sort's")
+        separated = [p for p in between if p["verdict"] != "overlap"]
+        if separated:
+            # Between the bracket the first K is not faster and the last is
+            # not slower, so a separated K there breaks the order in K.
+            reasons.append(
+                "the verdicts are not monotonic in K ("
+                + ", ".join(f"{p['verdict']} at K={p['k']}" for p in separated)
+                + ")"
+            )
+        summary = f"inconclusive between {low} and {high}: " + "; ".join(reasons)
         conclusive = False
     return {
         "faster_through": faster_through,
@@ -1082,35 +1110,36 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     topk.add_argument(
         "--rows",
         type=int,
-        default=TOPK_ROWS,
         help=f"rows of the input (default: {TOPK_ROWS:,})",
     )
     topk.add_argument(
         "--seed",
         type=int,
-        default=TOPK_SEED,
         help=f"seed of the random keys (default: {TOPK_SEED})",
     )
     topk.add_argument(
         "--iterations",
         type=int,
-        default=TOPK_ITERATIONS,
         help=f"timed runs of each case, after one warmup (default: {TOPK_ITERATIONS})",
     )
     args = parser.parse_args(argv)
+    # The value-taking topk options default to None, so that a flag given at
+    # its default value is still seen as given; their defaults are applied
+    # only after this check.
+    topk_options = (
+        ("--rows", "rows", TOPK_ROWS),
+        ("--seed", "seed", TOPK_SEED),
+        ("--iterations", "iterations", TOPK_ITERATIONS),
+    )
     if args.suite == "core":
-        given = [
-            flag
-            for flag, value, default in (
-                ("--sweep", args.sweep, False),
-                ("--rows", args.rows, TOPK_ROWS),
-                ("--seed", args.seed, TOPK_SEED),
-                ("--iterations", args.iterations, TOPK_ITERATIONS),
-            )
-            if value != default
+        given = (["--sweep"] if args.sweep else []) + [
+            flag for flag, dest, _ in topk_options if getattr(args, dest) is not None
         ]
         if given:
             parser.error(f"{', '.join(given)} only apply to --suite topk")
+    for _, dest, default in topk_options:
+        if getattr(args, dest) is None:
+            setattr(args, dest, default)
     if args.iterations < 1:
         parser.error("--iterations must be at least 1")
     if args.rows < 100:
