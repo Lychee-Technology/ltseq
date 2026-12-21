@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.0 (2026-12-21)
+
+The first release published to PyPI. The entries below describe changes against the pre-release builds from source; the v0.5 API transition is still in progress (contract §1.4).
+
 ### Added
 
 - `ltseq.__version__` is the installed distribution's version (#328).
