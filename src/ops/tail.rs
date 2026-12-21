@@ -17,7 +17,8 @@
 //! (a sort's output, an in-memory table), which a small tail would
 //! otherwise keep alive for as long as its result lives. The copy holds the
 //! rows' own values at every level: a list's elements, a dictionary's
-//! values the rows use, a view array's bytes. The values kept of a
+//! values the rows use, a view array's bytes, and nothing that a NULL
+//! hides ([`copied`]). The values kept of a
 //! dictionary stay in its order, and batches of one dictionary share the
 //! copy ([`compact_dictionaries`]). Batches of different ordered
 //! dictionaries share one too, which ranks its values as each of them does
@@ -64,10 +65,9 @@ use std::task::{Context, Poll};
 
 use async_trait::async_trait;
 use datafusion::arrow::array::{
-    make_array, Array, ArrayData, ArrayRef, AsArray, MutableArrayData, RecordBatch,
-    RecordBatchOptions, UInt64Array,
+    make_array, Array, ArrayData, ArrayRef, AsArray, RecordBatch, RecordBatchOptions, UInt64Array,
 };
-use datafusion::arrow::compute::{cast, interleave, take};
+use datafusion::arrow::compute::{cast, interleave};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::error::ArrowError;
 use datafusion::catalog::{Session, TableProvider};
@@ -103,6 +103,7 @@ use futures_util::{stream, FutureExt, StreamExt, TryStreamExt};
 
 use crate::error::LtseqError;
 use crate::metadata::sort_specs_to_df_sort_exprs;
+use crate::ops::copy_rows::{copied, Rows};
 use crate::ops::in_place::InPlace;
 use crate::rewrite_guard::StableOrderExec;
 use crate::LTSeqTable;
@@ -709,80 +710,56 @@ impl Suffix {
 /// A slice of an array shares its buffers, and so do the copies most
 /// kernels make of one at some level: a dictionary's values stay whole
 /// under a copy of its keys, and a view array's bytes under a copy of its
-/// views. `MutableArrayData` copies the rows' own range at every level of
-/// the other types (a list's elements, a struct's fields), and the
-/// dictionaries and views it would share are copied here.
+/// views. Others copy what no row shows, such as the elements a NULL list
+/// stands for (R7-F1). [`copied`] does neither but for a dictionary's
+/// values, which are copied here.
 ///
 /// The arrays stay apart, but they are copied together so that those of one
 /// dictionary keep one dictionary, and those of several `ordered` ones one
 /// ranking ([`compact_dictionaries`]). `ordered` is the flag of the
 /// column's field; the fields nested in its type hold their own.
 fn compact(arrays: Vec<ArrayRef>, ordered: bool) -> Result<Vec<ArrayRef>, ArrowError> {
+    let copies = arrays
+        .into_iter()
+        .map(|array| copied(&array, &Rows::first(array.len())))
+        .collect::<Result<Vec<_>, _>>()?;
+    own_dictionaries(copies, ordered)
+}
+
+/// `arrays`, which [`copied`] returned, with dictionaries of their own at
+/// every level.
+fn own_dictionaries(arrays: Vec<ArrayRef>, ordered: bool) -> Result<Vec<ArrayRef>, ArrowError> {
     let Some(data_type) = arrays.first().map(|array| array.data_type().clone()) else {
         return Ok(arrays);
     };
-    match &data_type {
-        DataType::Dictionary(key_type, _) => compact_dictionaries(&arrays, key_type, ordered),
-        // `gc` copies the bytes the views use, but keeps the null buffer it
-        // is given: it is given a copy.
-        DataType::Utf8View => arrays
-            .into_iter()
-            .map(|array| Ok(Arc::new(copied(&array)?.as_string_view().gc()) as ArrayRef))
-            .collect(),
-        DataType::BinaryView => arrays
-            .into_iter()
-            .map(|array| Ok(Arc::new(copied(&array)?.as_binary_view().gc()) as ArrayRef))
-            .collect(),
-        data_type if !shares_below(data_type) => {
-            arrays.into_iter().map(|array| copied(&array)).collect()
-        }
-        _ => {
-            let copies = arrays
-                .into_iter()
-                .map(|array| copied(&array).map(|copy| copy.to_data()))
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut children = vec![Vec::new(); copies.len()];
-            for (i, field) in nested_fields(&data_type).into_iter().enumerate() {
-                let child = copies
-                    .iter()
-                    .map(|copy| make_array(copy.child_data()[i].clone()))
-                    .collect();
-                let child = compact(child, field.dict_is_ordered() == Some(true))?;
-                for (children, child) in children.iter_mut().zip(child) {
-                    children.push(child.to_data());
-                }
-            }
-            copies
-                .into_iter()
-                .zip(children)
-                .map(|(copy, children)| {
-                    Ok(make_array(
-                        copy.into_builder().child_data(children).build()?,
-                    ))
-                })
-                .collect()
+    if let DataType::Dictionary(key_type, _) = &data_type {
+        return compact_dictionaries(&arrays, key_type, ordered);
+    }
+    if !holds_dictionary(&data_type) {
+        return Ok(arrays);
+    }
+    let copies: Vec<ArrayData> = arrays.iter().map(|array| array.to_data()).collect();
+    drop(arrays);
+    let mut children = vec![Vec::new(); copies.len()];
+    for (i, field) in nested_fields(&data_type).into_iter().enumerate() {
+        let child = copies
+            .iter()
+            .map(|copy| make_array(copy.child_data()[i].clone()))
+            .collect();
+        let child = own_dictionaries(child, field.dict_is_ordered() == Some(true))?;
+        for (children, child) in children.iter_mut().zip(child) {
+            children.push(child.to_data());
         }
     }
-}
-
-/// `array` copied by `MutableArrayData`: its rows' own range at every level
-/// but a dictionary's values and a view array's bytes, which it shares.
-fn copied(array: &ArrayRef) -> Result<ArrayRef, ArrowError> {
-    let data = array.to_data();
-    let mut copy = MutableArrayData::new(vec![&data], false, data.len());
-    copy.try_extend(0, 0, data.len())?;
-    Ok(make_array(copy.freeze()))
-}
-
-/// Whether a value nested in `data_type` is a dictionary or a view, whose
-/// buffers `MutableArrayData` shares.
-fn shares_below(data_type: &DataType) -> bool {
-    nested_fields(data_type).into_iter().any(|nested| {
-        matches!(
-            nested.data_type(),
-            DataType::Dictionary(_, _) | DataType::Utf8View | DataType::BinaryView
-        ) || shares_below(nested.data_type())
-    })
+    copies
+        .into_iter()
+        .zip(children)
+        .map(|(copy, children)| {
+            Ok(make_array(
+                copy.into_builder().child_data(children).build()?,
+            ))
+        })
+        .collect()
 }
 
 /// Whether `data_type` is a dictionary or holds one nested.
@@ -811,7 +788,7 @@ fn nested_fields(data_type: &DataType) -> Vec<&Field> {
 }
 
 /// `arrays` with new keys and, for values, the ones their rows use,
-/// [`compact`]ed, in the order the dictionary has them.
+/// [`copied`], in the order the dictionary has them.
 ///
 /// Arrays of one dictionary keep one, wherever they are among the others: a
 /// copy for each run of them would hold a dictionary that alternates with
@@ -861,7 +838,7 @@ fn compact_dictionaries(
         dictionary.used.shrink_to_fit();
     }
     let kept = kept_values(&dictionaries, key_type, ordered)?;
-    let values: Vec<ArrayData> = compact(kept.values, false)?
+    let values: Vec<ArrayData> = own_dictionaries(kept.values, false)?
         .iter()
         .map(|values| values.to_data())
         .collect();
@@ -940,9 +917,8 @@ fn kept_values(
     for dictionary in dictionaries {
         let used = &dictionary.used;
         kept.numbers.push(used.iter().copied().zip(0..).collect());
-        let used = UInt64Array::from_iter_values(used.iter().map(|&index| index as u64));
-        kept.values
-            .push(take(dictionary.values.as_ref(), &used, None)?);
+        let used = used.iter().copied().collect();
+        kept.values.push(copied(&dictionary.values, &used)?);
     }
     Ok(kept)
 }
@@ -1174,12 +1150,25 @@ impl<'a> SharedRanking<'a> {
         let Some(order) = self.order() else {
             return Ok(None);
         };
-        let arrays: Vec<&dyn Array> = self
+        // The values first used in each dictionary, copied before they are
+        // joined: `interleave` copies what a NULL in them hides (R7-F1).
+        let mut firsts: Vec<Vec<usize>> = vec![Vec::new(); self.dictionaries.len()];
+        let copies: Vec<(usize, usize)> = self
+            .places
+            .iter()
+            .map(|&(d, index)| {
+                firsts[d].push(index);
+                (d, firsts[d].len() - 1)
+            })
+            .collect();
+        let arrays = self
             .dictionaries
             .iter()
-            .map(|dictionary| dictionary.values.as_ref())
-            .collect();
-        let places: Vec<(usize, usize)> = order.iter().map(|&id| self.places[id]).collect();
+            .zip(firsts)
+            .map(|(dictionary, first)| copied(&dictionary.values, &first.into_iter().collect()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let arrays: Vec<&dyn Array> = arrays.iter().map(|array| array.as_ref()).collect();
+        let places: Vec<(usize, usize)> = order.iter().map(|&id| copies[id]).collect();
         // Strings that fit their arrays apart can overflow the offsets of
         // one.
         let values = match interleave(&arrays, &places) {
@@ -1256,7 +1245,7 @@ impl<'a> SharedRanking<'a> {
                 if every || first || user[id] == d {
                     number[id] = part.len() as u64;
                     part.push(id);
-                    indices.push(index as u64);
+                    indices.push(index);
                 }
             });
             kept.numbers.push(self.numbers(d, &number));
@@ -1272,9 +1261,8 @@ impl<'a> SharedRanking<'a> {
             if shares {
                 parts.insert(part.into_boxed_slice(), kept.values.len());
             }
-            let indices = UInt64Array::from(indices);
-            kept.values
-                .push(take(dictionary.values.as_ref(), &indices, None)?);
+            let indices = indices.into_iter().collect();
+            kept.values.push(copied(&dictionary.values, &indices)?);
         }
         Ok(Some(kept))
     }
@@ -2676,6 +2664,232 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A NULL can stand for any part of the values below it, and the copy of
+    /// a tail's rows took that part once for each row: 64 NULL list views of
+    /// a whole child of 100,000 numbers came back as 51 MB (R7-F1). Rows of
+    /// 64 values that a NULL hides take a few kilobytes, at the peak and in
+    /// the result: hidden by their own NULL, by that of a struct, a
+    /// fixed-size list or a list view around them, by the type ids of a
+    /// sparse union and in the values of ordered dictionaries that are joined.
+    #[test]
+    fn values_that_a_null_hides_take_no_space() {
+        use datafusion::arrow::array::{
+            BinaryArray, DictionaryArray, FixedSizeListArray, Int32Array, LargeListViewArray,
+            LargeStringArray, ListArray, ListViewArray, MapArray, StringArray, StringViewArray,
+            StructArray, UnionArray,
+        };
+        use datafusion::arrow::buffer::{Buffer, NullBuffer, OffsetBuffer, ScalarBuffer};
+        use datafusion::arrow::datatypes::{Int32Type, UnionFields};
+        const VALUES: usize = 100_000;
+        const N: usize = 64;
+        let item = |t: &DataType| Arc::new(Field::new("item", t.clone(), true));
+        let numbers: ArrayRef = Arc::new(Int64Array::from_iter_values(0..VALUES as i64));
+        let none = || Some(NullBuffer::new_null(N));
+        // Every row all of the values, or a share of them where two rows
+        // cannot have the same.
+        let share = VALUES / N;
+        let shares = || OffsetBuffer::<i32>::from_lengths(vec![share; N]);
+        let text = "x".repeat(VALUES);
+        let columns = |nulls: &dyn Fn() -> Option<NullBuffer>| -> Vec<(&str, ArrayRef)> {
+            let entries = StructArray::from(vec![
+                (
+                    Arc::new(Field::new("keys", DataType::Int64, false)),
+                    Arc::clone(&numbers),
+                ),
+                (item(&DataType::Int64), Arc::clone(&numbers)),
+            ]);
+            let view = datafusion::arrow::array::make_view(text.as_bytes(), 0, 0);
+            vec![
+                (
+                    "list view",
+                    Arc::new(ListViewArray::new(
+                        item(&DataType::Int64),
+                        vec![0; N].into(),
+                        vec![VALUES as i32; N].into(),
+                        Arc::clone(&numbers),
+                        nulls(),
+                    )),
+                ),
+                (
+                    "large list view",
+                    Arc::new(LargeListViewArray::new(
+                        item(&DataType::Int64),
+                        vec![0; N].into(),
+                        vec![VALUES as i64; N].into(),
+                        Arc::clone(&numbers),
+                        nulls(),
+                    )),
+                ),
+                (
+                    "string view",
+                    Arc::new(StringViewArray::new(
+                        vec![view; N].into(),
+                        vec![Buffer::from(text.as_bytes())],
+                        nulls(),
+                    )),
+                ),
+                (
+                    "list",
+                    Arc::new(ListArray::new(
+                        item(&DataType::Int64),
+                        shares(),
+                        numbers.slice(0, share * N),
+                        nulls(),
+                    )),
+                ),
+                (
+                    "map",
+                    Arc::new(MapArray::new(
+                        Arc::new(Field::new("entries", entries.data_type().clone(), false)),
+                        shares(),
+                        entries.slice(0, share * N),
+                        nulls(),
+                        false,
+                    )),
+                ),
+                (
+                    "string",
+                    Arc::new(StringArray::new(
+                        shares(),
+                        Buffer::from(text.as_bytes()),
+                        nulls(),
+                    )),
+                ),
+                (
+                    "large string",
+                    Arc::new(LargeStringArray::new(
+                        OffsetBuffer::from_lengths(vec![share; N]),
+                        Buffer::from(text.as_bytes()),
+                        nulls(),
+                    )),
+                ),
+                (
+                    "binary",
+                    Arc::new(BinaryArray::new(
+                        shares(),
+                        Buffer::from(text.as_bytes()),
+                        nulls(),
+                    )),
+                ),
+            ]
+        };
+        let check = |what: String, arrays: Vec<ArrayRef>, ordered: bool| {
+            let given = arrays.clone();
+            let (peak, copies) = counting::peak_since(|| compact(given, ordered).expect("compact"));
+            for (copy, array) in copies.iter().zip(&arrays) {
+                assert_eq!(copy.data_type(), array.data_type(), "{what}");
+                copy.to_data().validate_full().expect("valid");
+                let (new, old) = (InPlace::new(copy), InPlace::new(array));
+                assert!((0..array.len()).all(|i| new.same(i, &old, i)), "{what}");
+                let mut kept = Vec::new();
+                allocations(&copy.to_data(), &mut kept);
+                let kept: usize = kept.iter().map(|(_, len)| len).sum();
+                assert!(kept < 8 << 10, "{what}: {kept} bytes in the result");
+            }
+            // The smallest of the hidden values are 100 KB.
+            assert!(peak < 48 << 10, "{what}: {peak} bytes at the peak");
+        };
+        for (what, column) in columns(&none) {
+            check(format!("NULL {what}"), vec![column], false);
+        }
+        for (what, column) in columns(&|| None) {
+            let data_type = column.data_type().clone();
+            let field = item(&data_type);
+            let structs = |nulls| -> ArrayRef {
+                let fields = vec![Arc::clone(&field)].into();
+                Arc::new(StructArray::new(fields, vec![Arc::clone(&column)], nulls))
+            };
+            check(format!("{what} in struct"), vec![structs(none())], false);
+            let pairs = FixedSizeListArray::new(
+                Arc::clone(&field),
+                2,
+                Arc::clone(&column),
+                Some(NullBuffer::new_null(N / 2)),
+            );
+            check(format!("{what} in fixed"), vec![Arc::new(pairs)], false);
+            // Through a level without NULLs of its own.
+            let plain = structs(None);
+            let twice = StructArray::new(
+                vec![item(plain.data_type())].into(),
+                vec![Arc::clone(&plain)],
+                none(),
+            );
+            check(format!("{what} in structs"), vec![Arc::new(twice)], false);
+            let views = ListViewArray::new(
+                Arc::clone(&field),
+                vec![0; N].into(),
+                vec![N as i32; N].into(),
+                Arc::clone(&column),
+                none(),
+            );
+            check(format!("{what} in views"), vec![Arc::new(views)], false);
+            // Every row of the union names its other child.
+            let union = UnionArray::try_new(
+                UnionFields::try_new(
+                    [0, 1],
+                    [
+                        field.as_ref().clone(),
+                        Field::new("n", DataType::Int64, true),
+                    ],
+                )
+                .expect("fields"),
+                ScalarBuffer::from(vec![1_i8; N]),
+                None,
+                vec![Arc::clone(&column), numbers.slice(0, N)],
+            );
+            let union = Arc::new(union.expect("union"));
+            check(format!("{what} in union"), vec![union], false);
+            // Two ordered dictionaries of structs that differ in a number
+            // and hold a NULL over the values.
+            let hidden = columns(&none).into_iter().find(|(name, _)| *name == what);
+            let hidden = hidden.expect("the column").1;
+            let dictionary = |first: usize| -> ArrayRef {
+                let values = StructArray::from(vec![
+                    (Arc::clone(&field), Arc::clone(&hidden)),
+                    (item(&DataType::Int64), numbers.slice(first, N)),
+                ]);
+                let keys = Int32Array::from_iter_values(0..N as i32);
+                let values = Arc::new(values);
+                Arc::new(DictionaryArray::<Int32Type>::try_new(keys, values).expect("keys"))
+            };
+            let both = vec![dictionary(0), dictionary(N / 2)];
+            check(format!("{what} in dictionaries"), both, true);
+        }
+    }
+
+    /// Values that several rows show are copied once for all of them, so
+    /// the copy is no larger than the input: rows that each show 100 KB of
+    /// one buffer, all of it or all but an end.
+    #[test]
+    fn values_that_rows_share_are_copied_once() {
+        use datafusion::arrow::array::{make_view, ListViewArray, StringViewArray, UInt8Array};
+        use datafusion::arrow::buffer::Buffer;
+        const LONG: usize = 100 << 10;
+        const N: usize = 64;
+        let bytes: Vec<u8> = (0..LONG).map(|i| b'a' + (i % 23) as u8).collect();
+        let spans = || (0..N).map(|i| (i * 31 % N, LONG - N - i));
+        let views = spans().map(|(start, len)| make_view(&bytes[start..][..len], 0, start as u32));
+        let columns: [ArrayRef; 2] = [
+            Arc::new(StringViewArray::new(
+                views.collect(),
+                vec![Buffer::from(bytes.as_slice())],
+                None,
+            )),
+            Arc::new(ListViewArray::new(
+                Arc::new(Field::new_list_field(DataType::UInt8, true)),
+                spans().map(|(start, _)| start as i32).collect(),
+                spans().map(|(_, len)| len as i32).collect(),
+                Arc::new(UInt8Array::from(bytes.clone())),
+                None,
+            )),
+        ];
+        for column in columns {
+            let (peak, copy) = counting::peak_since(|| compact_one(&column).expect("compact"));
+            assert_eq!(copy.to_data(), column.to_data());
+            assert!(peak < LONG + (16 << 10), "{peak} bytes at the peak");
         }
     }
 

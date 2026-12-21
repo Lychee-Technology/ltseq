@@ -611,6 +611,62 @@ def test_ordered_chunks_of_long_views_that_no_row_uses_rank_as_the_input(partiti
     assert result.nbytes < 1024
 
 
+HIDDEN = 100_000
+NULL_ROWS = 64
+
+
+def hidden_ranges() -> dict[str, pa.Array]:
+    """Arrays whose last NULL_ROWS rows are NULL, themselves or in the struct
+    around them, over ranges of a child of HIDDEN numbers."""
+    numbers = pa.array(range(HIDDEN), pa.int64())
+    offsets = [*range(HIDDEN), *[0] * NULL_ROWS]
+    sizes = [1] * HIDDEN + [HIDDEN] * NULL_ROWS
+    mask = pa.array([False] * HIDDEN + [True] * NULL_ROWS)
+    arrays = {}
+    for name, kind, integer in (
+        ("list view", pa.ListViewArray, pa.int32()),
+        ("large list view", pa.LargeListViewArray, pa.int64()),
+    ):
+        places = pa.array(offsets, integer), pa.array(sizes, integer)
+        arrays[name] = kind.from_arrays(*places, numbers, mask=mask)
+        views = kind.from_arrays(*places, numbers)
+        arrays[f"{name} in struct"] = pa.StructArray.from_arrays([views], names=["v"], mask=mask)
+    # A list's ranges do not overlap: the last row alone hides them all.
+    ends = [*[0] * (HIDDEN + NULL_ROWS), HIDDEN]
+    for name, kind, integer in (
+        ("list", pa.ListArray, pa.int32()),
+        ("large list", pa.LargeListArray, pa.int64()),
+    ):
+        arrays[name] = kind.from_arrays(pa.array(ends, integer), numbers, mask=mask)
+        lists = kind.from_arrays(pa.array(ends, integer), numbers)
+        arrays[f"{name} in struct"] = pa.StructArray.from_arrays([lists], names=["v"], mask=mask)
+    return arrays
+
+
+@pytest.mark.parametrize("partitions, batch_size", [(1, 7), (1, None), (8, None)])
+def test_null_rows_keep_nothing_of_the_ranges_they_hide(partitions, batch_size):
+    """R7-F1: the review's 64 NULL list views, each of the whole child,
+    came back as 51 MB from an input of 1.6 MB; likewise under NULL structs.
+    `src/ops/tail.rs` checks more types and the peak while they are copied."""
+    with pinned_engine(target_partitions=partitions, batch_size=batch_size):
+        for name, array in hidden_ranges().items():
+            array.validate(full=True)
+            table = pa.table({"c": array})
+            t = LTSeq.from_arrow(table)
+            result = t.tail(NULL_ROWS).to_arrow()
+            result.validate(full=True)
+            assert result.schema == table.schema, name
+            assert result.to_pylist() == [{"c": None}] * NULL_ROWS, name
+            assert result.nbytes < 4096, (name, result.nbytes)
+            # With rows before them that show their element.
+            if "view" in name:
+                result = t.tail(NULL_ROWS + 3).to_arrow()
+                result.validate(full=True)
+                want = table.slice(HIDDEN - 3).to_pylist()
+                assert result.to_pylist() == want, name
+                assert result.nbytes < 4096, (name, result.nbytes)
+
+
 DEEP = textwrap.dedent(
     """
     import sys

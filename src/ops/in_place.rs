@@ -289,7 +289,7 @@ fn child<'b, 'a>(children: &'b [(i8, InPlace<'a>)], id: i8) -> &'b InPlace<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::hash::DefaultHasher;
     use std::sync::Arc;
 
@@ -479,16 +479,8 @@ mod tests {
         ]
     }
 
-    /// Two values of an array, or of two slices of it, are the same exactly
-    /// if Arrow's row format encodes them the same, and then they hash the
-    /// same. For every type, at the top and at two levels of nesting.
-    #[test]
-    fn values_are_the_same_where_their_rows_are() {
-        let hash = |values: &InPlace, i: usize| {
-            let mut hasher = DefaultHasher::new();
-            values.hash(i, &mut hasher);
-            hasher.finish()
-        };
+    /// Arrays of every type, at the top and at two levels of nesting.
+    pub(crate) fn arrays_of_every_type() -> Vec<ArrayRef> {
         let mut arrays = flat();
         for array in flat() {
             let once = nested(&array);
@@ -499,8 +491,21 @@ mod tests {
             }
             arrays.extend(once);
         }
+        arrays
+    }
+
+    /// Two values of an array, or of two slices of it, are the same exactly
+    /// if Arrow's row format encodes them the same, and then they hash the
+    /// same. For every type, at the top and at two levels of nesting.
+    #[test]
+    fn values_are_the_same_where_their_rows_are() {
+        let hash = |values: &InPlace, i: usize| {
+            let mut hasher = DefaultHasher::new();
+            values.hash(i, &mut hasher);
+            hasher.finish()
+        };
         let mut checked = 0;
-        for array in arrays {
+        for array in arrays_of_every_type() {
             let data_type = array.data_type().clone();
             let fields = vec![SortField::new(data_type.clone())];
             // Not a dictionary of lists or structs below another level.
