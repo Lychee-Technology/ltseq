@@ -1032,7 +1032,9 @@ def run_topk_suite(args: argparse.Namespace) -> dict:
     """The sorted-slice suite of #580 at each layout, saved to ``args.output``."""
     print(f"Generating {args.rows:,} random Int64 keys (seed {args.seed})...")
     data = topk_input(args.rows, args.seed)
-    layouts = [args.target_partitions] if args.target_partitions else list(TOPK_PARTITIONS)
+    # An explicit count, even an invalid one, replaces the default layouts:
+    # pinned_engine rejects a count below 1 instead of sweeping both.
+    layouts = list(TOPK_PARTITIONS) if args.target_partitions is None else [args.target_partitions]
     runs = [
         run_topk_layout(
             data,
@@ -1140,6 +1142,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     for _, dest, default in topk_options:
         if getattr(args, dest) is None:
             setattr(args, dest, default)
+    layout_options = (
+        ("--target-partitions", args.target_partitions),
+        ("--batch-size", args.batch_size),
+    )
+    for flag, value in layout_options:
+        if value is not None and value < 1:
+            parser.error(f"{flag} must be at least 1")
     if args.iterations < 1:
         parser.error("--iterations must be at least 1")
     if args.rows < 100:

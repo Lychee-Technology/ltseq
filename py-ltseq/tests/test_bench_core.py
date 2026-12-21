@@ -454,6 +454,46 @@ def test_topk_flags_given_at_their_default_still_need_the_topk_suite(flag, value
     assert f"{flag} only apply to --suite topk" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("suite", ["core", "topk"])
+@pytest.mark.parametrize("flag", ["--target-partitions", "--batch-size"])
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_layout_flags_below_one_are_refused_before_anything_runs(
+    suite, flag, value, monkeypatch, capsys
+):
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("a refused layout must not start a run")
+
+    monkeypatch.setattr(bench_core, "run_topk_layout", must_not_run)
+    monkeypatch.setattr(bench_core, "run_suite", must_not_run)
+    with pytest.raises(SystemExit):
+        bench_core.main(["--suite", suite, flag, value])
+    assert f"{flag} must be at least 1" in capsys.readouterr().err
+
+
+def test_topk_suite_runs_an_explicit_zero_partition_layout_instead_of_the_defaults(
+    monkeypatch, tmp_path
+):
+    # Past argument validation (a caller building the namespace itself), a
+    # zero count is still the one layout asked for, which the engine refuses,
+    # never a request for the default layouts.
+    monkeypatch.setattr(
+        bench_core, "topk_input", lambda rows, seed: pa.table({bench_core.TOPK_KEY: [1]})
+    )
+    seen = []
+
+    def record(data, *, target_partitions, **kwargs):
+        seen.append(target_partitions)
+        with pinned_engine(target_partitions=target_partitions):
+            pass
+
+    monkeypatch.setattr(bench_core, "run_topk_layout", record)
+    args = bench_core.parse_args(["--suite", "topk", "--output", str(tmp_path / "out.json")])
+    args.target_partitions = 0
+    with pytest.raises(ValueError):
+        bench_core.run_topk_suite(args)
+    assert seen == [0]
+
+
 def test_topk_suite_saves_samples_plans_and_the_layouts(tmp_path):
     out = tmp_path / "topk.json"
     before = current_engine_config()
