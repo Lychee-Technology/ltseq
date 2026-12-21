@@ -32,6 +32,7 @@ const TESTS: &[&str] = &[
     include_str!("../py-ltseq/tests/test_float_min_max.py"),
     include_str!("../py-ltseq/tests/test_offset_slice.py"),
     include_str!("../py-ltseq/tests/test_declared_order.py"),
+    include_str!("../py-ltseq/tests/test_lazy_tail.py"),
 ];
 
 /// The lockfile, for the DataFusion version the expression rewrites were

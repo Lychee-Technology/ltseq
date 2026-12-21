@@ -17,7 +17,10 @@
 //! (a sort's output, an in-memory table), which a small tail would
 //! otherwise keep alive for as long as its result lives. The copy holds the
 //! rows' own values at every level: a list's elements, a dictionary's
-//! values the rows use, a view array's bytes.
+//! values the rows use, a view array's bytes. The values kept of a
+//! dictionary stay in its order, and batches of one dictionary share the
+//! copy ([`compact_dictionaries`]), so an ordered dictionary ranks them as
+//! before; its flag is kept above the tail by [`KeepOrderedDictionaries`].
 //!
 //! The input is planned as a table of its own ([`TailSource`]), and its
 //! physical plan sits inside [`TailExec`] rather than under it, so no
@@ -63,8 +66,9 @@ use datafusion::arrow::compute::{cast, take};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::error::ArrowError;
 use datafusion::catalog::{Session, TableProvider};
+use datafusion::common::config::ConfigOptions;
 use datafusion::common::runtime::SpawnedTask;
-use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{Column, DFSchema, DataFusionError, Result};
 use datafusion::dataframe::DataFrame;
 use datafusion::datasource::TableType;
@@ -72,19 +76,29 @@ use datafusion::execution::session_state::SessionState;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
 use datafusion::logical_expr::{Expr, LogicalPlan, SortExpr, TableProviderFilterPushDown};
+use datafusion::physical_expr::expressions::Column as PhysicalColumn;
 use datafusion::physical_expr::{
     create_physical_sort_expr, EquivalenceProperties, PhysicalExpr, PhysicalSortExpr,
 };
+use datafusion::physical_optimizer::PhysicalOptimizerRule;
+use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
+use datafusion::physical_plan::coop::CooperativeExec;
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
+use datafusion::physical_plan::filter::FilterExec;
+use datafusion::physical_plan::limit::{GlobalLimitExec, LocalLimitExec};
+use datafusion::physical_plan::projection::ProjectionExec;
+use datafusion::physical_plan::repartition::RepartitionExec;
+use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
-    displayable, execute_stream_partitioned, DisplayAs, DisplayFormatType, ExecutionPlan,
-    Partitioning, PlanProperties, ReplaceChildrenOptions,
+    displayable, execute_stream_partitioned, ChildrenPropertiesMode, DisplayAs, DisplayFormatType,
+    ExecutionPlan, Partitioning, PlanProperties, ReplaceChildrenOptions,
 };
 use futures_util::{stream, FutureExt, StreamExt, TryStreamExt};
 
 use crate::error::LtseqError;
 use crate::metadata::sort_specs_to_df_sort_exprs;
+use crate::rewrite_guard::StableOrderExec;
 use crate::LTSeqTable;
 
 /// The last `n` rows of `table` in table order, as a plan; nothing executes.
@@ -318,7 +332,23 @@ impl TableProvider for TailSource {
         };
         // Planning the input plans any tail it holds, and so on down.
         let input = Roomy(Box::pin(df.create_physical_plan())).await?;
-        let schema = Arc::new(self.schema.project(&indices)?);
+        // The tail's dictionaries are ordered where the input's are as it
+        // returns them; the logical schema keeps the flag through a sort,
+        // whose rows do not have it ([`KeepOrderedDictionaries`]).
+        let fields: Vec<Field> = indices
+            .iter()
+            .zip(&layout)
+            .map(|(&i, column)| {
+                let ordered = column
+                    .and_then(|j| input.schema().field(j).dict_is_ordered())
+                    .unwrap_or(false);
+                self.schema.field(i).clone().with_dict_is_ordered(ordered)
+            })
+            .collect();
+        let schema = Arc::new(Schema::new_with_metadata(
+            fields,
+            self.schema.metadata().clone(),
+        ));
         let ordering = self.ordering(&schema, session)?;
         Ok(Arc::new(TailExec::new(
             input, schema, layout, self.n, ordering,
@@ -600,8 +630,7 @@ impl Suffix {
     /// the batches' column `layout[k]`, or the row's position among the
     /// last `n` where it is `None`.
     ///
-    /// Each held batch is copied and split on its own, and no two are
-    /// joined: a batch's rows fit its types, but the rows of two may not
+    /// Each held batch is split on its own, and no two are joined: a batch's rows fit its types, but the rows of two may not
     /// fit one array. Two dictionaries of 100 values with `Int8` keys each
     /// hold a valid batch, and their 200 values do not fit one dictionary
     /// (R2-F1). The batches the tail returns are those the input
@@ -617,21 +646,31 @@ impl Suffix {
             *front = front.slice(extra, front.num_rows() - extra);
             self.rows -= extra;
         }
+        // The held batches' columns, each compacted over all the batches and
+        // dropped before the next is copied.
+        let lengths: Vec<usize> = self.batches.iter().map(RecordBatch::num_rows).collect();
+        let width = self.batches.front().map_or(0, RecordBatch::num_columns);
+        let mut held: Vec<_> = self
+            .batches
+            .into_iter()
+            .map(|batch| batch.into_parts().1.into_iter())
+            .collect();
+        let columns = (0..width)
+            .map(|_| compact(held.iter_mut().filter_map(Iterator::next).collect()))
+            .collect::<Result<Vec<_>, _>>()?;
+
         let mut out = Vec::new();
         let step = batch_size.max(1);
         // The position of the next row among the last `n`.
         let mut position = 0;
-        while let Some(held) = self.batches.pop_front() {
-            let rows = compact_batch(&held)?;
-            drop(held);
+        for (i, rows) in lengths.into_iter().enumerate() {
             let mut start = 0;
-            while start < rows.num_rows() {
-                let len = step.min(rows.num_rows() - start);
-                let batch = rows.slice(start, len);
-                let columns = layout
+            while start < rows {
+                let len = step.min(rows - start);
+                let cut = layout
                     .iter()
                     .map(|column| match column {
-                        Some(j) => Arc::clone(batch.column(*j)),
+                        Some(j) => columns[*j][i].slice(start, len),
                         None => Arc::new(UInt64Array::from_iter_values(
                             position as u64..(position + len) as u64,
                         )) as ArrayRef,
@@ -639,7 +678,7 @@ impl Suffix {
                     .collect();
                 out.push(RecordBatch::try_new_with_options(
                     Arc::clone(schema),
-                    columns,
+                    cut,
                     &RecordBatchOptions::new().with_row_count(Some(len)),
                 )?);
                 start += len;
@@ -650,22 +689,8 @@ impl Suffix {
     }
 }
 
-/// `batch` with every column [`compact`]ed.
-fn compact_batch(batch: &RecordBatch) -> Result<RecordBatch, ArrowError> {
-    let columns = batch
-        .columns()
-        .iter()
-        .map(compact)
-        .collect::<Result<Vec<_>, _>>()?;
-    RecordBatch::try_new_with_options(
-        batch.schema(),
-        columns,
-        &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
-    )
-}
-
-/// A copy of `array` in buffers that hold its rows and no others, at every
-/// level (R1-F2).
+/// A copy of each of `arrays`, one column's arrays in the batches held, in
+/// buffers that hold their rows and no others, at every level (R1-F2).
 ///
 /// A slice of an array shares its buffers, and so do the copies most
 /// kernels make of one at some level: a dictionary's values stay whole
@@ -673,24 +698,52 @@ fn compact_batch(batch: &RecordBatch) -> Result<RecordBatch, ArrowError> {
 /// views. `MutableArrayData` copies the rows' own range at every level of
 /// the other types (a list's elements, a struct's fields), and the
 /// dictionaries and views it would share are copied here.
-fn compact(array: &ArrayRef) -> Result<ArrayRef, ArrowError> {
-    match array.data_type() {
-        DataType::Dictionary(key_type, _) => compact_dictionary(array, key_type),
+///
+/// The arrays stay apart, but they are copied together so that those of one
+/// dictionary keep one dictionary ([`compact_dictionaries`]).
+fn compact(arrays: Vec<ArrayRef>) -> Result<Vec<ArrayRef>, ArrowError> {
+    let Some(data_type) = arrays.first().map(|array| array.data_type().clone()) else {
+        return Ok(arrays);
+    };
+    match &data_type {
+        DataType::Dictionary(key_type, _) => compact_dictionaries(&arrays, key_type),
         // `gc` copies the bytes the views use, but keeps the null buffer it
         // is given: it is given a copy.
-        DataType::Utf8View => Ok(Arc::new(copied(array)?.as_string_view().gc())),
-        DataType::BinaryView => Ok(Arc::new(copied(array)?.as_binary_view().gc())),
-        data_type if !shares_below(data_type) => copied(array),
+        DataType::Utf8View => arrays
+            .into_iter()
+            .map(|array| Ok(Arc::new(copied(&array)?.as_string_view().gc()) as ArrayRef))
+            .collect(),
+        DataType::BinaryView => arrays
+            .into_iter()
+            .map(|array| Ok(Arc::new(copied(&array)?.as_binary_view().gc()) as ArrayRef))
+            .collect(),
+        data_type if !shares_below(data_type) => {
+            arrays.into_iter().map(|array| copied(&array)).collect()
+        }
         _ => {
-            let copied = copied(array)?.to_data();
-            let children = copied
-                .child_data()
-                .iter()
-                .map(|child| compact(&make_array(child.clone())).map(|c| c.to_data()))
+            let copies = arrays
+                .into_iter()
+                .map(|array| copied(&array).map(|copy| copy.to_data()))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(make_array(
-                copied.into_builder().child_data(children).build()?,
-            ))
+            let mut children = vec![Vec::new(); copies.len()];
+            for i in 0..copies[0].child_data().len() {
+                let child = copies
+                    .iter()
+                    .map(|copy| make_array(copy.child_data()[i].clone()))
+                    .collect();
+                for (children, child) in children.iter_mut().zip(compact(child)?) {
+                    children.push(child.to_data());
+                }
+            }
+            copies
+                .into_iter()
+                .zip(children)
+                .map(|(copy, children)| {
+                    Ok(make_array(
+                        copy.into_builder().child_data(children).build()?,
+                    ))
+                })
+                .collect()
         }
     }
 }
@@ -707,68 +760,352 @@ fn copied(array: &ArrayRef) -> Result<ArrayRef, ArrowError> {
 /// Whether a value nested in `data_type` is a dictionary or a view, whose
 /// buffers `MutableArrayData` shares.
 fn shares_below(data_type: &DataType) -> bool {
-    fn shares(data_type: &DataType) -> bool {
+    nested_types(data_type).into_iter().any(|nested| {
         matches!(
-            data_type,
+            nested,
             DataType::Dictionary(_, _) | DataType::Utf8View | DataType::BinaryView
-        ) || shares_below(data_type)
-    }
+        ) || shares_below(nested)
+    })
+}
+
+/// Whether `data_type` is a dictionary or holds one nested.
+fn holds_dictionary(data_type: &DataType) -> bool {
+    matches!(data_type, DataType::Dictionary(_, _))
+        || nested_types(data_type).into_iter().any(holds_dictionary)
+}
+
+/// The types of the values nested directly in `data_type`.
+fn nested_types(data_type: &DataType) -> Vec<&DataType> {
     match data_type {
         DataType::List(field)
         | DataType::LargeList(field)
         | DataType::ListView(field)
         | DataType::LargeListView(field)
         | DataType::FixedSizeList(field, _)
-        | DataType::Map(field, _) => shares(field.data_type()),
-        DataType::Struct(fields) => fields.iter().any(|f| shares(f.data_type())),
-        DataType::Union(fields, _) => fields.iter().any(|(_, f)| shares(f.data_type())),
-        DataType::RunEndEncoded(_, values) => shares(values.data_type()),
-        _ => false,
+        | DataType::Map(field, _) => vec![field.data_type()],
+        DataType::Struct(fields) => fields.iter().map(|f| f.data_type()).collect(),
+        DataType::Union(fields, _) => fields.iter().map(|(_, f)| f.data_type()).collect(),
+        DataType::RunEndEncoded(_, values) => vec![values.data_type()],
+        _ => Vec::new(),
     }
 }
 
-/// A dictionary array whose keys are new and whose values are the ones its
-/// rows use, [`compact`]ed, in the order of their first use.
+/// `arrays` with new keys and, for values, the ones their rows use,
+/// [`compact`]ed, in the order the dictionary has them.
+///
+/// An ordered dictionary ranks its values by their index, so the values
+/// kept stay in that order (R3-F1). Consecutive arrays of one dictionary
+/// also keep one: numbered apart, `low < medium < high` could come back as
+/// `[high]` in one batch and `[low]` in the next, which rank the two right
+/// each on its own, but which a reader that joins them, as pandas does,
+/// puts in the order it meets them. Arrays of different dictionaries stay
+/// apart, as their values together may not fit the key type (R2-F1).
 ///
 /// The new numbers are kept in a map of the keys the rows use, not in a
 /// table as long as the dictionary: the rows of a tail are few, and the
 /// dictionary they come from can hold millions of values (R2-F2).
-fn compact_dictionary(array: &ArrayRef, key_type: &DataType) -> Result<ArrayRef, ArrowError> {
+fn compact_dictionaries(
+    arrays: &[ArrayRef],
+    key_type: &DataType,
+) -> Result<Vec<ArrayRef>, ArrowError> {
+    let mut keys = Vec::with_capacity(arrays.len());
+    let mut values = Vec::new();
+    let runs = arrays.chunk_by(|a, b| {
+        same_values(
+            a.as_any_dictionary().values(),
+            b.as_any_dictionary().values(),
+        )
+    });
+    let mut lengths = Vec::new();
+    for run in runs {
+        let mut renumbered: HashMap<usize, u64> = HashMap::new();
+        for array in run {
+            renumbered.extend(used_keys(array).into_iter().flatten().map(|key| (key, 0)));
+        }
+        let mut used: Vec<u64> = renumbered.keys().map(|&key| key as u64).collect();
+        used.sort_unstable();
+        for (new, old) in used.iter().enumerate() {
+            renumbered.insert(*old as usize, new as u64);
+        }
+        for array in run {
+            let new: UInt64Array = used_keys(array)
+                .into_iter()
+                .map(|key| key.map(|key| renumbered[&key]))
+                .collect();
+            keys.push(cast(&new, key_type)?.to_data());
+        }
+        values.push(take(
+            run[0].as_any_dictionary().values().as_ref(),
+            &UInt64Array::from(used),
+            None,
+        )?);
+        lengths.push(run.len());
+    }
+    let values = compact(values)?;
+    let values = values
+        .iter()
+        .zip(lengths)
+        .flat_map(|(values, length)| std::iter::repeat_n(values.to_data(), length));
+    keys.into_iter()
+        .zip(values)
+        .map(|(keys, values)| {
+            Ok(make_array(
+                keys.into_builder()
+                    .data_type(arrays[0].data_type().clone())
+                    .child_data(vec![values])
+                    .build()?,
+            ))
+        })
+        .collect()
+}
+
+/// Whether two dictionaries hold the same values in the same order: most
+/// often the same buffers, which batches cut from one array share.
+fn same_values(a: &ArrayRef, b: &ArrayRef) -> bool {
+    a.len() == b.len() && {
+        let (a, b) = (a.to_data(), b.to_data());
+        a.ptr_eq(&b) || a == b
+    }
+}
+
+/// The index into its dictionary's values of each row of a dictionary
+/// array, or `None` where the key is NULL.
+fn used_keys(array: &ArrayRef) -> Vec<Option<usize>> {
     let dictionary = array.as_any_dictionary();
-    let keys = dictionary.keys();
-    let mut renumbered: HashMap<usize, u64> = HashMap::new();
-    let mut used: Vec<u64> = Vec::new();
     // `normalized_keys` panics on a dictionary of no values, whose keys
     // are all NULL.
-    let normalized = if dictionary.values().is_empty() {
-        vec![0; array.len()]
-    } else {
-        dictionary.normalized_keys()
-    };
-    let new_keys: UInt64Array = normalized
+    if dictionary.values().is_empty() {
+        return vec![None; array.len()];
+    }
+    let keys = dictionary.keys();
+    dictionary
+        .normalized_keys()
         .into_iter()
         .enumerate()
-        .map(|(row, key)| {
-            keys.is_valid(row).then(|| {
-                *renumbered.entry(key).or_insert_with(|| {
-                    used.push(key as u64);
-                    used.len() as u64 - 1
+        .map(|(row, key)| keys.is_valid(row).then_some(key))
+        .collect()
+}
+
+/// Keeps a tail's dictionaries as the tail returns them through the
+/// operators that pass its rows on (R3-F1). It runs last and does two things.
+///
+/// It restores a dictionary column's ordered flag. DataFusion's
+/// `ProjectionExec` builds each output field anew from its name, type,
+/// nullability and metadata, which leaves out `dict_is_ordered`: Arrow keeps
+/// that on the field, not in the type, so only a field nested in a type
+/// keeps it. A tail always has such a projection above it, the one that
+/// drops the position ([`tail_impl`]), so its ordered dictionaries came back
+/// unordered where the same rows of a `slice` did not. The rule puts a
+/// [`KeepOrderedExec`] over each projection that lost the flag of a column
+/// it only picks or renames. It does so over a tail's rows only: a sort's
+/// projection loses the flag as well, but DataFusion's sort joins the
+/// dictionaries of its input's batches into one that can hold a value
+/// several times, in no order the flag could stand for.
+///
+/// It also keeps rows that hold a dictionary on the tail's one partition. To
+/// filter them on several, DataFusion deals them out and merges them again
+/// by their position, and Arrow's `interleave`, which the merge uses, joins
+/// the dictionary of every batch it reads, the same one included: `low <
+/// medium < high` came back as those three values over and over, which no
+/// ranking can be read from and pandas refuses, and chunks whose
+/// dictionaries do not fit one (R2-F1) failed.
+#[derive(Debug)]
+pub(crate) struct KeepOrderedDictionaries;
+
+impl PhysicalOptimizerRule for KeepOrderedDictionaries {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        _config: &ConfigOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        plan.transform_up(|node| {
+            if let Some(repartition) = node.downcast_ref::<RepartitionExec>() {
+                let input = repartition.input();
+                let deals_out =
+                    matches!(repartition.partitioning(), Partitioning::RoundRobinBatch(_));
+                let dictionary = |f: &Arc<Field>| holds_dictionary(f.data_type());
+                if deals_out
+                    && input.schema().fields().iter().any(dictionary)
+                    && returns_a_tails_rows(input)
+                {
+                    return Ok(Transformed::yes(Arc::clone(input)));
+                }
+                return Ok(Transformed::no(node));
+            }
+            let Some(projection) = node.downcast_ref::<ProjectionExec>() else {
+                return Ok(Transformed::no(node));
+            };
+            let input = projection.input().schema();
+            let schema = node.schema();
+            let mut lost = false;
+            let fields: Vec<Field> = projection
+                .expr()
+                .iter()
+                .zip(schema.fields())
+                .map(|(expr, field)| {
+                    let ordered = expr
+                        .expr
+                        .downcast_ref::<PhysicalColumn>()
+                        .is_some_and(|c| input.field(c.index()).dict_is_ordered() == Some(true));
+                    lost |= ordered;
+                    let field = field.as_ref().clone();
+                    if ordered {
+                        field.with_dict_is_ordered(true)
+                    } else {
+                        field
+                    }
                 })
-            })
+                .collect();
+            if !lost || !returns_a_tails_rows(projection.input()) {
+                return Ok(Transformed::no(node));
+            }
+            let schema = Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()));
+            let kept: Arc<dyn ExecutionPlan> = Arc::new(KeepOrderedExec::try_new(node, schema)?);
+            Ok(Transformed::yes(kept))
         })
-        .collect();
-    let values = compact(&take(
-        dictionary.values().as_ref(),
-        &UInt64Array::from(used),
-        None,
-    )?)?;
-    let keys = cast(&new_keys, key_type)?.to_data();
-    Ok(make_array(
-        keys.into_builder()
-            .data_type(array.data_type().clone())
-            .child_data(vec![values.to_data()])
-            .build()?,
-    ))
+        .map(|t| t.data)
+    }
+
+    fn name(&self) -> &str {
+        "ltseq_keep_ordered_dictionaries"
+    }
+
+    // The flag it restores is part of the schema.
+    fn schema_check(&self) -> bool {
+        false
+    }
+}
+
+/// Whether `plan` returns rows of a [`TailExec`] on its one partition, passed
+/// on or left out by the operators between: none that sorts, joins or
+/// repartitions them.
+fn returns_a_tails_rows(mut plan: &Arc<dyn ExecutionPlan>) -> bool {
+    loop {
+        if plan.downcast_ref::<TailExec>().is_some() {
+            return true;
+        }
+        let passes_rows = plan.downcast_ref::<ProjectionExec>().is_some()
+            || plan.downcast_ref::<KeepOrderedExec>().is_some()
+            || plan.downcast_ref::<StableOrderExec>().is_some()
+            || plan.downcast_ref::<FilterExec>().is_some()
+            || plan.downcast_ref::<CooperativeExec>().is_some()
+            || plan.downcast_ref::<GlobalLimitExec>().is_some()
+            || plan.downcast_ref::<LocalLimitExec>().is_some()
+            || plan.downcast_ref::<CoalescePartitionsExec>().is_some()
+            || plan.downcast_ref::<SortPreservingMergeExec>().is_some();
+        match plan.children().first() {
+            Some(child) if passes_rows => plan = child,
+            _ => return false,
+        }
+    }
+}
+
+/// Its input's batches in `schema`, which is the input's but for the ordered
+/// flags of its dictionaries ([`KeepOrderedDictionaries`]).
+#[derive(Debug)]
+struct KeepOrderedExec {
+    input: Arc<dyn ExecutionPlan>,
+    schema: SchemaRef,
+    properties: Arc<PlanProperties>,
+}
+
+impl KeepOrderedExec {
+    fn try_new(input: Arc<dyn ExecutionPlan>, schema: SchemaRef) -> Result<Self> {
+        let properties = input.properties().as_ref().clone();
+        let equivalences = properties
+            .eq_properties
+            .clone()
+            .with_new_schema(Arc::clone(&schema))?;
+        Ok(KeepOrderedExec {
+            input,
+            schema,
+            properties: Arc::new(properties.with_eq_properties(equivalences)),
+        })
+    }
+}
+
+impl DisplayAs for KeepOrderedExec {
+    fn fmt_as(&self, _t: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
+        let ordered: Vec<&str> = self
+            .schema
+            .fields()
+            .iter()
+            .filter(|field| field.dict_is_ordered() == Some(true))
+            .map(|field| field.name().as_str())
+            .collect();
+        write!(f, "KeepOrderedExec: [{}]", ordered.join(", "))
+    }
+}
+
+impl ExecutionPlan for KeepOrderedExec {
+    fn name(&self) -> &str {
+        "KeepOrderedExec"
+    }
+
+    fn properties(&self) -> &Arc<PlanProperties> {
+        &self.properties
+    }
+
+    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
+        vec![&self.input]
+    }
+
+    fn maintains_input_order(&self) -> Vec<bool> {
+        vec![true]
+    }
+
+    fn benefits_from_input_partitioning(&self) -> Vec<bool> {
+        vec![false]
+    }
+
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
+    fn replace_children(
+        self: Arc<Self>,
+        mut children: Vec<Arc<dyn ExecutionPlan>>,
+        _options: ReplaceChildrenOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        Ok(Arc::new(KeepOrderedExec::try_new(
+            children.swap_remove(0),
+            Arc::clone(&self.schema),
+        )?))
+    }
+
+    #[allow(deprecated)]
+    fn with_new_children(
+        self: Arc<Self>,
+        children: Vec<Arc<dyn ExecutionPlan>>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        self.replace_children(
+            children,
+            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
+        )
+    }
+
+    fn execute(
+        &self,
+        partition: usize,
+        context: Arc<TaskContext>,
+    ) -> Result<SendableRecordBatchStream> {
+        let schema = Arc::clone(&self.schema);
+        let batches = self.input.execute(partition, context)?.map(move |batch| {
+            let (_, columns, rows) = batch?.into_parts();
+            Ok(RecordBatch::try_new_with_options(
+                Arc::clone(&schema),
+                columns,
+                &RecordBatchOptions::new().with_row_count(Some(rows)),
+            )?)
+        });
+        Ok(Box::pin(RecordBatchStreamAdapter::new(
+            Arc::clone(&self.schema),
+            batches,
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -783,6 +1120,11 @@ mod tests {
     use datafusion::prelude::{col, lit, SessionContext};
     use std::num::NonZeroUsize;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// [`compact`] of one array.
+    fn compact_one(array: &ArrayRef) -> Result<ArrayRef, ArrowError> {
+        Ok(compact(vec![Arc::clone(array)])?.remove(0))
+    }
 
     fn schema() -> SchemaRef {
         Arc::new(Schema::new(vec![
@@ -1310,13 +1652,14 @@ mod tests {
         ]);
         let column: ArrayRef =
             Arc::new(DictionaryArray::<Int32Type>::try_new(keys, values).expect("dictionary"));
-        let compacted = compact(&column.slice(1, 5)).expect("compact");
+        let compacted = compact_one(&column.slice(1, 5)).expect("compact");
         let dictionary = compacted.as_any_dictionary();
-        // "a", "d" and the NULL value, in their first use; "c" is unused.
+        // "a", the NULL value and "d", in the dictionary's order (R3-F1);
+        // "c" is unused.
         let values = dictionary.values().as_string::<i32>();
         assert_eq!(
             values.iter().collect::<Vec<_>>(),
-            vec![Some("a"), Some("d"), None]
+            vec![Some("a"), None, Some("d")]
         );
         assert_eq!(compacted.to_data(), column.slice(1, 5).to_data());
         assert_eq!(compacted.null_count(), 1);
@@ -1329,8 +1672,79 @@ mod tests {
             )
             .expect("dictionary"),
         );
-        let compacted = compact(&empty).expect("compact");
+        let compacted = compact_one(&empty).expect("compact");
         assert_eq!(compacted.to_data(), empty.to_data());
+    }
+
+    /// The values kept of a dictionary stay in its order, and batches of one
+    /// dictionary, or of equal ones, share the values kept, at the top and
+    /// below a list and a struct: numbered by first use and apart, `low <
+    /// medium < high` came back as `[high]`, `[medium, low]` (R3-F1).
+    #[test]
+    fn batches_of_one_dictionary_keep_its_order_in_one_dictionary() {
+        use datafusion::arrow::array::{DictionaryArray, Int8Array, StringArray, StructArray};
+        use datafusion::arrow::datatypes::Int8Type;
+        let ranked = || ["none", "low", "unused", "medium", "high", "top"];
+        let dictionary = |keys: Vec<Option<i8>>, values: Vec<&str>| -> ArrayRef {
+            Arc::new(
+                DictionaryArray::<Int8Type>::try_new(
+                    Int8Array::from(keys),
+                    Arc::new(StringArray::from(values)),
+                )
+                .expect("dictionary"),
+            )
+        };
+        let nest = |d: &ArrayRef| -> [ArrayRef; 3] {
+            let offsets = datafusion::arrow::buffer::OffsetBuffer::from_lengths(vec![1; d.len()]);
+            let item = Arc::new(Field::new_list_field(d.data_type().clone(), true));
+            let field = Arc::new(Field::new("d", d.data_type().clone(), true));
+            [
+                Arc::clone(d),
+                Arc::new(datafusion::arrow::array::ListArray::new(
+                    item,
+                    offsets,
+                    Arc::clone(d),
+                    None,
+                )),
+                Arc::new(StructArray::from(vec![(field, Arc::clone(d))])),
+            ]
+        };
+        let inner = |column: &ArrayRef| match column.data_type() {
+            DataType::List(_) => Arc::clone(column.as_list::<i32>().values()),
+            DataType::Struct(_) => Arc::clone(column.as_struct().column(0)),
+            _ => Arc::clone(column),
+        };
+        let kept = |column: &ArrayRef| -> Vec<String> {
+            let d = inner(column);
+            let values = Arc::clone(d.as_any_dictionary().values());
+            let values = values.as_string::<i32>();
+            values.iter().flatten().map(str::to_string).collect()
+        };
+        let whole = dictionary(
+            vec![Some(0), Some(4), Some(4), None, Some(3), Some(1)],
+            ranked().into(),
+        );
+        // Equal to the first one's values, in buffers of its own.
+        let equal = dictionary(vec![Some(1), Some(4)], ranked().into());
+        // The same values ranked the other way: a dictionary of its own.
+        let reversed = dictionary(vec![Some(1), Some(4)], ranked().into_iter().rev().collect());
+        for i in 0..3 {
+            let arrays = vec![
+                nest(&whole)[i].slice(1, 2),
+                nest(&whole)[i].slice(3, 3),
+                nest(&equal)[i].slice(0, 2),
+                nest(&reversed)[i].slice(0, 2),
+            ];
+            let compacted = compact(arrays.clone()).expect("compact");
+            assert_eq!(compacted.len(), arrays.len());
+            for (new, old) in compacted.iter().zip(&arrays) {
+                assert_eq!(new.to_data(), old.to_data(), "{i}");
+            }
+            for column in &compacted[..3] {
+                assert_eq!(kept(column), ["low", "medium", "high"], "{i}");
+            }
+            assert_eq!(kept(&compacted[3]), ["high", "low"], "{i}");
+        }
     }
 
     /// Two dictionaries of 100 values with `Int8` keys, no value shared,
@@ -1513,7 +1927,7 @@ mod tests {
             ("struct", structs),
         ] {
             let rows = column.slice(1, 3);
-            let (peak, compacted) = counting::peak_since(|| compact(&rows).expect("compact"));
+            let (peak, compacted) = counting::peak_since(|| compact_one(&rows).expect("compact"));
             assert_eq!(compacted.to_data(), rows.to_data(), "{what}");
             let result = compacted.get_array_memory_size();
             // The old table alone was 64 MB.

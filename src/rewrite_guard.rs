@@ -1541,7 +1541,7 @@ impl PhysicalOptimizerRule for KeepStableSorts {
 /// fetch of 0, and DataFusion 55 panics on it: a `SortExec` with a fetch
 /// plans a TopK, whose heap asserts `k > 0`, and a
 /// `SortPreservingMergeExec` asserts its fetch is not 0. This rule runs
-/// last and gives each such operator no fetch, under a `LocalLimitExec` of
+/// after DataFusion's and gives each such operator no fetch, under a `LocalLimitExec` of
 /// 0 rows. The limit still polls its input once, and a sort without a
 /// fetch reads its whole input before it returns its first batch, so every
 /// key is evaluated, and one that fails raises, as under a TopK of `k > 0`.

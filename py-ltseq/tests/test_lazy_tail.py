@@ -25,7 +25,8 @@ a list's elements and a dictionary's values included (R1-F2); and hundreds
 of chained tails, consecutive or with a filter between them, plan, print
 and read without crashing the interpreter (R1-F3). Round 2 added one: a
 tail of chunks whose dictionaries do not fit one returns them apart
-(R2-F1).
+(R2-F1). Round 3 added one: an ordered dictionary stays ordered and ranks
+its values as before, at the top and nested (R3-F1).
 """
 
 from __future__ import annotations
@@ -332,6 +333,109 @@ def test_chunks_whose_dictionaries_do_not_fit_one_are_returned_apart():
         kept = t.tail(150).filter(lambda r: r.id % 2 == 0)
         assert kept.to_arrow().to_pylist() == [r for r in rows[-150:] if r["id"] % 2 == 0]
         assert t.tail(150).tail(3).to_arrow().column("id").to_pylist() == [197, 198, 199]
+    # On several partitions the filter's rows were merged into one array.
+    with pinned_engine(target_partitions=8, batch_size=7):
+        kept = LTSeq.from_arrow(table).tail(150).filter(lambda r: r.id % 2 == 0)
+        assert kept.to_arrow().to_pylist() == [r for r in rows[-150:] if r["id"] % 2 == 0]
+
+
+RANKS = ["none", "low", "unused", "medium", "high", "top"]
+# Two rows of the lowest rank, outside every tail below; then runs, so that
+# a batch of seven rows holds one rank and the next a lower one.
+RANKED = [0, 0] + [4] * 7 + [1] * 7 + [None, 3, 1, 3, 4, 4, 3]
+
+
+def ranked_table(chunks: str) -> pa.Table:
+    """An ordered dictionary at the top, in a struct and in a list, of
+    RANKED: in one chunk, in chunks of one dictionary, or in chunks that
+    each hold a copy of it."""
+
+    def dictionary(keys: list, ranks: pa.Array) -> pa.DictionaryArray:
+        return pa.DictionaryArray.from_arrays(pa.array(keys, pa.int8()), ranks, ordered=True)
+
+    ranks = pa.array(RANKS)
+    size = len(RANKED) if chunks == "one" else 7
+    parts = []
+    for start in range(0, len(RANKED), size):
+        keys = RANKED[start : start + size]
+        d = dictionary(keys, pa.array(RANKS) if chunks == "copies" else ranks)
+        s = pa.StructArray.from_arrays([d], names=["d"])
+        offsets = pa.array(range(len(keys) + 1), pa.int32())
+        ids = pa.array(range(start, start + len(keys)))
+        nested = pa.ListArray.from_arrays(offsets, d)
+        parts.append(pa.table({"id": ids, "d": d, "s": s, "l": nested}))
+    return pa.concat_tables(parts)
+
+
+def ranked_columns(table: pa.Table) -> dict[str, list[pa.DictionaryArray]]:
+    """The dictionary arrays of each column's chunks, nested ones too."""
+    return {
+        "d": table.column("d").chunks,
+        "s": [chunk.field(0) for chunk in table.column("s").chunks],
+        "l": [chunk.values for chunk in table.column("l").chunks],
+    }
+
+
+@pytest.mark.parametrize("partitions, batch_size", [(1, 7), (8, 7), (1, None), (8, None)])
+@pytest.mark.parametrize("chunks", ["one", "shared", "copies"])
+def test_an_ordered_dictionary_stays_ordered_and_keeps_its_ranking(chunks, partitions, batch_size):
+    """R3-F1: a tail returned an ordered dictionary unordered, and numbered
+    the values kept by their first use, so `low < medium < high` came back
+    as `high, medium, low`; and each batch by itself, so pandas joined
+    `[high]` and `[low]` into a reversed ranking. On several partitions, a
+    filter after the tail returned each value many times over."""
+    table = ranked_table(chunks)
+    rows = table.to_pylist()
+    with pinned_engine(target_partitions=partitions, batch_size=batch_size):
+        t = LTSeq.from_arrow(table)
+        for k in (0, 1, 3, 7, 21, 500):
+            want = rows[-k:] if k else []
+            tail = t.tail(k)
+            for what, result in {
+                "read": tail.to_arrow(),
+                "stream": pa.table(tail),
+                "collect": tail.collect().to_arrow(),
+                "select": tail.select("id", "d", "s", "l").to_arrow(),
+                "filter": tail.filter(lambda r: r.id >= 0).to_arrow(),
+                "tail": tail.filter(lambda r: r.id >= 0).tail(500).to_arrow(),
+                "slice": tail.slice(0, 500).to_arrow(),
+                "rename": tail.rename({"d": "e"}).rename({"e": "d"}).to_arrow(),
+                "derive": tail.derive(z=lambda r: r.id + 1).select("id", "d", "s", "l").to_arrow(),
+            }.items():
+                where = (what, k)
+                assert result.schema == table.schema, where
+                # Arrow's schema equality is asked again of the flag.
+                assert result.schema.field("d").type.ordered, where
+                assert result.schema.field("s").type.field(0).type.ordered, where
+                assert result.schema.field("l").type.value_type.ordered, where
+                assert result.to_pylist() == want, where
+                # The ranks the rows use, in their order, in every chunk.
+                used = {row["d"] for row in want} - {None}
+                for name, arrays in ranked_columns(result).items():
+                    for array in arrays:
+                        assert array.type.ordered, (*where, name)
+                        ranks = array.dictionary.to_pylist()
+                        assert ranks == [r for r in RANKS if r in used], (*where, name)
+                if k:
+                    category = result.column("d").to_pandas().cat
+                    assert category.ordered, where
+                    assert list(category.categories) == [r for r in RANKS if r in used], where
+        # A sort joins its input's dictionaries, which must hold no value twice.
+        after = t.tail(21).sort("id", desc=True).to_arrow()
+        assert after.to_pylist() == rows[-21:][::-1]
+        assert list(after.column("d").to_pandas().cat.categories) == ["low", "medium", "high"]
+
+
+def test_a_tail_of_the_reviewers_ordered_dictionary():
+    """The review's case, and a tail that leaves a category out."""
+    ranks = pa.array(["low", "medium", "high"])
+    d = pa.DictionaryArray.from_arrays(pa.array([0, 2, 1, 0], pa.int8()), ranks, ordered=True)
+    t = LTSeq.from_arrow(pa.table({"d": d}))
+    for k, kept in ((3, ["low", "medium", "high"]), (2, ["low", "medium"]), (1, ["low"])):
+        chunk = t.tail(k).to_arrow().column("d").combine_chunks()
+        assert chunk.type == d.type and chunk.type.ordered
+        assert chunk.dictionary.to_pylist() == kept
+        assert chunk.to_pylist() == d.to_pylist()[-k:]
 
 
 DEEP = textwrap.dedent(
