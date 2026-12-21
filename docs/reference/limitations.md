@@ -55,7 +55,7 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 
 ### head, slice and search_first without a declared order
 
-- **Affects:** `head(n)`, `slice` and `search_first`, alone or after a `filter`. A whole read (`to_arrow()`, `to_pandas()`, the writers) and `tail` have the same cause: they return every row, or the number asked for, but not in file order.
+- **Affects:** `head(n)`, `slice` and `search_first`, alone or after a `filter`. A whole read (`to_arrow()`, `to_pandas()`, the writers) has the same cause: it returns every row, but not in file order. `tail` no longer does: since #582 it reads the table on one partition, as `sort` reads its input, and `test_lazy_tail.py` gets the last rows in row and file order from memory and from Parquet files at every partition count.
 - **Precondition:** a table whose order is not declared (no `sort` or `assume_sorted`), from Parquet, CSV or memory.
 - **Behavior:** the rows returned need not be the first, and two identical calls can return different ones. They are always rows of the table that pass the filter, none twice. What was seen:
   - On one partition, only Parquet is affected. `head` and `slice` on a directory can start at any of its files. After a filter, even on one file, DataFusion's reader can skip a row group the filter matches only in part when later row groups hold enough rows for the limit.

@@ -55,6 +55,10 @@ pub(crate) fn physical_operators(plan: &Arc<dyn ExecutionPlan>) -> Vec<PhysicalO
         for child in node.children() {
             walk(child, depth + 1, out);
         }
+        // A tail's input is planned inside it, not as a child (`ops::tail`).
+        if let Some(tail) = node.downcast_ref::<crate::ops::tail::TailExec>() {
+            walk(tail.input(), depth + 1, out);
+        }
     }
     let mut out = Vec::new();
     walk(plan, 0, &mut out);

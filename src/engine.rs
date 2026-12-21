@@ -306,9 +306,9 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
 ///
 /// DataFusion 55's `EnsureRequirements` pushes an order requirement down
 /// through a `GlobalLimitExec` with a fetch, and gives the operator below it
-/// the limit's fetch without its offset. `sort("a").tail(5).sort("a", "b")`
-/// then kept the first 5 rows by `(a, b)` beneath the limit, which skipped
-/// all of them; above a slice of a table with no declared order, any sort
+/// the limit's fetch without its offset. `sort("a").tail(5).sort("a", "b")`,
+/// when `tail` was a slice (before #582), then kept the first 5 rows by
+/// `(a, b)` beneath the limit, which skipped all of them; above a slice of a table with no declared order, any sort
 /// did the same. A window's sort and the kernels' own sorts after a slice
 /// lost rows the same way. `EnsureRequirements` does not push a
 /// requirement that carries a fetch through an operator that drops rows, so

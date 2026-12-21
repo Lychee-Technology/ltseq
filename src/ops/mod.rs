@@ -8,6 +8,7 @@
 //! - **window**: Window functions for derived columns
 //! - **io**: File I/O operations (CSV writing, etc.)
 //! - **sort**: Sort operations
+//! - **tail**: `tail(n)`, a plan that reads its input once
 //! - **grouping**: Consecutive group identification, first/last row selection
 //! - **join**: Cross-table join operations
 //! - **lookup**: The join of `lookup()`, which checks the target's key
@@ -64,3 +65,4 @@ pub(crate) mod lookup;
 pub(crate) mod mutation;
 pub(crate) mod pivot;
 pub(crate) mod sort;
+pub(crate) mod tail;
