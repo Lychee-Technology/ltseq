@@ -792,6 +792,11 @@ impl Held {
 /// `rows` of `array`, in ascending order and none of them twice, in new
 /// buffers but for what [`owned`] lists as shared. An error where that could
 /// take more memory than `array` does.
+///
+/// `take` reserves room for lists of the average length in `array`, so one
+/// short list beside a long one that is not taken got half the long one's
+/// memory, for as long as the result lived. It sees only the range that
+/// `rows` span, and what it reserved and did not use is given back.
 fn copied(array: &ArrayRef, rows: &ScalarBuffer<u64>) -> Result<ArrayRef, ArrowError> {
     if can_multiply(array.data_type(), false) {
         return Err(ArrowError::NotYetImplemented(format!(
@@ -799,7 +804,14 @@ fn copied(array: &ArrayRef, rows: &ScalarBuffer<u64>) -> Result<ArrayRef, ArrowE
             array.data_type()
         )));
     }
-    taken(array, rows, None)
+    let (Some(&first), Some(&last)) = (rows.first(), rows.last()) else {
+        return taken(array, rows, None);
+    };
+    let spanned = array.slice(first as usize, (last - first + 1) as usize);
+    let rows = rows.iter().map(|row| row - first).collect();
+    let mut copy = taken(&spanned, &rows, None)?;
+    copy.shrink_to_fit();
+    Ok(copy)
 }
 
 /// Whether Arrow's kernels can write a value of this type several times
@@ -1139,8 +1151,9 @@ mod tests {
     use super::*;
     use crate::engine::{session_context_with, LayoutOverrides, RUNTIME};
     use crate::metadata::SortSpec;
-    use datafusion::arrow::array::{Array, Int64Array};
-    use datafusion::arrow::datatypes::{DataType, Field, Schema};
+    use datafusion::arrow::array::{Array, Int64Array, ListArray};
+    use datafusion::arrow::buffer::OffsetBuffer;
+    use datafusion::arrow::datatypes::{DataType, Field, Int32Type, Schema};
     use datafusion::catalog::streaming::StreamingTable;
     use datafusion::physical_plan::streaming::PartitionStream;
     use datafusion::prelude::{col, lit, SessionContext};
@@ -1435,6 +1448,45 @@ mod tests {
             "{}",
             out[0].get_array_memory_size()
         );
+    }
+
+    /// `take` reserves memory for lists of the average length, and the
+    /// length of a buffer does not show what it has reserved: one short list
+    /// beside one of a million numbers got 4 MB for as long as it lived.
+    #[test]
+    fn a_short_list_holds_no_memory_for_a_long_one_beside_it() {
+        const LONG: i32 = 1_000_000;
+        // Lists of 1, LONG and 1 numbers.
+        let numbers = Int64Array::from(vec![7; LONG as usize + 2]);
+        let offsets = OffsetBuffer::new(vec![0, 1, LONG + 1, LONG + 2].into());
+        let field = Arc::new(Field::new_list_field(DataType::Int64, true));
+        let lists: ArrayRef = Arc::new(ListArray::new(field, offsets, Arc::new(numbers), None));
+        let dictionary = |keys: Vec<i32>| -> ArrayRef {
+            let keys = PrimitiveArray::<Int32Type>::from(keys);
+            Arc::new(DictionaryArray::new(keys, Arc::clone(&lists)))
+        };
+        let ends = PrimitiveArray::<Int32Type>::from(vec![10, 20, 21]);
+        let runs: ArrayRef = Arc::new(RunArray::try_new(&ends, &lists).unwrap());
+        let field = Field::new("l", lists.data_type().clone(), true);
+        let structs: ArrayRef = Arc::new(StructArray::new(
+            vec![field].into(),
+            vec![Arc::clone(&lists)],
+            Some(vec![true, false, true].into()),
+        ));
+        for (name, column) in [
+            ("runs", runs.slice(20, 1)),
+            ("dictionary", dictionary(vec![2])),
+            // The values used are not next to each other.
+            ("dictionary, both ends", dictionary(vec![0, 2])),
+            ("list", lists.slice(2, 1)),
+            ("struct, NULL over the long list", structs.slice(1, 2)),
+        ] {
+            let rows = column.len();
+            let out = owned(vec![Arc::clone(&column)], rows, false);
+            assert_eq!(&out[0], &column, "{name}");
+            let held = Held::by(&out).bytes;
+            assert!(held < 1024, "{name}: {held} bytes for {rows} rows");
+        }
     }
 
     /// Views that overlap, repeat, touch and nest, over buffers too small
