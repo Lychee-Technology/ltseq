@@ -644,12 +644,16 @@ def hidden(kind) -> pa.Array:
         child = pa.array([LONG, "y" * 8 * n])
     else:
         child = pa.ListArray.from_arrays([0, 1, n], pa.array(np.arange(n)))
+    if kind == "list, itself NULL":
+        return pa.ListArray.from_arrays([0, 1, n], child.values, mask=mask)
     if kind == "list, two structs up":
         child = pa.StructArray.from_arrays([child], ["inner"])
     return pa.StructArray.from_arrays([child], ["x"], mask=mask)
 
 
-@pytest.mark.parametrize("kind", ["list", "string", "list, two structs up", "string view"])
+@pytest.mark.parametrize(
+    "kind", ["list", "list, itself NULL", "list, two structs up", "string", "string view"]
+)
 def test_what_a_null_hides_is_not_copied(kind):
     """A NULL struct over a valid list of a million numbers came back with
     a copy of the list: 8 MB for one NULL."""
