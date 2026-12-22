@@ -45,7 +45,7 @@
 //! (`stack::guarded`), as deep expressions do (#335); reading one reads the
 //! other in a task of its own ([`TailExec::execute`]).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -635,8 +635,8 @@ impl Suffix {
     /// dictionaries of 100 values with `Int8` keys each hold a valid batch,
     /// and their 200 values do not fit one dictionary (R2-F1). The batches
     /// the tail returns are those the input returned, cut to `batch_size`.
-    /// What several of them share is dropped or copied for the whole column
-    /// at once ([`drop_unused`]), so that no batch gets a copy of its own.
+    /// They are copied a column at a time, because the batches of one can
+    /// share what they hold.
     fn finish(
         mut self,
         schema: &SchemaRef,
@@ -669,7 +669,7 @@ impl Suffix {
                 let len = step.min(rows - start);
                 for (pieces, column) in columns.iter_mut().zip(layout) {
                     pieces.push(match column {
-                        Some(j) => owned(batch.column(*j), start, len),
+                        Some(j) => batch.column(*j).slice(start, len),
                         None => Arc::new(UInt64Array::from_iter_values(
                             position as u64..(position + len) as u64,
                         )),
@@ -680,10 +680,11 @@ impl Suffix {
                 position += len;
             }
         }
-        for (pieces, ordered) in columns.iter_mut().zip(ordered) {
-            drop_unused(pieces, total, ordered);
-        }
-        let mut columns: Vec<_> = columns.into_iter().map(Vec::into_iter).collect();
+        let mut columns: Vec<_> = columns
+            .into_iter()
+            .zip(ordered)
+            .map(|(pieces, ordered)| owned(pieces, total, ordered).into_iter())
+            .collect();
         lengths
             .into_iter()
             .map(|len| {
@@ -699,8 +700,9 @@ impl Suffix {
     }
 }
 
-/// `len` rows of `column` from `start`, copied out of the buffers of the
-/// batch they came in, so that a short tail does not keep its input alive.
+/// The `pieces` of a column, slices of the input's batches with `rows` rows
+/// in all, copied out of the batches' buffers, so that a short tail does not
+/// keep its input alive.
 ///
 /// `take` copies fixed-width values, strings, lists and structs. A view,
 /// dictionary or run-end encoded column still shares its bytes or values,
@@ -711,18 +713,85 @@ impl Suffix {
 /// renumbering ordered ones without changing how their chunks rank together,
 /// and the contract decodes dictionary columns anyway (§6.2, M18).
 ///
-/// No two batches are joined: their dictionaries may not fit one key type.
-/// Copying only saves memory, so a column that a copy could make larger
-/// ([`can_multiply`]) or that a kernel refuses is returned as the slice it
-/// is, which holds no more than its input.
-fn owned(column: &ArrayRef, start: usize, len: usize) -> ArrayRef {
-    let rows = (start as u64..(start + len) as u64).collect();
-    copied(column, &rows).unwrap_or_else(|_| column.slice(start, len))
+/// Copying only saves memory, so a piece that a copy could make larger
+/// ([`can_multiply`]) or that a kernel refuses stays the slice it is, and so
+/// does the whole column when its copies take more memory than the slices
+/// keep alive. Pieces are copied apart, while the input can hold once what
+/// several of them have: a table that repeats a chunk, or dictionaries whose
+/// values are overlapping slices of one array.
+fn owned(pieces: Vec<ArrayRef>, rows: usize, ordered: bool) -> Vec<ArrayRef> {
+    let input = Held::by(&pieces).bytes;
+    let mut held = Held::default();
+    let mut copies = Vec::with_capacity(pieces.len());
+    for piece in &pieces {
+        let all = (0..piece.len() as u64).collect();
+        let copy = copied(piece, &all).unwrap_or_else(|_| Arc::clone(piece));
+        held.add(&copy.to_data());
+        // The copies can share up to `input` bytes with the slices, some of
+        // which `drop_unused` drops; past twice that, what is new in them is
+        // more than the slices hold, and no more of it is made.
+        if held.bytes > 2 * input {
+            return pieces;
+        }
+        copies.push(copy);
+    }
+    drop_unused(&mut copies, rows, ordered, input);
+    if Held::by(&copies).bytes > input {
+        return pieces;
+    }
+    copies
 }
 
-/// `rows` of `array`, none of them more than once, in new buffers but for
-/// what [`owned`] lists as shared. An error where that could take more
-/// memory than `array` does.
+/// The memory some arrays keep alive: whole allocations, as disjoint ranges
+/// of addresses from start to end, so what they share counts once.
+#[derive(Default)]
+struct Held {
+    ranges: BTreeMap<usize, usize>,
+    bytes: usize,
+}
+
+impl Held {
+    fn by(arrays: &[ArrayRef]) -> Self {
+        let mut held = Held::default();
+        for array in arrays {
+            held.add(&array.to_data());
+        }
+        held
+    }
+
+    fn add(&mut self, data: &ArrayData) {
+        let nulls = data.nulls().map(|nulls| nulls.buffer());
+        for buffer in data.buffers().iter().chain(nulls) {
+            let mut start = buffer.data_ptr().as_ptr() as usize;
+            let mut end = start + buffer.capacity();
+            // Pieces of one batch have its buffers in common, and a view
+            // column can have a thousand.
+            let before = self.ranges.range(..=start).next_back();
+            if before.is_some_and(|(_, &to)| to >= end) {
+                continue;
+            }
+            // Join it with every range it touches, the last of them first.
+            while let Some((&from, &to)) = self.ranges.range(..=end).next_back() {
+                if to < start {
+                    break;
+                }
+                self.ranges.remove(&from);
+                self.bytes -= to - from;
+                start = start.min(from);
+                end = end.max(to);
+            }
+            self.ranges.insert(start, end);
+            self.bytes += end - start;
+        }
+        for child in data.child_data() {
+            self.add(child);
+        }
+    }
+}
+
+/// `rows` of `array`, in ascending order and none of them twice, in new
+/// buffers but for what [`owned`] lists as shared. An error where that could
+/// take more memory than `array` does.
 fn copied(array: &ArrayRef, rows: &ScalarBuffer<u64>) -> Result<ArrayRef, ArrowError> {
     if can_multiply(array.data_type(), false) {
         return Err(ArrowError::NotYetImplemented(format!(
@@ -827,8 +896,10 @@ fn taken(
 /// one ([`owned`]).
 ///
 /// It looks at the whole column, because pieces share: 128 one-row pieces
-/// of one long string would each get a copy of it.
-fn drop_unused(pieces: &mut [ArrayRef], rows: usize, ordered: bool) {
+/// of one long string would each get a copy of it. Values arrays that are
+/// different slices of one array are still copied apart, and it stops when
+/// the copies take more than `most` bytes; [`owned`] then drops them all.
+fn drop_unused(pieces: &mut [ArrayRef], rows: usize, ordered: bool, most: usize) {
     /// The most bytes in one buffer of views, whose offsets are `i32`.
     const LARGEST: usize = i32::MAX as usize;
 
@@ -848,14 +919,19 @@ fn drop_unused(pieces: &mut [ArrayRef], rows: usize, ordered: bool) {
             sharing.entry(storage).or_default().push(i);
         }
     }
+    let mut held = Held::default();
     for members in sharing.into_values() {
         let encoded: Vec<ArrayRef> = members.iter().map(|&i| Arc::clone(&pieces[i])).collect();
         // Dropping values only saves memory, so those a kernel refuses to
         // copy stay whole.
         if let Ok(short) = with_used_values(&encoded) {
             for (i, piece) in members.into_iter().zip(short) {
+                held.add(&encoded_values(&piece).to_data());
                 pieces[i] = piece;
             }
+        }
+        if held.bytes > most {
+            return;
         }
     }
 }

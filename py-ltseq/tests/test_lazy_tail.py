@@ -648,6 +648,74 @@ def test_what_the_rows_share_is_not_copied_for_each_batch(column, lengths):
     assert result.get_total_buffer_size() < 2 * len(SHARED)
 
 
+def windows(encoded, count) -> list[pa.Array]:
+    """One row each, all of the long string at 128 of one array of strings,
+    each through its own slice of that array."""
+    values = pa.array([""] * 128 + [SHARED] + [""] * 128)
+    ends = pa.array(range(1, 130), pa.int32())
+    if encoded == "runs":
+        return [
+            pa.RunEndEncodedArray.from_arrays(ends, values.slice(i, 129)).slice(128 - i, 1)
+            for i in range(count)
+        ]
+    return [dictionary([128 - i], values.slice(i, 129), key_type=pa.int32()) for i in range(count)]
+
+
+def same_bytes(count) -> list[pa.Array]:
+    """Dictionaries that have only the bytes of their strings in common."""
+    data = pa.py_buffer(SHARED.encode())
+    offsets = np.array([0] * 200 + [len(SHARED)], np.int32)
+
+    def values(offsets):
+        return pa.StringArray.from_buffers(200, offsets, data)
+
+    return [
+        dictionary([199], values(pa.py_buffer(offsets.copy())), key_type=pa.int16())
+        for _ in range(count)
+    ]
+
+
+# Chunks that share what they hold, though each is an array of its own.
+OVERLAPPING = {
+    "dictionaries over slices of one array": lambda n: windows("dictionaries", n),
+    "runs over slices of one array": lambda n: windows("runs", n),
+    "dictionaries over the same bytes": same_bytes,
+    "one string": lambda n: [pa.array([SHARED])] * n,
+    "one fixed-size binary": lambda n: [pa.array([SHARED.encode()], pa.binary(len(SHARED)))] * n,
+    "one list": lambda n: [pa.array([[0] * 40_000])] * n,
+}
+
+
+@pytest.mark.parametrize("count", [16, 100])
+@pytest.mark.parametrize("name", OVERLAPPING)
+def test_chunks_that_share_storage_are_not_copied_apart(name, count):
+    """100 slices of one 256 KB array of dictionary values, or a table that
+    repeats a chunk, came back with 100 copies of it."""
+    column = pa.chunked_array(OVERLAPPING[name](count))
+    table = pa.table({"c": column})
+    with pinned_engine(target_partitions=1, batch_size=8192):
+        result = LTSeq.from_arrow(table).tail(count).to_arrow()
+    result.validate(full=True)
+    assert result.schema == table.schema
+    assert result["c"].to_pylist() == column.to_pylist()
+    # Each chunk of the result adds a few hundred bytes: its offsets.
+    assert result.get_total_buffer_size() < table.get_total_buffer_size() + 1024 * count
+
+
+def test_chunks_that_share_storage_still_drop_what_no_row_uses():
+    """A copy per chunk is fine while together they are smaller than what
+    they share: here, a dictionary with 8 MB no row uses, in slices and whole."""
+    values = pa.array([f"the value {i}" for i in range(200)] + ["y" * 8_000_000])
+    parts = [dictionary([i, 0, None], values.slice(i), key_type=pa.int16()) for i in range(40)]
+    for chunks in (parts, [parts[0]] * 40):
+        column = pa.chunked_array(chunks)
+        with pinned_engine(target_partitions=1, batch_size=8192):
+            result = LTSeq.from_arrow(pa.table({"c": column})).tail(100).to_arrow()
+        result.validate(full=True)
+        assert result["c"].to_pylist() == column.to_pylist()[-100:]
+        assert result.get_total_buffer_size() < 65_536
+
+
 def test_batches_share_their_own_dictionary_only():
     """Two int8 dictionaries of 128 values that alternate between batches:
     each keeps its own values, once, and the 200 used need no common key."""
