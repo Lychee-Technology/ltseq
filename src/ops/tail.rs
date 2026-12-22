@@ -54,15 +54,15 @@ use std::task::{Context, Poll};
 
 use async_trait::async_trait;
 use datafusion::arrow::array::{
-    downcast_dictionary_array, Array, ArrayData, ArrayRef, AsArray, DictionaryArray,
-    GenericByteViewArray, GenericByteViewBuilder, RecordBatch, RecordBatchOptions, StructArray,
-    UInt64Array,
+    downcast_dictionary_array, downcast_run_array, make_view, Array, ArrayData, ArrayRef, AsArray,
+    DictionaryArray, GenericByteViewArray, PrimitiveArray, RecordBatch, RecordBatchOptions,
+    RunArray, StructArray, UInt64Array, MAX_INLINE_VIEW_LEN,
 };
-use datafusion::arrow::buffer::{NullBuffer, ScalarBuffer};
+use datafusion::arrow::buffer::{Buffer, NullBuffer, ScalarBuffer};
 use datafusion::arrow::compute::take;
 use datafusion::arrow::datatypes::{
-    ArrowDictionaryKeyType, ArrowNativeType, BinaryViewType, ByteViewType, DataType, Field, Schema,
-    SchemaRef, StringViewType,
+    ArrowDictionaryKeyType, ArrowNativeType, BinaryViewType, ByteViewType, DataType, Field,
+    RunEndIndexType, Schema, SchemaRef, StringViewType, UnionMode,
 };
 use datafusion::arrow::error::ArrowError;
 use datafusion::catalog::{Session, TableProvider};
@@ -702,21 +702,66 @@ impl Suffix {
 /// `len` rows of `column` from `start`, copied out of the buffers of the
 /// batch they came in, so that a short tail does not keep its input alive.
 ///
-/// `take` copies fixed-width values, strings, lists and structs. A view or
-/// dictionary column still shares its bytes or values, which
-/// [`drop_unused`] deals with. Below the top level the copy shares what a
-/// slice shares: the values of an ordered or nested dictionary, the child of
-/// a list view and the bytes of a nested view. #582 counts these as batch
-/// overhead. Dropping the unused values of every dictionary would mean
+/// `take` copies fixed-width values, strings, lists and structs. A view,
+/// dictionary or run-end encoded column still shares its bytes or values,
+/// which [`drop_unused`] deals with. Below the top level the copy shares
+/// what a slice shares: the values of an ordered or nested dictionary, the
+/// child of a list view and the bytes of a nested view. #582 counts these as
+/// batch overhead. Dropping the unused values of every dictionary would mean
 /// renumbering ordered ones without changing how their chunks rank together,
 /// and the contract decodes dictionary columns anyway (§6.2, M18).
 ///
 /// No two batches are joined: their dictionaries may not fit one key type.
-/// Copying only saves memory, so a column a kernel refuses is returned as
-/// the slice it is.
+/// Copying only saves memory, so a column that a copy could make larger
+/// ([`can_multiply`]) or that a kernel refuses is returned as the slice it
+/// is, which holds no more than its input.
 fn owned(column: &ArrayRef, start: usize, len: usize) -> ArrayRef {
     let rows = (start as u64..(start + len) as u64).collect();
-    copied(column, &rows, None).unwrap_or_else(|_| column.slice(start, len))
+    copied(column, &rows).unwrap_or_else(|_| column.slice(start, len))
+}
+
+/// `rows` of `array`, none of them more than once, in new buffers but for
+/// what [`owned`] lists as shared. An error where that could take more
+/// memory than `array` does.
+fn copied(array: &ArrayRef, rows: &ScalarBuffer<u64>) -> Result<ArrayRef, ArrowError> {
+    if can_multiply(array.data_type(), false) {
+        return Err(ArrowError::NotYetImplemented(format!(
+            "copying rows of {} without repeating what they share",
+            array.data_type()
+        )));
+    }
+    taken(array, rows, None)
+}
+
+/// Whether Arrow's kernels can write a value of this type several times
+/// where the input holds it once; `in_list` below any kind of list.
+///
+/// - A run's value is copied for each list that has a part of the run. (A
+///   run-end encoded column is one run or more per batch, so
+///   [`drop_unused`] copies its values for all batches at once.)
+/// - Rows of a dense union may share an offset, and each gets a copy.
+/// - A union has no NULLs, so a NULL fixed-size list over a sparse one
+///   copies the first value of the children it does not select, per NULL.
+/// - The elements of a list are copied range by range, so list views in a
+///   list copy their ranges, which can overlap, once each (#586).
+fn can_multiply(data_type: &DataType, in_list: bool) -> bool {
+    match data_type {
+        DataType::RunEndEncoded(_, _) | DataType::Union(_, UnionMode::Dense) => true,
+        DataType::Union(fields, UnionMode::Sparse) => {
+            in_list
+                || fields
+                    .iter()
+                    .any(|(_, f)| can_multiply(f.data_type(), false))
+        }
+        DataType::ListView(_) | DataType::LargeListView(_) => in_list,
+        DataType::List(field)
+        | DataType::LargeList(field)
+        | DataType::FixedSizeList(field, _)
+        | DataType::Map(field, _) => can_multiply(field.data_type(), true),
+        DataType::Struct(fields) => fields.iter().any(|f| can_multiply(f.data_type(), in_list)),
+        // A dictionary's values are shared, not copied.
+        _ => false,
+    }
 }
 
 /// `rows` of `array`, NULL where `hidden` is: the NULLs of the structs
@@ -726,8 +771,8 @@ fn owned(column: &ArrayRef, start: usize, len: usize) -> ArrayRef {
 /// struct's NULLs, so one NULL struct over a long list copied the list,
 /// which nobody can read. Here a struct's NULLs reach its children first.
 /// Only structs do this: what a NULL hides inside a list is copied with the
-/// list's elements, and list views in a list copy their range each (#586).
-fn copied(
+/// list's elements, once.
+fn taken(
     array: &ArrayRef,
     rows: &ScalarBuffer<u64>,
     hidden: Option<&NullBuffer>,
@@ -742,7 +787,7 @@ fn copied(
                 .as_struct()
                 .columns()
                 .iter()
-                .map(|child| copied(child, rows, nulls.as_ref()))
+                .map(|child| taken(child, rows, nulls.as_ref()))
                 .collect::<Result<_, _>>()?;
             Ok(Arc::new(StructArray::try_new(
                 fields.clone(),
@@ -750,50 +795,51 @@ fn copied(
                 nulls,
             )?))
         }
-        // These have no NULLs of their own. For a NULL index `take` looks
+        // A union has no NULLs of its own. For a NULL index `take` looks
         // for a child that can hold one, fails without one, and copies the
         // first row of a sparse union's other children, once per NULL.
-        DataType::Union(_, _) | DataType::RunEndEncoded(_, _) => {
-            take(array, &UInt64Array::new(rows.clone(), None), None)
-        }
+        DataType::Union(_, _) => take(array, &UInt64Array::new(rows.clone(), None), None),
         _ => take(array, &UInt64Array::new(rows.clone(), nulls), None),
     }
 }
 
 /// Drops what no row of a column uses from the storage its `pieces` share:
-/// the bytes of a view column, and the values of a dictionary column that
-/// has more of them than the tail has `rows`. A shorter dictionary stays as
-/// it is, and so does an `ordered` one ([`owned`]).
+/// the bytes of a view column, the values of a run-end encoded one, and
+/// those of a dictionary column that has more of them than the tail has
+/// `rows`. A shorter dictionary stays as it is, and so does an `ordered`
+/// one ([`owned`]).
 ///
 /// It looks at the whole column, because pieces share: 128 one-row pieces
 /// of one long string would each get a copy of it.
 fn drop_unused(pieces: &mut [ArrayRef], rows: usize, ordered: bool) {
-    match pieces.first().map(|piece| piece.data_type()) {
-        Some(DataType::Utf8View) => drop_unused_bytes::<StringViewType>(pieces),
-        Some(DataType::BinaryView) => drop_unused_bytes::<BinaryViewType>(pieces),
-        Some(DataType::Dictionary(_, _)) if !ordered => {
-            let mut sharing: HashMap<Vec<usize>, Vec<usize>> = HashMap::new();
-            for (i, piece) in pieces.iter().enumerate() {
-                let values = piece.as_any_dictionary().values();
-                if values.len() > rows {
-                    let mut storage = Vec::new();
-                    addresses(&values.to_data(), &mut storage);
-                    sharing.entry(storage).or_default().push(i);
-                }
-            }
-            for members in sharing.into_values() {
-                let dictionaries: Vec<ArrayRef> =
-                    members.iter().map(|&i| Arc::clone(&pieces[i])).collect();
-                // Dropping values only saves memory, so a dictionary a
-                // kernel refuses stays whole.
-                if let Ok(short) = with_used_values(&dictionaries) {
-                    for (i, piece) in members.into_iter().zip(short) {
-                        pieces[i] = piece;
-                    }
-                }
+    /// The most bytes in one buffer of views, whose offsets are `i32`.
+    const LARGEST: usize = i32::MAX as usize;
+
+    let longest_kept = match pieces.first().map(|piece| piece.data_type()) {
+        Some(DataType::Utf8View) => return drop_unused_bytes::<StringViewType>(pieces, LARGEST),
+        Some(DataType::BinaryView) => return drop_unused_bytes::<BinaryViewType>(pieces, LARGEST),
+        Some(DataType::Dictionary(_, _)) if !ordered => rows,
+        Some(DataType::RunEndEncoded(_, _)) => 0,
+        _ => return,
+    };
+    let mut sharing: HashMap<Vec<usize>, Vec<usize>> = HashMap::new();
+    for (i, piece) in pieces.iter().enumerate() {
+        let values = encoded_values(piece);
+        if values.len() > longest_kept {
+            let mut storage = Vec::new();
+            addresses(&values.to_data(), &mut storage);
+            sharing.entry(storage).or_default().push(i);
+        }
+    }
+    for members in sharing.into_values() {
+        let encoded: Vec<ArrayRef> = members.iter().map(|&i| Arc::clone(&pieces[i])).collect();
+        // Dropping values only saves memory, so those a kernel refuses to
+        // copy stay whole.
+        if let Ok(short) = with_used_values(&encoded) {
+            for (i, piece) in members.into_iter().zip(short) {
+                pieces[i] = piece;
             }
         }
-        _ => {}
     }
 }
 
@@ -811,14 +857,23 @@ fn addresses(data: &ArrayData, out: &mut Vec<usize>) {
     }
 }
 
-/// `dictionaries`, which share their values, over one array of the values
-/// that any of them uses, in the order they had.
+/// The values a dictionary or run-end encoded `array`'s rows refer to.
+fn encoded_values(array: &ArrayRef) -> &ArrayRef {
+    downcast_run_array! {
+        array => { array.values() }
+        _ => array.as_any_dictionary().values()
+    }
+}
+
+/// `arrays`, dictionaries or run-end encoded arrays which share their
+/// values, over one array of the values that any of them uses, in the order
+/// they had.
 ///
-/// The values used are gathered from the keys. Arrow's
+/// The values used are gathered from the keys or runs. Arrow's
 /// `garbage_collect_dictionary` allocates a key for every value there is,
 /// used or not: 800 MB for one row of a dictionary of 100 million. The keys
 /// fit their type again, as no key grows.
-fn with_used_values(dictionaries: &[ArrayRef]) -> Result<Vec<ArrayRef>, ArrowError> {
+fn with_used_values(arrays: &[ArrayRef]) -> Result<Vec<ArrayRef>, ArrowError> {
     fn renumbered<K: ArrowDictionaryKeyType>(
         dictionary: &DictionaryArray<K>,
         used: &[u64],
@@ -834,68 +889,155 @@ fn with_used_values(dictionaries: &[ArrayRef]) -> Result<Vec<ArrayRef>, ArrowErr
         )?))
     }
 
+    /// `runs`, whose first value is `values`' value `first`. Built from its
+    /// type, whose fields can have other names than `RunArray::try_new`'s.
+    fn rebased<R: RunEndIndexType>(
+        runs: &RunArray<R>,
+        first: usize,
+        values: &ArrayRef,
+    ) -> Result<ArrayRef, ArrowError> {
+        let ends = PrimitiveArray::<R>::from_iter_values(runs.run_ends().sliced_values());
+        let values = values.slice(first, ends.len());
+        let data = ArrayData::builder(runs.data_type().clone())
+            .len(runs.len())
+            .add_child_data(ends.into_data())
+            .add_child_data(values.into_data())
+            .build()?;
+        Ok(Arc::new(RunArray::<R>::from(data)))
+    }
+
     let mut used: Vec<u64> = Vec::new();
-    for dictionary in dictionaries {
-        downcast_dictionary_array! {
-            dictionary => {
-                used.extend(dictionary.keys().iter().flatten().map(|key| key.as_usize() as u64))
+    for array in arrays {
+        downcast_run_array! {
+            array => {
+                used.extend(
+                    array.get_start_physical_index() as u64
+                        ..=array.get_end_physical_index() as u64,
+                )
             }
-            _ => unreachable!("called for dictionaries")
+            _ => downcast_dictionary_array! {
+                array => {
+                    used.extend(array.keys().iter().flatten().map(|key| key.as_usize() as u64))
+                }
+                _ => unreachable!("called for encoded arrays")
+            }
         }
     }
     used.sort_unstable();
     used.dedup();
     let used = ScalarBuffer::from(used);
-    let Some(first) = dictionaries.first() else {
+    let Some(first) = arrays.first() else {
         return Ok(Vec::new());
     };
-    let values = copied(first.as_any_dictionary().values(), &used, None)?;
-    dictionaries
+    let values = copied(encoded_values(first), &used)?;
+    arrays
         .iter()
-        .map(|dictionary| {
-            downcast_dictionary_array! {
-                dictionary => { renumbered(dictionary, &used, &values) }
-                _ => unreachable!("called for dictionaries")
+        .map(|array| {
+            downcast_run_array! {
+                array => {
+                    let first = array.get_start_physical_index() as u64;
+                    rebased(array, used.partition_point(|&value| value < first), &values)
+                }
+                _ => downcast_dictionary_array! {
+                    array => { renumbered(array, &used, &values) }
+                    _ => unreachable!("called for encoded arrays")
+                }
             }
         })
         .collect()
 }
 
-/// Copies the bytes the rows of a view column can read, unless that takes
-/// as much memory as the buffers they are in: views can share bytes, and a
-/// copy has them once per view. (Arrow's `gc` copies them regardless, and a
-/// NULL's as well.)
-fn drop_unused_bytes<T: ByteViewType>(pieces: &mut [ArrayRef]) {
-    /// The bytes `array`'s rows have in its buffers; short values are in
-    /// the views themselves.
-    fn used<T: ByteViewType>(array: &GenericByteViewArray<T>) -> usize {
-        let lengths = array.iter().flatten().map(|value| {
-            let bytes: &[u8] = value.as_ref();
-            bytes.len()
-        });
-        lengths.filter(|&len| len > 12).sum()
+/// Copies the bytes the rows of a view column can read, each byte once
+/// however many views have it, into buffers of at most `largest` bytes, and
+/// points the views at the copies. (A longer value has a buffer of its own.)
+///
+/// Two views can have the same bytes or overlap, in one batch or in two, so
+/// the ranges they cover are copied in the order of their addresses, each
+/// from where the last one ended. (Arrow's `gc` copies a range once per
+/// view, and a NULL's as well.)
+fn drop_unused_bytes<T: ByteViewType>(pieces: &mut [ArrayRef], largest: usize) {
+    /// Bytes copied together: where they were and where they are now.
+    struct Copied {
+        address: usize,
+        buffer: usize,
+        offset: usize,
     }
 
-    let mut held: HashMap<usize, usize> = HashMap::new();
-    let mut read = 0;
-    for piece in pieces.iter() {
-        let array = piece.as_byte_view::<T>();
-        for buffer in array.data_buffers().iter() {
-            held.insert(buffer.as_ptr() as usize, buffer.len());
+    /// Whether a value is in a buffer; a short one is in its view.
+    fn buffered(value: &[u8]) -> bool {
+        value.len() > MAX_INLINE_VIEW_LEN as usize
+    }
+
+    let mut ranges: Vec<&[u8]> = pieces
+        .iter()
+        .flat_map(|piece| piece.as_byte_view::<T>().iter().flatten())
+        .map(|value| value.as_ref())
+        .filter(|value: &&[u8]| buffered(value))
+        .collect();
+    ranges.sort_unstable_by_key(|range| (range.as_ptr() as usize, range.len()));
+
+    let mut buffers: Vec<Vec<u8>> = Vec::new();
+    let mut copies: Vec<Copied> = Vec::new();
+    // The address after the last byte copied.
+    let mut end = 0;
+    for range in ranges {
+        let address = range.as_ptr() as usize;
+        if address <= end {
+            let fresh = &range[(end - address).min(range.len())..];
+            if let Some(buffer) = buffers.last_mut() {
+                if fresh.is_empty() || buffer.len() + fresh.len() <= largest {
+                    buffer.extend_from_slice(fresh);
+                    end += fresh.len();
+                    continue;
+                }
+            }
         }
-        read += used(array);
+        if buffers
+            .last()
+            .is_none_or(|buffer| buffer.len() + range.len() > largest)
+        {
+            buffers.push(Vec::new());
+        }
+        let last = buffers.len() - 1;
+        copies.push(Copied {
+            address,
+            buffer: last,
+            offset: buffers[last].len(),
+        });
+        buffers[last].extend_from_slice(range);
+        end = address + range.len();
     }
-    if read >= held.into_values().sum() {
-        return;
-    }
+
+    let buffers: Arc<[Buffer]> = buffers
+        .into_iter()
+        .map(|mut buffer| {
+            buffer.shrink_to_fit();
+            Buffer::from_vec(buffer)
+        })
+        .collect();
+    let moved = |value: &[u8]| {
+        if !buffered(value) {
+            return make_view(value, 0, 0);
+        }
+        let address = value.as_ptr() as usize;
+        let copy = &copies[copies.partition_point(|copy| copy.address <= address) - 1];
+        let offset = copy.offset + (address - copy.address);
+        make_view(value, copy.buffer as u32, offset as u32)
+    };
     for piece in pieces {
         let array = piece.as_byte_view::<T>();
-        // One buffer of the size needed; a buffer's offsets are `i32`.
-        let size = used(array).clamp(1, i32::MAX as usize) as u32;
-        let mut copy =
-            GenericByteViewBuilder::<T>::with_capacity(array.len()).with_fixed_block_size(size);
-        copy.extend(array.iter());
-        *piece = Arc::new(copy.finish());
+        let views: ScalarBuffer<u128> = array
+            .iter()
+            .map(|value| value.map_or(0, |value| moved(value.as_ref())))
+            .collect();
+        let nulls = array.nulls().cloned();
+        // SAFETY: each view is made from a valid value of `T` and is that
+        // value inline or the place its bytes were copied to, and there is
+        // one per row. Checking it (`try_new`) reads each value in full, so
+        // bytes that many views share would be read once per view.
+        *piece = Arc::new(unsafe {
+            GenericByteViewArray::<T>::new_unchecked(views, Arc::clone(&buffers), nulls)
+        });
     }
 }
 
@@ -1200,6 +1342,75 @@ mod tests {
             "{}",
             out[0].get_array_memory_size()
         );
+    }
+
+    /// Views that overlap, repeat, touch and nest, over buffers too small
+    /// for all they cover, so that some ranges start a buffer in the middle
+    /// of what they share.
+    #[test]
+    fn views_keep_their_values_when_their_bytes_fill_several_buffers() {
+        let text: String = (0..400)
+            .map(|i| char::from(b'a' + (i % 23) as u8))
+            .collect();
+        let other = "a value in a buffer of its own".to_string();
+        let ranges = [
+            (0, 40),
+            (0, 40),
+            (0, 90),
+            (10, 20),
+            (30, 100),
+            (130, 13),
+            (135, 5),
+            (200, 200),
+            (210, 150),
+            (399, 1),
+        ];
+        let buffers: Arc<[Buffer]> = [&text, &other]
+            .map(|s| Buffer::from_vec(s.clone().into_bytes()))
+            .into();
+        let mut views: Vec<u128> = ranges
+            .iter()
+            .map(|&(start, len)| make_view(&text.as_bytes()[start..start + len], 0, start as u32))
+            .collect();
+        views.push(make_view(other.as_bytes(), 1, 0));
+        let nulls = NullBuffer::from_iter((0..views.len()).map(|i| i != 3));
+        let array: ArrayRef = Arc::new(
+            GenericByteViewArray::<StringViewType>::try_new(views.into(), buffers, Some(nulls))
+                .expect("views"),
+        );
+        for largest in [1, 50, 128, 200, 230, 300, i32::MAX as usize] {
+            for cut in [1, 4, array.len()] {
+                let mut pieces: Vec<ArrayRef> = (0..array.len())
+                    .step_by(cut)
+                    .map(|at| array.slice(at, cut.min(array.len() - at)))
+                    .collect();
+                drop_unused_bytes::<StringViewType>(&mut pieces, largest);
+                let mut row = 0;
+                for piece in &pieces {
+                    piece.to_data().validate_full().expect("valid");
+                    let piece = piece.as_string_view();
+                    let whole = array.as_string_view();
+                    for value in piece {
+                        assert_eq!(value, whole.is_valid(row).then(|| whole.value(row)));
+                        row += 1;
+                    }
+                    for buffer in piece.data_buffers().iter() {
+                        assert!(buffer.len() <= largest.max(200), "{largest}");
+                    }
+                }
+                assert_eq!(row, array.len());
+                // With room for all, each byte is there once: 0..143,
+                // 200..400 and the other buffer's. Without, a range that
+                // starts a buffer is whole, but one that is there already
+                // is not copied again.
+                let held = pieces[0].as_string_view().data_buffers();
+                let bytes: usize = held.iter().map(|buffer| buffer.len()).sum();
+                if largest == i32::MAX as usize {
+                    assert_eq!(bytes, 143 + 200 + other.len());
+                }
+                assert!(bytes <= 40 + 90 + 100 + 13 + 200 + other.len(), "{largest}");
+            }
+        }
     }
 
     #[test]

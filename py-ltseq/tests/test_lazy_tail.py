@@ -499,7 +499,7 @@ def random_array(rng: random.Random, n: int, depth: int) -> pa.Array:
     if depth == 0:
         return random_flat(rng, n)
     mask = pa.array([rng.random() < 0.25 for _ in range(n)], pa.bool_())
-    kind = rng.randrange(8)
+    kind = rng.randrange(10)
     if kind == 0:
         size = rng.choice([1, 5, 128, 129, 300])
         keys = [None if rng.random() < 0.2 else rng.randrange(min(size, 128)) for _ in range(n)]
@@ -523,6 +523,20 @@ def random_array(rng: random.Random, n: int, depth: int) -> pa.Array:
     if kind == 5:
         kinds = pa.array([rng.randrange(2) for _ in range(n)], pa.int8())
         return pa.UnionArray.from_sparse(kinds, [random_array(rng, n, depth - 1) for _ in range(2)])
+    if kind == 6:
+        # Rows of a dense union may share an offset.
+        kinds = [rng.randrange(2) for _ in range(n)]
+        offsets, last = [], [0, 0]
+        for k in kinds:
+            last[k] += rng.randrange(2)
+            offsets.append(last[k])
+        children = [random_array(rng, end + 1, depth - 1) for end in last]
+        return pa.UnionArray.from_dense(pa.array(kinds, pa.int8()), pa.array(offsets, pa.int32()), children)
+    if kind == 7 and n > 0:
+        ends = sorted({n, *(rng.randrange(1, n + 1) for _ in range(rng.randrange(6)))})
+        return pa.RunEndEncodedArray.from_arrays(
+            pa.array(ends, rng.choice([pa.int16(), pa.int32(), pa.int64()])), random_flat(rng, len(ends))
+        )
     children = [random_array(rng, n, depth - 1) for _ in range(2)]
     return pa.StructArray.from_arrays(children, ["p", "q"], mask=mask)
 
@@ -596,14 +610,22 @@ def shared_views(lengths) -> pa.ChunkedArray:
     return pa.chunked_array([whole.slice(s, n) for s, n in zip(starts, lengths)])
 
 
-@pytest.mark.parametrize("column", [shared_dictionaries, shared_views])
+def shared_runs(lengths) -> pa.ChunkedArray:
+    """One chunk whatever the lengths: a short run, then one of the long string."""
+    ends = pa.array([10_000, sum(lengths)], pa.int32())
+    return pa.chunked_array([pa.RunEndEncodedArray.from_arrays(ends, pa.array(["a", SHARED]))])
+
+
+@pytest.mark.parametrize("column", [shared_dictionaries, shared_views, shared_runs])
 @pytest.mark.parametrize(
     "lengths", [[10_128], [10_000] + [1] * 128, [10_000] + [64, 1, 63]], ids=["1", "129", "4"]
 )
 def test_what_the_rows_share_is_not_copied_for_each_batch(column, lengths):
     """A string that 128 rows share, in 128 batches of one row, came back
-    128 times: 32 MB from a 300 KB table."""
-    table = pa.table({"c": column(lengths)})
+    128 times: 32 MB from a 300 KB table. The chunks of another column cut
+    the batches as well as its own do."""
+    ids = np.split(np.arange(sum(lengths)), np.cumsum(lengths)[:-1])
+    table = pa.table({"c": column(lengths), "id": pa.chunked_array(ids)})
     with pinned_engine(target_partitions=1, batch_size=8192):
         result = LTSeq.from_arrow(table).tail(128).to_arrow()
     assert result["c"].to_pylist() == [SHARED] * 128
@@ -629,6 +651,120 @@ def test_batches_share_their_own_dictionary_only():
     assert len(dictionaries) == 2
     used = {v for v in result["c"].to_pylist() if v is not None}
     assert sorted(v for kept in dictionaries.values() for v in kept) == sorted(used)
+
+
+def test_a_short_tail_of_runs_keeps_only_their_values():
+    """With NULL runs, a tail that starts inside a run, and batches that
+    end inside one."""
+    n = 60_000
+    values = pa.array([None if i % 5 == 3 else f"the value of run {i}" for i in range(n)])
+    runs = pa.RunEndEncodedArray.from_arrays(pa.array(range(3, 3 * n + 3, 3), pa.int32()), values)
+    table = pa.table({"c": runs})
+    for batch_size in (1, 7, 8192):
+        with pinned_engine(target_partitions=1, batch_size=batch_size):
+            result = LTSeq.from_arrow(table).tail(20).to_arrow()
+        result.validate(full=True)
+        assert result.schema == table.schema
+        assert result["c"].to_pylist() == suffix(table, 20)["c"].to_pylist()
+        assert result.get_total_buffer_size() < 4096
+
+
+@pytest.mark.parametrize("kind", [pa.string_view(), pa.binary_view()], ids=str)
+@pytest.mark.parametrize("step", [0, 1], ids=["same", "overlapping"])
+@pytest.mark.parametrize("batch_size", [7, 8192])
+def test_views_keep_the_bytes_they_share_once_and_no_others(kind, step, batch_size):
+    """128 views of one 64 KB string kept the 8 MB buffer beside it: each
+    counted 64 KB, so a copy looked larger than both buffers. 64 of them
+    were copied once each. Views can also share only some of their bytes."""
+    n, length = 128, 65_536
+    text = pa.array(["".join(chr(97 + i % 26) for i in range(length + n))], kind)
+    unused = pa.array(["y" * 8_000_000], kind)
+    data = text.buffers()[2].to_pybytes()
+
+    def view(size, buffer, offset):
+        prefix = data[offset : offset + 4] if buffer == 0 else b"yyyy"
+        return b"".join([np.int32(size).tobytes(), prefix, np.int32([buffer, offset]).tobytes()])
+
+    views = b"".join(
+        [view(8_000_000, 1, 0), bytes(16) * 10_000, *(view(length, 0, i * step) for i in range(n))]
+    )
+    buffers = [None, pa.py_buffer(views), text.buffers()[2], unused.buffers()[2]]
+    column = pa.Array.from_buffers(kind, 10_001 + n, buffers)
+    column.validate(full=True)
+    for rows in (n // 2, n):
+        with pinned_engine(target_partitions=1, batch_size=batch_size):
+            result = LTSeq.from_arrow(pa.table({"c": column})).tail(rows).to_arrow()
+        result.validate(full=True)
+        assert result["c"].to_pylist() == column.slice(len(column) - rows).to_pylist()
+        assert result.get_total_buffer_size() < length + 8192
+
+
+def unselected() -> pa.Array:
+    """64 rows of a sparse union that select its numbers, not its strings."""
+    kinds = pa.array([0] * 64, pa.int8())
+    return pa.UnionArray.from_sparse(kinds, [pa.array(range(64)), pa.array([SHARED] + [""] * 63)])
+
+
+def list_views_of_all(null) -> pa.Array:
+    """64 list views, each of the same 20,000 numbers, or NULL over them."""
+    n, rows = 20_000, 64
+    return pa.ListViewArray.from_arrays(
+        pa.array([0] * rows, pa.int32()),
+        pa.array([n] * rows, pa.int32()),
+        pa.array(range(n)),
+        mask=pa.array([null] * rows),
+    )
+
+
+def long_run(rows) -> pa.Array:
+    return pa.RunEndEncodedArray.from_arrays(pa.array([rows], pa.int32()), pa.array([SHARED]))
+
+
+def in_a_map(items) -> pa.Array:
+    return pa.MapArray.from_arrays([0, len(items)], pa.array(range(len(items))), items)
+
+
+NULLS = pa.array([True] * 64)
+EACH = pa.array(range(65), pa.int32())
+# Values that Arrow's `take` copies once per row, list or NULL though the
+# input holds them once.
+MULTIPLIED = {
+    "NULL fixed-size lists of a sparse union": lambda: pa.FixedSizeListArray.from_arrays(
+        unselected(), 1, mask=NULLS
+    ),
+    "NULL structs of fixed-size lists of a sparse union": lambda: pa.StructArray.from_arrays(
+        [pa.FixedSizeListArray.from_arrays(unselected(), 1)], ["f"], mask=NULLS
+    ),
+    "dense union, one offset": lambda: pa.UnionArray.from_dense(
+        pa.array([1] * 64, pa.int8()), pa.array([0] * 64, pa.int32()), [pa.array([1]), pa.array([SHARED])]
+    ),
+    "lists of one run": lambda: pa.ListArray.from_arrays(EACH, long_run(64)),
+    "structs of one run": lambda: pa.StructArray.from_arrays([long_run(64)], ["r"]),
+    "NULL structs of one run": lambda: pa.StructArray.from_arrays([long_run(64)], ["r"], mask=NULLS),
+    "list of NULL list views": lambda: pa.ListArray.from_arrays([0, 64], list_views_of_all(True)),
+    "list of list views": lambda: pa.ListArray.from_arrays([0, 64], list_views_of_all(False)),
+    "large list of list views": lambda: pa.LargeListArray.from_arrays(
+        [0, 64], list_views_of_all(False)
+    ),
+    "map of list views": lambda: in_a_map(list_views_of_all(False)),
+}
+
+
+@pytest.mark.parametrize("batch_size", [1, 8192])
+@pytest.mark.parametrize("name", MULTIPLIED)
+def test_a_tail_holds_no_more_than_its_input(name, batch_size):
+    """These came back as up to 64 copies of what the input holds once. Such
+    a column is returned as a slice, which shares it. (Each batch adds a few
+    bytes of its own, such as its part of a validity bitmap.)"""
+    column = MULTIPLIED[name]()
+    column.validate(full=True)
+    table = pa.table({"c": column})
+    with pinned_engine(target_partitions=1, batch_size=batch_size):
+        result = LTSeq.from_arrow(table).tail(64).to_arrow()
+    result.validate(full=True)
+    assert result.schema == table.schema
+    assert result["c"].to_pylist() == column.to_pylist()
+    assert result.get_total_buffer_size() < table.get_total_buffer_size() + 1024
 
 
 def hidden(kind) -> pa.Array:
