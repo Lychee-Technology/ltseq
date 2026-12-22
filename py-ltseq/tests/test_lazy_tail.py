@@ -410,6 +410,30 @@ LAYOUTS = {
             [pa.array(range(20)), pa.array(list("abcdefghijklmnopqrst"))],
         )
     ],
+    # A NULL struct hides its children's values, and neither a union nor a
+    # run-end encoded child has a NULL of its own to say so.
+    "NULL structs of unions": lambda: [
+        pa.StructArray.from_arrays(
+            [LAYOUTS["dense union"]()[0], LAYOUTS["sparse union"]()[0]],
+            ["d", "s"],
+            mask=pa.array([False, True] * 10),
+        )
+    ],
+    "NULL structs of run-end encoded": lambda: [
+        pa.StructArray.from_arrays(
+            [LAYOUTS["run-end encoded"]()[0]], ["r"], mask=pa.array([False, True] * 16)
+        )
+    ],
+    "NULL structs of required children": lambda: [
+        pa.StructArray.from_arrays(
+            [pa.array(range(20)), pa.array([[i] for i in range(20)])],
+            fields=[
+                pa.field("i", pa.int64(), nullable=False),
+                pa.field("l", pa.list_(pa.int64()), nullable=False),
+            ],
+            mask=pa.array([False, True] * 10),
+        )
+    ],
     "run-end encoded": lambda: [pc.run_end_encode(pa.array([1, 1, 1, 2, 2, None, None, 3] * 4))],
     "decimal": lambda: [pa.array([1, None, 3] * 8, pa.decimal128(9, 2))],
     "null": lambda: [pa.nulls(20)],
@@ -522,12 +546,14 @@ def test_tails_of_random_nested_arrays(block):
 
 def test_a_plain_dictionary_keeps_no_more_values_than_the_tail_has_rows():
     """One longer than the tail keeps the values the rows use, in its order;
-    a shorter one stays as it is, shared by the batches."""
+    a shorter one stays as it is. The batches share either."""
     n = 10_000
     with pinned_engine(target_partitions=1, batch_size=7):
         t = LTSeq.from_arrow(pa.table({"c": dictionary(range(n), range(n), key_type=pa.int32())}))
         chunks = t.tail(20).to_arrow()["c"].chunks
-        assert [v for chunk in chunks for v in chunk.dictionary.to_pylist()] == [*range(n - 20, n)]
+        assert len(chunks) > 1
+        assert all(chunk.dictionary.to_pylist() == [*range(n - 20, n)] for chunk in chunks)
+        assert len({chunk.dictionary.buffers()[1].address for chunk in chunks}) == 1
         t = LTSeq.from_arrow(pa.table({"c": dictionary([0, 1] * 50, ["a", "b", "unused"])}))
         chunks = t.tail(20).to_arrow()["c"].chunks
         assert len(chunks) > 1
@@ -547,6 +573,132 @@ def test_null_list_views_do_not_multiply_what_they_hide():
     result = LTSeq.from_arrow(table).tail(nulls).to_arrow()
     assert result["c"].null_count == nulls
     assert result.get_total_buffer_size() <= table.get_total_buffer_size()
+
+
+SHARED = "x" * 262_144
+
+
+def shared_dictionaries(lengths) -> pa.ChunkedArray:
+    """Chunks of one dictionary of 129 values, each row its long one."""
+    values = pa.array(["", SHARED] + [""] * 127)
+    return pa.chunked_array(
+        [pa.DictionaryArray.from_arrays(pa.array([1] * n, pa.int32()), values) for n in lengths]
+    )
+
+
+def shared_views(lengths) -> pa.ChunkedArray:
+    """Chunks whose rows are all views of one long string."""
+    rows = sum(lengths)
+    _, view, *data = pa.array([SHARED], pa.string_view()).buffers()
+    views = pa.py_buffer(view.to_pybytes()[:16] * rows)
+    whole = pa.Array.from_buffers(pa.string_view(), rows, [None, views, *data])
+    starts = np.cumsum([0, *lengths])
+    return pa.chunked_array([whole.slice(s, n) for s, n in zip(starts, lengths)])
+
+
+@pytest.mark.parametrize("column", [shared_dictionaries, shared_views])
+@pytest.mark.parametrize(
+    "lengths", [[10_128], [10_000] + [1] * 128, [10_000] + [64, 1, 63]], ids=["1", "129", "4"]
+)
+def test_what_the_rows_share_is_not_copied_for_each_batch(column, lengths):
+    """A string that 128 rows share, in 128 batches of one row, came back
+    128 times: 32 MB from a 300 KB table."""
+    table = pa.table({"c": column(lengths)})
+    with pinned_engine(target_partitions=1, batch_size=8192):
+        result = LTSeq.from_arrow(table).tail(128).to_arrow()
+    assert result["c"].to_pylist() == [SHARED] * 128
+    assert result.get_total_buffer_size() < 2 * len(SHARED)
+
+
+def test_batches_share_their_own_dictionary_only():
+    """Two int8 dictionaries of 128 values that alternate between batches:
+    each keeps its own values, once, and the 200 used need no common key."""
+    values = [pa.array([f"{name}-{i}" for i in range(128)]) for name in "ab"]
+    chunks = [
+        pa.DictionaryArray.from_arrays(pa.array([i, None, 127 - i], pa.int8()), values[i % 2])
+        for i in range(40)
+    ]
+    table = pa.table({"c": pa.chunked_array(chunks)})
+    with pinned_engine(target_partitions=1, batch_size=8192):
+        result = LTSeq.from_arrow(table).tail(100).to_arrow()
+    assert result["c"].to_pylist() == suffix(table, 100)["c"].to_pylist()
+    dictionaries = {
+        chunk.dictionary.buffers()[2].address: chunk.dictionary.to_pylist()
+        for chunk in result["c"].chunks
+    }
+    assert len(dictionaries) == 2
+    used = {v for v in result["c"].to_pylist() if v is not None}
+    assert sorted(v for kept in dictionaries.values() for v in kept) == sorted(used)
+
+
+def hidden(kind) -> pa.Array:
+    """Two rows, the second NULL over 8 MB no reader can see."""
+    n = 1_000_000
+    mask = pa.array([False, True])
+    if kind == "string view":
+        # The views of a readable array, with the second row's validity off.
+        views = pa.array([LONG, "y" * 8 * n], pa.string_view())
+        validity = pa.py_buffer(bytes([0b01]))
+        return pa.Array.from_buffers(pa.string_view(), 2, [validity, *views.buffers()[1:]])
+    if kind == "string":
+        child = pa.array([LONG, "y" * 8 * n])
+    else:
+        child = pa.ListArray.from_arrays([0, 1, n], pa.array(np.arange(n)))
+    if kind == "list, two structs up":
+        child = pa.StructArray.from_arrays([child], ["inner"])
+    return pa.StructArray.from_arrays([child], ["x"], mask=mask)
+
+
+@pytest.mark.parametrize("kind", ["list", "string", "list, two structs up", "string view"])
+def test_what_a_null_hides_is_not_copied(kind):
+    """A NULL struct over a valid list of a million numbers came back with
+    a copy of the list: 8 MB for one NULL."""
+    column = hidden(kind)
+    column.validate(full=True)
+    table = pa.table({"c": column})
+    for n in (1, 2):
+        result = LTSeq.from_arrow(table).tail(n).to_arrow()
+        result.validate(full=True)
+        assert result.schema == table.schema
+        assert result["c"].to_pylist() == column.to_pylist()[-n:]
+        assert result.get_total_buffer_size() < 4096
+
+
+SCRATCH = textwrap.dedent(
+    """
+    import pyarrow as pa
+    from ltseq import LTSeq
+
+    def status(name):
+        with open("/proc/self/status") as lines:
+            return next(int(line.split()[1]) for line in lines if line.startswith(name))
+
+    def last(values):
+        # NULL values take no memory, however many there are.
+        keys = pa.array([0, values - 1], pa.int64())
+        table = pa.table({"c": pa.DictionaryArray.from_arrays(keys, pa.nulls(values))})
+        return LTSeq.from_arrow(table).tail(1).to_arrow()["c"].chunk(0)
+
+    # The first read starts the engine's threads.
+    last(1000)
+    before = status("VmPeak")
+    assert len(last(500_000_000).dictionary) == 1
+    print(status("VmPeak") - before)
+    """
+)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/status, which only Linux has")
+def test_a_tail_allocates_nothing_for_dictionary_values_it_does_not_use():
+    """Dropping the unused values of a dictionary allocated a key for each
+    of them: 4 GB here, for one row. The result does not show it, so this
+    measures the address space of a process of its own."""
+    run = subprocess.run(
+        [sys.executable, "-c", SCRATCH], capture_output=True, text=True, timeout=300
+    )
+    assert run.returncode == 0, (run.stdout[-2000:], run.stderr[-2000:])
+    # Threads that start late reserve some address space of their own.
+    assert int(run.stdout) < 1024 * 1024, f"{run.stdout} KiB"
 
 
 DEEP = textwrap.dedent(

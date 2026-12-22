@@ -55,9 +55,6 @@ parquet = { version = "60.2.0", default-features = false, features = ["arrow"] }
 # datafusion's arrow version; `pyarrow` implies `ffi` and pulls in
 # arrow-pyarrow, which targets the same pyo3 0.29 line as this crate.
 arrow = { version = "60.2.0", default-features = false, features = ["pyarrow"] }
-# `garbage_collect_any_dictionary`, which `arrow` does not re-export, for
-# `tail` (#582). Already in the tree through arrow; the version follows it.
-arrow-select = "60.2.0"
 
 tokio = { version = "1.53.1", features = ["rt", "rt-multi-thread"] }
 

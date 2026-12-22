@@ -45,20 +45,26 @@
 //! (`stack::guarded`), as deep expressions do (#335); reading one reads the
 //! other in a task of its own ([`TailExec::execute`]).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use arrow_select::dictionary::garbage_collect_any_dictionary;
 use async_trait::async_trait;
 use datafusion::arrow::array::{
-    Array, ArrayRef, AsArray, RecordBatch, RecordBatchOptions, UInt64Array,
+    downcast_dictionary_array, Array, ArrayData, ArrayRef, AsArray, DictionaryArray,
+    GenericByteViewArray, GenericByteViewBuilder, RecordBatch, RecordBatchOptions, StructArray,
+    UInt64Array,
 };
+use datafusion::arrow::buffer::{NullBuffer, ScalarBuffer};
 use datafusion::arrow::compute::take;
-use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+use datafusion::arrow::datatypes::{
+    ArrowDictionaryKeyType, ArrowNativeType, BinaryViewType, ByteViewType, DataType, Field, Schema,
+    SchemaRef, StringViewType,
+};
+use datafusion::arrow::error::ArrowError;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::runtime::SpawnedTask;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
@@ -625,10 +631,12 @@ impl Suffix {
     /// last `n` where it is `None`.
     ///
     /// Each held batch is split on its own, and no two are joined: a batch's
-    /// rows fit its types, but the rows of two may not fit one array. Two dictionaries of 100 values with `Int8` keys each
-    /// hold a valid batch, and their 200 values do not fit one dictionary
-    /// (R2-F1). The batches the tail returns are those the input
-    /// returned, cut to `batch_size`.
+    /// rows fit its types, but the rows of two may not fit one array. Two
+    /// dictionaries of 100 values with `Int8` keys each hold a valid batch,
+    /// and their 200 values do not fit one dictionary (R2-F1). The batches
+    /// the tail returns are those the input returned, cut to `batch_size`.
+    /// What several of them share is dropped or copied for the whole column
+    /// at once ([`drop_unused`]), so that no batch gets a copy of its own.
     fn finish(
         mut self,
         schema: &SchemaRef,
@@ -641,74 +649,253 @@ impl Suffix {
             self.rows -= extra;
         }
         let total = self.rows;
-        let mut out = Vec::new();
         let step = batch_size.max(1);
+        // The columns of the result, each cut into the same pieces.
+        let mut columns: Vec<Vec<ArrayRef>> = vec![Vec::new(); layout.len()];
+        let mut lengths = Vec::new();
+        let mut ordered = vec![false; layout.len()];
         // The position of the next row among the last `n`.
         let mut position = 0;
         for batch in self.batches {
             let rows = batch.num_rows();
             let input = batch.schema();
-            // Arrow keeps a dictionary's ordered flag on the field.
-            let ordered = |j: usize| input.field(j).dict_is_ordered() == Some(true);
+            for (k, column) in layout.iter().enumerate() {
+                // Arrow keeps a dictionary's ordered flag on the field.
+                ordered[k] |=
+                    column.is_some_and(|j| input.field(j).dict_is_ordered() == Some(true));
+            }
             let mut start = 0;
             while start < rows {
                 let len = step.min(rows - start);
-                let cut = layout
-                    .iter()
-                    .map(|column| match column {
-                        Some(j) => owned(batch.column(*j), start, len, total, ordered(*j)),
+                for (pieces, column) in columns.iter_mut().zip(layout) {
+                    pieces.push(match column {
+                        Some(j) => owned(batch.column(*j), start, len),
                         None => Arc::new(UInt64Array::from_iter_values(
                             position as u64..(position + len) as u64,
-                        )) as ArrayRef,
-                    })
-                    .collect();
-                out.push(RecordBatch::try_new_with_options(
-                    Arc::clone(schema),
-                    cut,
-                    &RecordBatchOptions::new().with_row_count(Some(len)),
-                )?);
+                        )),
+                    });
+                }
+                lengths.push(len);
                 start += len;
                 position += len;
             }
         }
-        Ok(out)
+        for (pieces, ordered) in columns.iter_mut().zip(ordered) {
+            drop_unused(pieces, total, ordered);
+        }
+        let mut columns: Vec<_> = columns.into_iter().map(Vec::into_iter).collect();
+        lengths
+            .into_iter()
+            .map(|len| {
+                let cut = columns.iter_mut().filter_map(Iterator::next).collect();
+                let options = RecordBatchOptions::new().with_row_count(Some(len));
+                Ok(RecordBatch::try_new_with_options(
+                    Arc::clone(schema),
+                    cut,
+                    &options,
+                )?)
+            })
+            .collect()
     }
 }
 
 /// `len` rows of `column` from `start`, copied out of the buffers of the
 /// batch they came in, so that a short tail does not keep its input alive.
 ///
-/// `take` copies fixed-width values, strings, lists and structs, and `gc` a
-/// view column's bytes. Below that the copy shares what a slice shares: the
-/// values of an ordered or nested dictionary, the child of a list view and
-/// the bytes of a nested view. #582 counts these as batch overhead. Dropping
-/// the unused values of every dictionary would mean renumbering ordered ones
-/// without changing how their chunks rank together, and the contract decodes
-/// dictionary columns anyway (§6.2, M18).
-///
-/// The values of a plain dictionary column are dropped where it has more of
-/// them than the tail has `rows`, so each of its dictionaries keeps at most
-/// one value per row. A shorter one stays shared between its batches.
+/// `take` copies fixed-width values, strings, lists and structs. A view or
+/// dictionary column still shares its bytes or values, which
+/// [`drop_unused`] deals with. Below the top level the copy shares what a
+/// slice shares: the values of an ordered or nested dictionary, the child of
+/// a list view and the bytes of a nested view. #582 counts these as batch
+/// overhead. Dropping the unused values of every dictionary would mean
+/// renumbering ordered ones without changing how their chunks rank together,
+/// and the contract decodes dictionary columns anyway (§6.2, M18).
 ///
 /// No two batches are joined: their dictionaries may not fit one key type.
 /// Copying only saves memory, so a column a kernel refuses is returned as
 /// the slice it is.
-fn owned(column: &ArrayRef, start: usize, len: usize, rows: usize, ordered: bool) -> ArrayRef {
-    let indices = UInt64Array::from_iter_values(start as u64..(start + len) as u64);
-    let Ok(copy) = take(column, &indices, None) else {
-        return column.slice(start, len);
-    };
-    match copy.data_type() {
-        DataType::Utf8View => Arc::new(copy.as_string_view().gc()),
-        DataType::BinaryView => Arc::new(copy.as_binary_view().gc()),
-        DataType::Dictionary(_, _) if !ordered => {
-            let dictionary = copy.as_any_dictionary();
-            if dictionary.values().len() <= rows {
-                return copy;
-            }
-            garbage_collect_any_dictionary(dictionary).unwrap_or(copy)
+fn owned(column: &ArrayRef, start: usize, len: usize) -> ArrayRef {
+    let rows = (start as u64..(start + len) as u64).collect();
+    copied(column, &rows, None).unwrap_or_else(|_| column.slice(start, len))
+}
+
+/// `rows` of `array`, NULL where `hidden` is: the NULLs of the structs
+/// around it.
+///
+/// `take` on a struct copies its children's rows before it looks at the
+/// struct's NULLs, so one NULL struct over a long list copied the list,
+/// which nobody can read. Here a struct's NULLs reach its children first.
+/// Only structs do this: what a NULL hides inside a list is copied with the
+/// list's elements, and list views in a list copy their range each (#586).
+fn copied(
+    array: &ArrayRef,
+    rows: &ScalarBuffer<u64>,
+    hidden: Option<&NullBuffer>,
+) -> Result<ArrayRef, ArrowError> {
+    let own: Option<NullBuffer> = array
+        .nulls()
+        .map(|nulls| rows.iter().map(|&i| nulls.is_valid(i as usize)).collect());
+    let nulls = NullBuffer::union(own.as_ref(), hidden).filter(|nulls| nulls.null_count() > 0);
+    match array.data_type() {
+        DataType::Struct(fields) if !fields.is_empty() => {
+            let children = array
+                .as_struct()
+                .columns()
+                .iter()
+                .map(|child| copied(child, rows, nulls.as_ref()))
+                .collect::<Result<_, _>>()?;
+            Ok(Arc::new(StructArray::try_new(
+                fields.clone(),
+                children,
+                nulls,
+            )?))
         }
-        _ => copy,
+        // These have no NULLs of their own. For a NULL index `take` looks
+        // for a child that can hold one, fails without one, and copies the
+        // first row of a sparse union's other children, once per NULL.
+        DataType::Union(_, _) | DataType::RunEndEncoded(_, _) => {
+            take(array, &UInt64Array::new(rows.clone(), None), None)
+        }
+        _ => take(array, &UInt64Array::new(rows.clone(), nulls), None),
+    }
+}
+
+/// Drops what no row of a column uses from the storage its `pieces` share:
+/// the bytes of a view column, and the values of a dictionary column that
+/// has more of them than the tail has `rows`. A shorter dictionary stays as
+/// it is, and so does an `ordered` one ([`owned`]).
+///
+/// It looks at the whole column, because pieces share: 128 one-row pieces
+/// of one long string would each get a copy of it.
+fn drop_unused(pieces: &mut [ArrayRef], rows: usize, ordered: bool) {
+    match pieces.first().map(|piece| piece.data_type()) {
+        Some(DataType::Utf8View) => drop_unused_bytes::<StringViewType>(pieces),
+        Some(DataType::BinaryView) => drop_unused_bytes::<BinaryViewType>(pieces),
+        Some(DataType::Dictionary(_, _)) if !ordered => {
+            let mut sharing: HashMap<Vec<usize>, Vec<usize>> = HashMap::new();
+            for (i, piece) in pieces.iter().enumerate() {
+                let values = piece.as_any_dictionary().values();
+                if values.len() > rows {
+                    let mut storage = Vec::new();
+                    addresses(&values.to_data(), &mut storage);
+                    sharing.entry(storage).or_default().push(i);
+                }
+            }
+            for members in sharing.into_values() {
+                let dictionaries: Vec<ArrayRef> =
+                    members.iter().map(|&i| Arc::clone(&pieces[i])).collect();
+                // Dropping values only saves memory, so a dictionary a
+                // kernel refuses stays whole.
+                if let Ok(short) = with_used_values(&dictionaries) {
+                    for (i, piece) in members.into_iter().zip(short) {
+                        pieces[i] = piece;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Where `data` is stored: equal for two live arrays of one type only when
+/// they are the same values in the same buffers.
+fn addresses(data: &ArrayData, out: &mut Vec<usize>) {
+    out.extend([data.offset(), data.len(), data.buffers().len()]);
+    out.extend(data.buffers().iter().map(|b| b.as_ptr() as usize));
+    match data.nulls() {
+        Some(nulls) => out.extend([1, nulls.offset(), nulls.buffer().as_ptr() as usize]),
+        None => out.push(0),
+    }
+    for child in data.child_data() {
+        addresses(child, out);
+    }
+}
+
+/// `dictionaries`, which share their values, over one array of the values
+/// that any of them uses, in the order they had.
+///
+/// The values used are gathered from the keys. Arrow's
+/// `garbage_collect_dictionary` allocates a key for every value there is,
+/// used or not: 800 MB for one row of a dictionary of 100 million. The keys
+/// fit their type again, as no key grows.
+fn with_used_values(dictionaries: &[ArrayRef]) -> Result<Vec<ArrayRef>, ArrowError> {
+    fn renumbered<K: ArrowDictionaryKeyType>(
+        dictionary: &DictionaryArray<K>,
+        used: &[u64],
+        values: &ArrayRef,
+    ) -> Result<ArrayRef, ArrowError> {
+        // A NULL's key can be any number, and becomes 0.
+        let keys = dictionary.keys().unary(|key| {
+            K::Native::usize_as(used.binary_search(&(key.as_usize() as u64)).unwrap_or(0))
+        });
+        Ok(Arc::new(DictionaryArray::<K>::try_new(
+            keys,
+            Arc::clone(values),
+        )?))
+    }
+
+    let mut used: Vec<u64> = Vec::new();
+    for dictionary in dictionaries {
+        downcast_dictionary_array! {
+            dictionary => {
+                used.extend(dictionary.keys().iter().flatten().map(|key| key.as_usize() as u64))
+            }
+            _ => unreachable!("called for dictionaries")
+        }
+    }
+    used.sort_unstable();
+    used.dedup();
+    let used = ScalarBuffer::from(used);
+    let Some(first) = dictionaries.first() else {
+        return Ok(Vec::new());
+    };
+    let values = copied(first.as_any_dictionary().values(), &used, None)?;
+    dictionaries
+        .iter()
+        .map(|dictionary| {
+            downcast_dictionary_array! {
+                dictionary => { renumbered(dictionary, &used, &values) }
+                _ => unreachable!("called for dictionaries")
+            }
+        })
+        .collect()
+}
+
+/// Copies the bytes the rows of a view column can read, unless that takes
+/// as much memory as the buffers they are in: views can share bytes, and a
+/// copy has them once per view. (Arrow's `gc` copies them regardless, and a
+/// NULL's as well.)
+fn drop_unused_bytes<T: ByteViewType>(pieces: &mut [ArrayRef]) {
+    /// The bytes `array`'s rows have in its buffers; short values are in
+    /// the views themselves.
+    fn used<T: ByteViewType>(array: &GenericByteViewArray<T>) -> usize {
+        let lengths = array.iter().flatten().map(|value| {
+            let bytes: &[u8] = value.as_ref();
+            bytes.len()
+        });
+        lengths.filter(|&len| len > 12).sum()
+    }
+
+    let mut held: HashMap<usize, usize> = HashMap::new();
+    let mut read = 0;
+    for piece in pieces.iter() {
+        let array = piece.as_byte_view::<T>();
+        for buffer in array.data_buffers().iter() {
+            held.insert(buffer.as_ptr() as usize, buffer.len());
+        }
+        read += used(array);
+    }
+    if read >= held.into_values().sum() {
+        return;
+    }
+    for piece in pieces {
+        let array = piece.as_byte_view::<T>();
+        // One buffer of the size needed; a buffer's offsets are `i32`.
+        let size = used(array).clamp(1, i32::MAX as usize) as u32;
+        let mut copy =
+            GenericByteViewBuilder::<T>::with_capacity(array.len()).with_fixed_block_size(size);
+        copy.extend(array.iter());
+        *piece = Arc::new(copy.finish());
     }
 }
 
