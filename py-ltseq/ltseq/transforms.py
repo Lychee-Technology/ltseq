@@ -1,5 +1,6 @@
 """Transform operations for LTSeq: filter, select, derive, sort, distinct, slice."""
 
+import sys
 from collections.abc import Iterator
 from typing import Any, Callable, TYPE_CHECKING, cast
 
@@ -1167,6 +1168,12 @@ class TransformMixin(LookupMixin, LTSeqLike):
         """
         Return the last n rows.
 
+        The rows are the last in table order: the declared order, or, on a
+        table without one, the order its rows are read in on one partition.
+        Like the other transforms, tail() executes nothing; reading the
+        result reads the input once and keeps at most n rows of it, plus
+        one batch.
+
         Args:
             n: Number of rows to return (default 10)
 
@@ -1179,11 +1186,16 @@ class TransformMixin(LookupMixin, LTSeqLike):
         Example:
             >>> recent = t.sort("date").tail(5)
         """
+        from .core import LTSeq
+
+        if not self._schema:
+            raise ValueError(
+                "Schema not initialized. Call read_csv() first to populate the schema."
+            )
         if n < 0:
             raise ValueError(f"n must be non-negative, got {n}")
-        total = len(self)
-        offset = max(0, total - n)
-        return self.slice(offset=offset, length=n)
+        # No table holds more rows than the largest native size.
+        return LTSeq._from_inner(self._inner.tail(min(n, sys.maxsize)))
 
     def search_pattern(self, *step_predicates: Callable, partition_by: str | None = None) -> "LTSeq":
         """

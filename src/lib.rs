@@ -927,6 +927,20 @@ impl LTSeqTable {
         stack::planned(|| crate::ops::basic::slice_impl(self, offset, length))
     }
 
+    /// The last `n` rows in table order, as a plan (#582)
+    ///
+    /// Building it executes nothing; executing it reads the input once and
+    /// keeps at most `n` rows and one batch (`ops::tail`).
+    ///
+    /// Args:
+    ///     n: Number of rows to keep (validated in Python)
+    ///
+    /// Returns:
+    ///     New LTSeqTable with the last `n` rows
+    fn tail(&self, n: usize) -> PyResult<LTSeqTable> {
+        stack::planned(|| crate::ops::tail::tail_impl(self, n))
+    }
+
     /// Add cumulative sum columns for specified columns
     ///
     /// Args:

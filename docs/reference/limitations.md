@@ -55,7 +55,7 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 
 ### head, slice and search_first without a declared order
 
-- **Affects:** `head(n)`, `slice` and `search_first`, alone or after a `filter`. A whole read (`to_arrow()`, `to_pandas()`, the writers) and `tail` have the same cause: they return every row, or the number asked for, but not in file order.
+- **Affects:** `head(n)`, `slice` and `search_first`, alone or after a `filter`. A whole read (`to_arrow()`, `to_pandas()`, the writers) has the same cause: it returns every row, but not in file order. `tail` no longer does: since #582 it reads the table on one partition, as `sort` reads its input, and `test_lazy_tail.py` gets the last rows in row and file order from memory and from Parquet files at every partition count. A `filter` or `derive` after such a `tail` can still return the tail's rows in another order.
 - **Precondition:** a table whose order is not declared (no `sort` or `assume_sorted`), from Parquet, CSV or memory.
 - **Behavior:** the rows returned need not be the first, and two identical calls can return different ones. They are always rows of the table that pass the filter, none twice. What was seen:
   - On one partition, only Parquet is affected. `head` and `slice` on a directory can start at any of its files. After a filter, even on one file, DataFusion's reader can skip a row group the filter matches only in part when later row groups hold enough rows for the limit.
@@ -170,6 +170,28 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 - **Owner:** owner decision of 2026-12-20 on #569.
 - **Evidence:** `_join_chunks` in `py-ltseq/ltseq/transforms.py`; the timings are from a one-off run, recorded on #569.
 - **Checked:** `68096fb`, 2026-12-20, for the ratios; `28dc317`, the same day, on the audit wheel, where 7-row chunks took 1.3 s and the same rows joined first 0.3 s.
+
+### A short tail can keep its input in memory
+
+- **Affects:** the memory held by the result of `tail(n)`, for as long as that result, a slice of it or a selection of its columns is in use. The rows are correct.
+- **Precondition:** a column that `tail` returns as a slice of the input, or whose storage it shares: a dictionary that is ordered, has no more values than the tail has rows, or is inside another type; a list view; a string or binary view inside another type; a dense union; a run-end encoded array inside another type; a union inside a list; or any column whose chunks share storage, such as a repeated chunk (`pa.concat_tables([t] * 128)`), when copies of the chunks would take more memory than the input. Other columns are copied, and their input is freed.
+- **Behavior:** the storage of such a column stays in memory whole, up to the size of the input, however few of its rows the tail has. Deleting the input does not free it, and neither does keeping only a slice or other columns of the result: a one-row slice, and the `id` column alone, each still held 8.3 MB of an 8.3 MB input. `to_pandas()` can hold it too. It is freed when nothing refers to the result any more.
+- **Workaround:** a result that is used and dropped needs none. To keep one for long, in a cache for example, keep a copy instead: `rows = result.to_pylist()` on the pyarrow table holds nothing of the input.
+- **Class:** accepted: a slice never holds more than the input, while the copies could be many times larger, and avoiding both needs code for each Arrow layout. v0.5 decodes dictionary and run-end encoded columns and turns list views into lists (contract §6.2).
+- **Owner:** owner decisions of 2026-12-22 on #582.
+- **Evidence:** `test_a_tail_holds_no_more_than_its_input` and `test_chunks_that_share_storage_are_not_copied_apart` in `test_lazy_tail.py`; the 8.3 MB are from a one-off run.
+- **Checked:** `b67af14`, 2026-12-22, on #584's debug build.
+
+### tail of an ordered dictionary column after assume_sorted
+
+- **Affects:** `tail(n)` on a table with an ordered dictionary column, a pandas ordered categorical.
+- **Precondition:** the table's order was declared with `assume_sorted`. Without a declared order the flag is kept, and after `sort` it is gone before `tail` reads it.
+- **Behavior:** the column comes back with `ordered=False`. Its values and the order of its categories do not change, but pandas then refuses `min`, `max` and comparisons with a `TypeError`, and the schema differs from the input's. `derive` drops the flag in the same way. A flag nested in a struct or list is kept.
+- **Workaround:** after `to_pandas()`, `column.cat.as_ordered()` restores it.
+- **Class:** accepted: DataFusion's projection rebuilds the field without the flag, keeping it would need an optimizer rule of its own, and v0.5 decodes dictionary columns (contract §6.2, #515).
+- **Owner:** owner decision of 2026-12-22 on #584; #515 removes the case.
+- **Evidence:** `test_a_declared_order_loses_the_ordered_flag_not_the_categories` in `test_lazy_tail.py`.
+- **Checked:** 2026-12-22, on #584's debug build.
 
 ## Resolved
 

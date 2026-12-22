@@ -43,12 +43,13 @@ pub(crate) const POSITION_PREFIX: &str = "__ltseq_position_";
 
 /// Sort `df` by `order` unless its plan already ends in that order: a sort
 /// whose keys start with `order`, under nothing but limits and projections
-/// that only pick or rename columns.
+/// that only pick or rename columns. A `tail` ends in such a sort
+/// (`ops::tail`).
 ///
 /// Such a sort would be redundant. A slice is where #311 met one: DataFusion
 /// 55 planned it beneath the slice's offset, which `KeepSortsAboveOffsets`
 /// and `slice` now prevent for any sort (#339). The optimizer removes a
-/// projection that keeps every column, so `sort("a").tail(5).select(...)`
+/// projection that keeps every column, so `sort("a").slice(95, 5).select(...)`
 /// ends in the slice's order as well.
 pub(crate) fn sort_unless_ordered(
     df: DataFrame,
@@ -841,7 +842,7 @@ impl PartitionStream for Share {
 /// source is read in file-then-row order. An operator with several inputs
 /// can still return one partition per input: a union returns its inputs'
 /// partitions in their order.
-fn in_table_order(table: &LTSeqTable) -> Result<DataFrame, LtseqError> {
+pub(crate) fn in_table_order(table: &LTSeqTable) -> Result<DataFrame, LtseqError> {
     let df = table.ordered_df()?;
     if !table.sort_specs.is_empty() {
         return Ok(df);
