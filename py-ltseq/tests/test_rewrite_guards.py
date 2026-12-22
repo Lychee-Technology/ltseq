@@ -400,6 +400,73 @@ def test_head_0_of_a_sort_evaluates_its_keys(engine_layout, limited, terminal, s
         assert run() == 0
 
 
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param(lambda t: t.sort("x", lambda r: r.s.cast("int32")), id="sort"),
+        pytest.param(lambda t: t.filter(lambda r: r.s.cast("int32") > 0), id="filter"),
+        pytest.param(
+            lambda t: t.filter(lambda r: r.s.cast("int32") > 0)
+            .tail(2)
+            .filter(lambda r: r.x >= 0),
+            id="nested_tail",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "after",
+    [
+        pytest.param(lambda t: t.head(0), id="head_0"),
+        pytest.param(lambda t: t.filter(lambda r: LiteralExpr(False)), id="false"),
+        pytest.param(
+            lambda t: t.filter(lambda r: (r.x > 5) & (r.x < 2)), id="contradiction"
+        ),
+    ],
+)
+@pytest.mark.parametrize("s, fails", [(["1", "2"], False), (["bad", "2"], True)])
+def test_no_rows_of_a_tail_still_evaluate_what_its_input_demands(
+    engine_layout, before, after, s, fails
+):
+    """#582. A tail holds its input's plan as the source of a scan, so no
+    rule moves anything into it. The guards read a scan as computing
+    nothing, so where no row was asked of the tail the scan was dropped
+    whole, and the sort key or predicate before the tail raised nothing."""
+    t = LTSeq.from_arrow(pa.table({"x": pa.array([0, 1], pa.int64()), "s": s}))
+    result = after(before(t).tail(1))
+    if fails:
+        with pytest.raises(ValueError, match="Cast error"):
+            result.to_arrow()
+        with pytest.raises(ValueError, match="Cast error"):
+            result.count()
+    else:
+        assert result.to_arrow().num_rows == 0
+        assert result.count() == 0
+
+
+def test_a_tail_that_cannot_fail_is_dropped_where_no_row_is_asked(engine_layout):
+    """#582. The guards keep a tail only for what its input demands."""
+    t = LTSeq.from_arrow(pa.table({"x": pa.array([1, 0], pa.int64())}))
+    logical, _ = t.sort("x").tail(1).head(0).explain_plan()
+    assert "EmptyRelation" in logical and "TableScan" not in logical, logical
+
+
+def test_a_column_computed_before_a_tail_is_evaluated_where_it_is_demanded(engine_layout):
+    """#582. Absorption (`A OR (A AND B)` to `A`) dropped the only use of a
+    column computed before a tail, and the cast it is computed from with it:
+    `a` is NULL on the second row, so `B` is demanded there. Through a tail,
+    as without one, a column nothing reads is not evaluated."""
+    t = LTSeq.from_arrow(
+        pa.table(
+            {"x": [0, 1], "a": pa.array([True, None], pa.bool_()), "s": ["2", "bad"]}
+        )
+    )
+    tail = t.derive(k=lambda r: r.s.cast("int32"), n=lambda r: r.x + 1).tail(2)
+    absorbed = tail.derive(v=lambda r: r.a | (r.a & (r.k > 0))).select("v")
+    with pytest.raises(ValueError, match="Cast error"):
+        absorbed.to_arrow()
+    assert tail.select("n").to_arrow().to_pydict() == {"n": [1, 2]}
+
+
 def test_a_window_over_ties_reads_rows_in_the_stable_order(engine_layout):
     """R2-F4, `EnsureRequirements` (X5). A window ordered by the declared
     key `k` asks its input only for `k`, and DataFusion met that with an

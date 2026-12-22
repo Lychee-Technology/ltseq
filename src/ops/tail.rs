@@ -25,7 +25,10 @@
 //! order required above it, such as a window's, would sort the input in
 //! another order first. DataFusion 56 pushes such an order through any
 //! operator that says it keeps its input's order, which a tail does. The
-//! same separation keeps `sort`'s input (`sort::TableOrder`).
+//! same separation keeps `sort`'s input (`sort::TableOrder`). A rule can
+//! still drop the tail whole, and with it an error its input would raise,
+//! so the guards that keep such errors look inside (`rewrite_guard`,
+//! through [`held_demand`] and [`TailExec::input_can_fail`]).
 //!
 //! Ties: the scan also returns each row's position in the tail, and the
 //! tail's plan is a stable sort by the declared keys and that position over
@@ -70,11 +73,13 @@ use datafusion::common::runtime::SpawnedTask;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::{Column, DFSchema, DataFusionError, Result};
 use datafusion::dataframe::DataFrame;
-use datafusion::datasource::TableType;
+use datafusion::datasource::{source_as_provider, TableType};
 use datafusion::execution::session_state::SessionState;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
-use datafusion::logical_expr::{Expr, LogicalPlan, SortExpr, TableProviderFilterPushDown};
+use datafusion::logical_expr::{
+    Expr, LogicalPlan, SortExpr, TableProviderFilterPushDown, TableScan,
+};
 use datafusion::physical_expr::{
     create_physical_sort_expr, EquivalenceProperties, PhysicalExpr, PhysicalSortExpr,
 };
@@ -88,6 +93,7 @@ use futures_util::{stream, FutureExt, StreamExt, TryStreamExt};
 
 use crate::error::LtseqError;
 use crate::metadata::sort_specs_to_df_sort_exprs;
+use crate::rewrite_guard::{physical_plan_can_fail, HeldDemand};
 use crate::LTSeqTable;
 
 /// The last `n` rows of `table` in table order, as a plan; nothing executes.
@@ -116,6 +122,7 @@ pub fn tail_impl(table: &LTSeqTable, n: usize) -> Result<LTSeqTable, LtseqError>
             TailSource {
                 schema: Arc::new(Schema::new_with_metadata(fields, input.metadata().clone())),
                 state,
+                demand: Arc::new(HeldDemand::of(&plan)),
                 plan: Deep::new(plan),
                 n,
                 order,
@@ -179,7 +186,7 @@ fn shorter_tail(plan: &LogicalPlan, n: usize, order: &[SortExpr]) -> Option<Tail
     if scan.projection.is_some() || !scan.filters.is_empty() || scan.fetch.is_some() {
         return None;
     }
-    let provider = datafusion::datasource::source_as_provider(&scan.source).ok()?;
+    let provider = source_as_provider(&scan.source).ok()?;
     let tail = provider.downcast_ref::<TailSource>()?;
     let by_position = match sort {
         Some(sort) => sort.expr.last().is_some_and(
@@ -196,10 +203,19 @@ fn shorter_tail(plan: &LogicalPlan, n: usize, order: &[SortExpr]) -> Option<Tail
     (by_position && every_column).then(|| TailSource {
         schema: Arc::clone(&tail.schema),
         state: tail.state.clone(),
+        demand: Arc::clone(&tail.demand),
         plan: Deep::new((*tail.plan).clone()),
         n: tail.n.min(n),
         order: order.to_vec(),
     })
+}
+
+/// What can fail in the plan `scan` returns the last rows of, if it scans a
+/// tail, for the rewrite guards.
+pub(crate) fn held_demand(scan: &TableScan) -> Option<Arc<HeldDemand>> {
+    let provider = source_as_provider(&scan.source).ok()?;
+    let tail = provider.downcast_ref::<TailSource>()?;
+    Some(Arc::clone(&tail.demand))
 }
 
 /// `T`, dropped on a stack with room for it (`stack::guarded`): a plan that
@@ -249,6 +265,8 @@ struct TailSource {
     schema: SchemaRef,
     state: SessionState,
     plan: Deep<LogicalPlan>,
+    /// What can fail in `plan`.
+    demand: Arc<HeldDemand>,
     n: usize,
     order: Vec<SortExpr>,
 }
@@ -412,6 +430,8 @@ pub(crate) struct TailExec {
     input: Deep<Arc<dyn ExecutionPlan>>,
     /// Whether `input` holds another tail.
     nests: bool,
+    /// Whether an expression of `input`, or of a tail it holds, can fail.
+    input_can_fail: bool,
     schema: SchemaRef,
     layout: Vec<Option<usize>>,
     n: usize,
@@ -442,9 +462,11 @@ impl TailExec {
         let nests = input
             .exists(|node| Ok(node.downcast_ref::<TailExec>().is_some()))
             .unwrap_or(true);
+        let input_can_fail = physical_plan_can_fail(&input);
         TailExec {
             input: Deep::new(input),
             nests,
+            input_can_fail,
             schema,
             layout,
             n,
@@ -455,6 +477,12 @@ impl TailExec {
     /// The input plan, for the pipeline diagnostics' walk of the plan.
     pub(crate) fn input(&self) -> &Arc<dyn ExecutionPlan> {
         &self.input
+    }
+
+    /// Whether reading the input can raise what an expression of it raises,
+    /// for the rewrite guards. A tail this one holds has answered already.
+    pub(crate) fn input_can_fail(&self) -> bool {
+        self.input_can_fail
     }
 }
 
@@ -1640,5 +1668,30 @@ mod tests {
             drop(physical);
         });
         drop(tail);
+    }
+
+    /// The physical guards see a tail as a leaf, so it says whether its
+    /// input can fail, which includes the input of a tail it holds.
+    #[test]
+    fn a_tail_says_whether_its_input_can_fail() {
+        let (t, _) = counted(20, 2, 5);
+        // An integer division by a column can fail, by zero.
+        let divided = |t: &LTSeqTable| {
+            let df = (**t.require_df().expect("plan")).clone();
+            let kept = df
+                .filter((lit(10_i64) / col("k")).gt(lit(0_i64)))
+                .expect("filter");
+            LTSeqTable::from_df(Arc::clone(&t.session), kept, Vec::new(), None)
+        };
+        let can_fail = |t: &LTSeqTable| {
+            let df = t.ordered_df().expect("ordered");
+            let plan = RUNTIME.block_on(df.create_physical_plan()).expect("plan");
+            physical_plan_can_fail(&plan)
+        };
+        let tail = |t: &LTSeqTable| tail_impl(t, 3).expect("tail");
+        assert!(!can_fail(&tail(&filtered(&t))));
+        assert!(can_fail(&tail(&divided(&t))));
+        assert!(can_fail(&tail(&filtered(&tail(&divided(&t))))));
+        assert!(!can_fail(&tail(&filtered(&tail(&filtered(&t))))));
     }
 }

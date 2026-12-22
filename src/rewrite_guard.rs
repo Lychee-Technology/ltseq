@@ -49,6 +49,12 @@
 //!   are evaluated and DataFusion's TopK of no rows, which panics, is not
 //!   planned.
 //!
+//! `tail` hides its input from DataFusion's rules, as the source of a scan
+//! (`ops::tail`), but not from these guards: a rewrite above a tail can
+//! drop the scan, and with it what the input demands. They read what
+//! the plan the tail holds demands ([`HeldDemand`]) as if that plan were the
+//! scan's input.
+//!
 //! Whether an expression can fail is [`fallible_node`]'s conservative
 //! reading of DataFusion 55's kernels: a `cast()` that can fail (an
 //! [`OpaqueCast`]; a `Cast` is the engine's), a division or remainder
@@ -94,6 +100,7 @@ use datafusion::physical_plan::{
 };
 use datafusion::physical_planner::{ExtensionPlanner, PhysicalPlanner};
 
+use crate::ops::tail::{held_demand, TailExec};
 use crate::transpiler::{binary_input_types, planned_type, OpaqueCast};
 
 /// Scalar functions DataFusion 55 evaluates without raising for any input
@@ -549,7 +556,19 @@ impl Inliner {
                 }
                 out
             }
-            LogicalPlan::TableScan(_) | LogicalPlan::EmptyRelation(_) => Demand::new(),
+            // A source computes nothing, except a tail's, whose columns come
+            // from the plan it holds.
+            LogicalPlan::TableScan(scan) => {
+                let column = match &scan.projection {
+                    Some(projection) => projection.get(index).copied(),
+                    None => Some(index),
+                };
+                held_demand(scan)
+                    .zip(column)
+                    .and_then(|(held, column)| held.columns.get(column).cloned())
+                    .unwrap_or_default()
+            }
+            LogicalPlan::EmptyRelation(_) => Demand::new(),
             plan => {
                 let column = Column::from(plan.schema().qualified_field(index));
                 for input in plan.inputs() {
@@ -593,7 +612,8 @@ impl Inliner {
         self.exprs(plan, &exprs)
     }
 
-    /// What every node of `plan` demands.
+    /// What every node of `plan` demands, and of the plans the tails in it
+    /// hold: a tail reads every row of its input.
     ///
     /// A filter that reads no column is the exception: `push_down_filter`
     /// moves such a conjunct through every extension node, a
@@ -605,19 +625,69 @@ impl Inliner {
         let _ = plan.apply(|node| {
             match node {
                 LogicalPlan::Filter(f) if f.predicate.column_refs().is_empty() => {
-                    let _ = f.input.apply(|below| {
-                        let schema = input_schema(below);
-                        for expr in below.expressions() {
-                            raw_atoms(&expr, &schema, &mut out);
-                        }
-                        Ok(TreeNodeRecursion::Continue)
-                    });
+                    every_atom(&f.input, &mut out);
                 }
                 node => add(&mut out, &self.demanded_by(node), 1),
+            }
+            if let LogicalPlan::TableScan(scan) = node {
+                if let Some(held) = held_demand(scan) {
+                    add(&mut out, &held.demanded, 1);
+                }
             }
             Ok(TreeNodeRecursion::Continue)
         });
         out
+    }
+}
+
+/// The occurrences of what can fail in every expression of `plan`, and of
+/// the plans the tails in it hold.
+fn every_atom(plan: &LogicalPlan, out: &mut Demand) {
+    let _ = plan.apply(|node| {
+        let schema = input_schema(node);
+        for expr in node.expressions() {
+            raw_atoms(&expr, &schema, out);
+        }
+        if let LogicalPlan::TableScan(scan) = node {
+            if let Some(held) = held_demand(scan) {
+                add(out, &held.every, 1);
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    });
+}
+
+/// What can fail in the plan a tail holds, which no rewrite above the tail
+/// changes. The tail computes it once, when it is built, from what the
+/// tails in that plan computed: the guards ask at every rewrite, and
+/// walking down through nested tails each time made planning 500 of them
+/// about ten times slower.
+#[derive(Debug, Default)]
+pub(crate) struct HeldDemand {
+    /// What the plan's nodes demand ([`Inliner::demanded_in`]).
+    demanded: Demand,
+    /// What can fail anywhere in the plan ([`every_atom`]).
+    every: Demand,
+    /// What each column is computed from ([`Inliner::column`]); empty where
+    /// nothing in the plan can fail.
+    columns: Vec<Demand>,
+}
+
+impl HeldDemand {
+    pub(crate) fn of(plan: &LogicalPlan) -> Self {
+        let mut every = Demand::new();
+        every_atom(plan, &mut every);
+        if every.is_empty() {
+            return HeldDemand::default();
+        }
+        let inliner = Inliner::default();
+        HeldDemand {
+            demanded: inliner.demanded_in(plan),
+            every,
+            columns: (0..plan.schema().fields().len())
+                .map(|i| inliner.column(plan, i).as_ref().clone())
+                .collect(),
+        }
     }
 }
 
@@ -1090,7 +1160,8 @@ impl PhysicalOptimizerRule for GuardedPhysical {
 }
 
 /// Whether any expression of `plan` can fail, as [`fallible_node`] reads
-/// the physical expressions DataFusion plans from logical ones.
+/// the physical expressions DataFusion plans from logical ones. A tail holds
+/// its input rather than having it as a child, and says whether that can.
 pub(crate) fn physical_plan_can_fail(plan: &Arc<dyn ExecutionPlan>) -> bool {
     use datafusion::physical_expr::expressions::{BinaryExpr, LikeExpr, Literal, NegativeExpr};
     let mut fails = false;
@@ -1168,6 +1239,9 @@ pub(crate) fn physical_plan_can_fail(plan: &Arc<dyn ExecutionPlan>) -> bool {
                 })
             })
         });
+        fails |= node
+            .downcast_ref::<TailExec>()
+            .is_some_and(TailExec::input_can_fail);
         Ok(if fails {
             TreeNodeRecursion::Stop
         } else {
