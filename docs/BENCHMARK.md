@@ -144,8 +144,9 @@ plan construction only.
 
 `--suite topk` (#580) measures what a slice of a sorted table costs against
 the full sort. A slice keeps K = offset + length rows of the sort, which
-DataFusion plans as a TopK (`SortExec: TopK(fetch=K)`); `tail(n)` counts the
-rows with `len()` before it returns that plan. It is the baseline for the two
+DataFusion plans as a TopK (`SortExec: TopK(fetch=K)`). `tail(n)` was such a
+slice, after counting the rows with `len()`; since #582 it reads the full
+sort once and counts nothing. The suite is the baseline for the two
 implementation PRs under #345, so both can rerun it before and after their
 change:
 
@@ -161,16 +162,16 @@ chunk, so `from_arrow` reads it as one in-memory partition; the run fails if
 the scan has more. It runs at target partitions 1 and 8 (or at
 `--target-partitions` alone), building the table under each layout before
 timing. Each case gets one warmup and five timed runs (`--iterations`), and
-times the call and the `collect()` of its result, so `tail()`'s count is
+times the call and the `collect()` of its result, so work done at the call is
 inside the timed region:
 
 | Case | Call |
 |---|---|
 | `sort` | `t.sort("a")` |
 | `len_input` | `len(t)` |
-| `len_sort` | `len(t.sort("a"))`: the count `tail()` makes |
+| `len_sort` | `len(t.sort("a"))`: the count `tail()` made before #582 |
 | `tail_5` | `t.sort("a").tail(5)` |
-| `slice_n_minus_5_5` | `t.sort("a").slice(N - 5, 5)`: `tail(5)` without its count |
+| `slice_n_minus_5_5` | `t.sort("a").slice(N - 5, 5)`: the slice `tail(5)` was before #582, without its count |
 | `slice_10_n_minus_20` | `t.sort("a").slice(10, N - 20)` |
 | `head_5` | `t.sort("a").head(5)` |
 | `slice_10_5` | `t.sort("a").slice(10, 5)` |

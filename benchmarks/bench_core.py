@@ -738,10 +738,11 @@ def save_results(results: list[BenchmarkResult], path: str) -> None:
 # DataFusion plans as a TopK (a sort with a fetch of K). For small K that
 # avoids sorting every row; for K near the row count the heap may cost more
 # than the full sort. This suite measures where the two cross for LTSeq,
-# whose sort adds a position key for stability (#268) and whose tail() counts
-# the rows (len()) before it returns its plan. Every case times the call and
-# the collect() of its result, so tail()'s count is inside the timed region.
-# len(t.sort("a")) is timed on its own to isolate that count.
+# whose sort adds a position key for stability (#268). tail() was such a
+# slice, after counting the rows (len()); since #582 it reads the full sort
+# once. Every case times the call and the collect() of its result, so work
+# done at the call is inside the timed region. len(t.sort("a")) times the
+# count tail() used to make.
 
 TOPK_ROWS = 5_000_000
 TOPK_SEED = 580
@@ -805,7 +806,7 @@ def topk_cases(n: int) -> list[SliceCase]:
         SliceCase("len_input", lambda t: len(t)),
         SliceCase("len_sort", lambda t: len(sorted_by_key(t))),
         SliceCase("tail_5", lambda t: sorted_by_key(t).tail(5), n - 5, 5),
-        # tail(5)'s slice without its count.
+        # The slice tail(5) was before #582, without its count.
         SliceCase("slice_n_minus_5_5", lambda t: sorted_by_key(t).slice(n - 5, 5), n - 5, 5),
         SliceCase("slice_10_n_minus_20", lambda t: sorted_by_key(t).slice(10, n - 20), 10, n - 20),
         SliceCase("head_5", lambda t: sorted_by_key(t).head(5), 0, 5),

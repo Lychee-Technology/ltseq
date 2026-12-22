@@ -204,7 +204,6 @@ For order, **Safe** means the rule never changes the sequence of the rows it kee
 | `EnsureCooperative` | physical | Safe: adds yield points | Safe | |
 | `FilterPushdown(Post)` | physical | Restricted: pushes the dynamic filters of TopK, joins and aggregates into scans, which skip rows by them (the pruning row above). Runs only on plans in which nothing can fail. The aggregates' filter is off (#253) | Safe | `GuardedPhysical`; `plan_guard_filter_pushdown_post`, `plan_guard_disabled_rules` |
 | `ltseq_no_zero_fetch_sorts` | physical | Safe: a guard for the sort that `eliminate_limit` keeps under `head(0)`. A sort or sort-preserving merge with a fetch of 0 becomes one without a fetch under a `LocalLimitExec` of 0 rows, which reads the whole sorted input once, so every key is evaluated | Safe: it returns no rows, as before | `plan_guard_eliminate_limit` |
-| `ltseq_keep_ordered_dictionaries` | physical | Safe: evaluates and drops nothing. Over a `tail` (#582) it puts a node that restores the ordered flag of dictionary columns above a projection, and removes the round-robin repartitioning of rows that hold a dictionary | Safe: without the repartitioning a tail's rows stay on its one partition, in its order | `test_an_ordered_dictionary_stays_ordered_and_keeps_its_ranking` |
 
 <!-- rule-inventory:end -->
 

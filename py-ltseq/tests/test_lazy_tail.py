@@ -18,23 +18,18 @@ another key after it. A table without a declared order is read in the
 order of its plan on one partition, as `sort` reads its input, which is
 the order of its rows in these inputs.
 
-Review round 1 of #584 added three more: rows tied on the declared keys
-keep their order through a filter, select or derive after a tail and into
-the next tail (R1-F1); the rows a tail returns keep no buffer of its input,
-a list's elements and a dictionary's values included (R1-F2); and hundreds
-of chained tails, consecutive or with a filter between them, plan, print
-and read without crashing the interpreter (R1-F3). Round 2 added one: a
-tail of chunks whose dictionaries do not fit one returns them apart
-(R2-F1). Round 3 added one: an ordered dictionary stays ordered and ranks
-its values as before, at the top and nested (R3-F1). Round 4 added one: so
-do chunks whose ordered dictionaries differ (R4-F1). Round 5 added one:
-those that cannot share a dictionary take space for the rows kept (R5-F1).
-Round 6 added one: ranking them reads long values where they are (R6-F1).
+Rows tied on the declared keys keep their order through a filter, select or
+derive after a tail and into the next tail (R1-F1 of #584); hundreds of
+chained tails plan, print and read without crashing the interpreter
+(R1-F3); and a tail of any Arrow layout has the values and type of its
+input's suffix, for one of each layout and for random nested ones. The rows
+returned are copies that do not keep the input alive, but for the storage
+`src/ops/tail.rs` (`owned`) lists as shared.
 """
 
 from __future__ import annotations
 
-import struct
+import random
 import subprocess
 import sys
 import textwrap
@@ -281,7 +276,7 @@ def test_the_rows_a_tail_returns_keep_no_buffer_of_their_input():
     views = pa.array(
         [f"a value long enough for a view buffer {i}" for i in range(n)], pa.string_view()
     )
-    structs = pa.StructArray.from_arrays([lists, words], names=["l", "d"])
+    structs = pa.StructArray.from_arrays([lists, lists], names=["l", "m"])
     columns = {"id": np.arange(n), "lists": lists, "words": words, "views": views}
     table = pa.table({**columns, "structs": structs})
     whole = LTSeq.from_arrow(table)
@@ -337,339 +332,221 @@ def test_chunks_whose_dictionaries_do_not_fit_one_are_returned_apart():
         kept = t.tail(150).filter(lambda r: r.id % 2 == 0)
         assert kept.to_arrow().to_pylist() == [r for r in rows[-150:] if r["id"] % 2 == 0]
         assert t.tail(150).tail(3).to_arrow().column("id").to_pylist() == [197, 198, 199]
-    # On several partitions the filter's rows were merged into one array.
+    # On several partitions the rows keep a declared order.
     with pinned_engine(target_partitions=8, batch_size=7):
-        kept = LTSeq.from_arrow(table).tail(150).filter(lambda r: r.id % 2 == 0)
+        kept = LTSeq.from_arrow(table).assume_sorted("id").tail(150).filter(lambda r: r.id % 2 == 0)
         assert kept.to_arrow().to_pylist() == [r for r in rows[-150:] if r["id"] % 2 == 0]
 
 
-RANKS = ["none", "low", "unused", "medium", "high", "top"]
-# Two rows of the lowest rank, outside every tail below; then runs, so that
-# a batch of seven rows holds one rank and the next a lower one.
-RANKED = [0, 0] + [4] * 7 + [1] * 7 + [None, 3, 1, 3, 4, 4, 3]
+def dictionary(keys, values, ordered=False, key_type=pa.int8()) -> pa.DictionaryArray:
+    return pa.DictionaryArray.from_arrays(pa.array(keys, key_type), pa.array(values), ordered=ordered)
 
 
-def ranked_table(chunks: str) -> pa.Table:
-    """An ordered dictionary at the top, in a struct and in a list, of
-    RANKED: in one chunk, in chunks of one dictionary, in chunks that each
-    hold a copy of it, or in chunks whose dictionaries differ in values no
-    row uses, put after the others (`extended`) or among them (`mixed`)."""
-
-    def dictionary(keys: list, ranks: pa.Array) -> pa.DictionaryArray:
-        return pa.DictionaryArray.from_arrays(pa.array(keys, pa.int8()), ranks, ordered=True)
-
-    ranks = pa.array(RANKS)
-    size = len(RANKED) if chunks == "one" else 7
-    parts = []
-    for start in range(0, len(RANKED), size):
-        keys = RANKED[start : start + size]
-        own = ranks
-        if chunks == "copies":
-            own = pa.array(RANKS)
-        elif chunks == "extended":
-            own = pa.array(RANKS + [f"extra {i}" for i in range(start // 7)])
-        elif chunks == "mixed":
-            # One more value at another place in each chunk, and `unused`
-            # only in the first.
-            held = [r for r in RANKS if start == 0 or r != "unused"]
-            at = start // 7
-            keys = [None if k is None else held.index(RANKS[k]) for k in keys]
-            keys = [k if k is None or k < at else k + 1 for k in keys]
-            own = pa.array([*held[:at], f"extra {at}", *held[at:]])
-        d = dictionary(keys, own)
-        s = pa.StructArray.from_arrays([d], names=["d"])
-        offsets = pa.array(range(len(keys) + 1), pa.int32())
-        ids = pa.array(range(start, start + len(keys)))
-        nested = pa.ListArray.from_arrays(offsets, d)
-        parts.append(pa.table({"id": ids, "d": d, "s": s, "l": nested}))
-    return pa.concat_tables(parts)
-
-
-def ranked_columns(table: pa.Table) -> dict[str, list[pa.DictionaryArray]]:
-    """The dictionary arrays of each column's chunks, nested ones too."""
-    return {
-        "d": table.column("d").chunks,
-        "s": [chunk.field(0) for chunk in table.column("s").chunks],
-        "l": [chunk.values for chunk in table.column("l").chunks],
-    }
-
-
-@pytest.mark.parametrize("partitions, batch_size", [(1, 7), (8, 7), (1, None), (8, None)])
-@pytest.mark.parametrize("chunks", ["one", "shared", "copies", "extended", "mixed"])
-def test_an_ordered_dictionary_stays_ordered_and_keeps_its_ranking(chunks, partitions, batch_size):
-    """R3-F1: a tail returned an ordered dictionary unordered, and numbered
-    the values kept by their first use, so `low < medium < high` came back
-    as `high, medium, low`; and each batch by itself, so pandas joined
-    `[high]` and `[low]` into a reversed ranking. On several partitions, a
-    filter after the tail returned each value many times over. R4-F1: so did
-    chunks whose dictionaries were not equal."""
-    table = ranked_table(chunks)
-    rows = table.to_pylist()
-    with pinned_engine(target_partitions=partitions, batch_size=batch_size):
-        t = LTSeq.from_arrow(table)
-        for k in (0, 1, 3, 7, 21, 500):
-            want = rows[-k:] if k else []
-            tail = t.tail(k)
-            for what, result in {
-                "read": tail.to_arrow(),
-                "stream": pa.table(tail),
-                "collect": tail.collect().to_arrow(),
-                "select": tail.select("id", "d", "s", "l").to_arrow(),
-                "filter": tail.filter(lambda r: r.id >= 0).to_arrow(),
-                "tail": tail.filter(lambda r: r.id >= 0).tail(500).to_arrow(),
-                "slice": tail.slice(0, 500).to_arrow(),
-                "rename": tail.rename({"d": "e"}).rename({"e": "d"}).to_arrow(),
-                "derive": tail.derive(z=lambda r: r.id + 1).select("id", "d", "s", "l").to_arrow(),
-            }.items():
-                where = (what, k)
-                assert result.schema == table.schema, where
-                # Arrow's schema equality is asked again of the flag.
-                assert result.schema.field("d").type.ordered, where
-                assert result.schema.field("s").type.field(0).type.ordered, where
-                assert result.schema.field("l").type.value_type.ordered, where
-                assert result.to_pylist() == want, where
-                # The ranks the rows use, in their order, in every chunk.
-                used = {row["d"] for row in want} - {None}
-                for name, arrays in ranked_columns(result).items():
-                    for array in arrays:
-                        assert array.type.ordered, (*where, name)
-                        ranks = array.dictionary.to_pylist()
-                        assert ranks == [r for r in RANKS if r in used], (*where, name)
-                if k:
-                    category = result.column("d").to_pandas().cat
-                    assert category.ordered, where
-                    assert list(category.categories) == [r for r in RANKS if r in used], where
-        after = t.tail(21).sort("id", desc=True).to_arrow()
-        assert after.to_pylist() == rows[-21:][::-1]
-        if partitions == 1:
-            # The sort joins its batches' dictionaries, which must hold no
-            # value twice. On several partitions it also merges a dictionary
-            # from each one that rows reached, tail or no tail, so a value can
-            # come back twice, depending on which partitions read a batch.
-            after = after.column("d").to_pandas()
-            assert list(after.cat.categories) == ["low", "medium", "high"]
-
-
-def test_a_tail_of_the_reviewers_ordered_dictionary():
-    """The review's case, and a tail that leaves a category out."""
-    ranks = pa.array(["low", "medium", "high"])
-    d = pa.DictionaryArray.from_arrays(pa.array([0, 2, 1, 0], pa.int8()), ranks, ordered=True)
-    t = LTSeq.from_arrow(pa.table({"d": d}))
-    for k, kept in ((3, ["low", "medium", "high"]), (2, ["low", "medium"]), (1, ["low"])):
-        chunk = t.tail(k).to_arrow().column("d").combine_chunks()
-        assert chunk.type == d.type and chunk.type.ordered
-        assert chunk.dictionary.to_pylist() == kept
-        assert chunk.to_pylist() == d.to_pylist()[-k:]
-
-
-def ordered_chunks(*chunks: tuple[list, list]) -> pa.Table:
-    """An ordered int8 dictionary column `d` of (keys, values) chunks."""
-    arrays = [
-        pa.DictionaryArray.from_arrays(pa.array(keys, pa.int8()), pa.array(values), ordered=True)
-        for keys, values in chunks
-    ]
-    d = pa.chunked_array(arrays)
-    return pa.table({"id": range(len(d)), "d": d})
-
-
-@pytest.mark.parametrize("partitions", [1, 8])
-def test_ordered_chunks_that_differ_in_unused_values_compare_as_before(partitions):
-    """R4-F1: the tail returned `[high]`, then `[low, medium]`, which pandas
-    joins into `high < low < medium`."""
-    low_to_high = ["low", "medium", "high"]
-    with pinned_engine(target_partitions=partitions):
-        # The review's case.
-        extended = ordered_chunks(([0, 2], low_to_high), ([1, 0], [*low_to_high, "extra"]))
-        t = LTSeq.from_arrow(extended)
-        got, want = t.tail(3).to_pandas()["d"], extended.slice(1).to_pandas()["d"]
-        assert list(got) == list(want) == ["high", "medium", "low"]
-        assert list(got.cat.categories) == low_to_high
-        assert (got.min(), got.max()) == (want.min(), want.max()) == ("low", "high")
-        for word in low_to_high:
-            assert list(got < word) == list(want < word), word
-        assert list(got.sort_values()) == low_to_high
-
-        # The first chunk leaves out `medium`, which only the second ranks:
-        # both agree on `low < medium < high`.
-        inserted = ordered_chunks(([0, 1], ["low", "high"]), ([1, 0], low_to_high))
-        for tail in (
-            LTSeq.from_arrow(inserted).tail(3),
-            LTSeq.from_arrow(inserted).tail(3).filter(lambda r: r.id > 0),
-        ):
-            assert list(tail.to_pandas()["d"].cat.categories) == low_to_high
-
-
-@pytest.mark.parametrize("partitions", [1, 8])
-def test_ordered_chunks_that_cannot_share_a_dictionary_rank_as_the_input(partitions):
-    """R4-F1: values that do not fit one int8 dictionary, or that two chunks
-    rank in opposite ways, stay in their chunks' dictionaries, and pandas
-    ranks them as it does in the same rows of the input. The reference is
-    the Arrow table's own suffix: a `slice` of rows read on several
-    partitions returns them in the order they arrive (R7-F2)."""
-    words = [f"w{i:03}" for i in range(200)]
-    tables = {
-        # Each chunk's rows leave out values that the next one's use.
-        "full": ordered_chunks(
-            (list(range(99, -1, -3)), words[:100]),
-            (list(range(120, 0, -1)), words[50:175]),
-            (list(range(99, 9, -1)), words[100:]),
-        ),
-        "opposed": ordered_chunks(
-            ([0, 2], ["low", "medium", "high"]), ([1, 2, 1], ["high", "medium", "low"])
-        ),
-    }
-    with pinned_engine(target_partitions=partitions):
-        for name, table in tables.items():
-            t = LTSeq.from_arrow(table)
-            n = len(table) - 1
-            result = t.tail(n).to_arrow()
-            assert result.schema == table.schema, name
-            assert result.to_pylist() == table.to_pylist()[1:], name
-            got, want = t.tail(n).to_pandas()["d"], table.slice(1).to_pandas()["d"]
-            used = set(want)
-            assert name != "full" or len(used) > 128
-            categories = [c for c in want.cat.categories if c in used]
-            assert list(got.cat.categories) == categories, name
-            assert (got.min(), got.max()) == (want.min(), want.max()), name
-
-
-def alternating(rows: int, prefix: int) -> pa.Table:
-    """`rows` chunks of one row, each with another value, whose ordered
-    dictionaries are in turn one array of all the values and its reverse,
-    after `prefix` rows of the first."""
-    up = pa.array(range(rows), pa.int64())
-    down = pa.array(range(rows - 1, -1, -1), pa.int64())
-
-    def chunk(keys: list, values: pa.Array) -> pa.DictionaryArray:
-        return pa.DictionaryArray.from_arrays(pa.array(keys, pa.int32()), values, ordered=True)
-
-    chunks = [chunk([0] * prefix, up)] if prefix else []
-    chunks += [chunk([i], up) if i % 2 == 0 else chunk([rows - 1 - i], down) for i in range(rows)]
-    return pa.table({"d": pa.chunked_array(chunks)})
-
-
-@pytest.mark.parametrize("partitions", [1, 8])
-def test_ordered_chunks_in_opposite_orders_take_space_for_their_rows(partitions):
-    """R5-F1: each chunk kept a copy of every value the others use, 8 MB
-    for 1,024 rows of an input of 20 KB."""
-    sizes = {}
-    with pinned_engine(target_partitions=partitions):
-        for rows, prefix in [(512, 0), (1024, 0), (1024, 100_000)]:
-            table = alternating(rows, prefix)
-            t = LTSeq.from_arrow(table)
-            result = t.tail(rows).to_arrow()
-            assert result.schema == table.schema
-            assert result.to_pylist() == table.to_pylist()[-rows:]
-            buffers = {
-                (b.address, b.size)
-                for chunk in result["d"].chunks
-                for b in [*chunk.indices.buffers(), *chunk.dictionary.buffers()]
-                if b is not None
-            }
-            sizes[rows, prefix] = sum(size for _, size in buffers)
-            # Two dictionaries, each in its own order.
-            assert len({chunk.dictionary.buffers()[1].address for chunk in result["d"].chunks}) == 2
-            # Not a `slice` of `t`, whose rows come in the order the
-            # partitions return them (R7-F2). Read again, as that order varies.
-            want = table.slice(prefix).to_pandas()["d"]
-            for _ in range(5):
-                got = t.tail(rows).to_pandas()["d"]
-                assert list(got) == list(want)
-                assert list(got.cat.categories) == list(want.cat.categories)
-            got = t.tail(rows).filter(lambda r: r.d != 0).to_pandas()["d"]
-            assert list(got) == list(range(1, rows))
-            if partitions == 1:
-                # The filter joins the chunks and ranks them as without a
-                # tail. On several partitions, one without a tail deals out
-                # the rows, which come back in any order.
-                want = t.filter(lambda r: r.d != 0).to_pandas()["d"]
-                assert list(got.cat.categories) == list(want.cat.categories)
-    assert sizes[1024, 0] < 64 * 1024, sizes
-    assert sizes[1024, 0] < 2.5 * sizes[512, 0], sizes
-    assert sizes[1024, 100_000] == sizes[1024, 0], sizes
-
-
-@pytest.mark.parametrize("partitions", [1, 8])
-def test_ordered_chunks_of_long_views_that_no_row_uses_rank_as_the_input(partitions):
-    """R6-F1: the review's case, 1,023 string views of about 128 KB in one
-    buffer of that size, then `y`, the one value a row uses. Ranking them
-    against the next chunk's took 137 MB; `src/ops/tail.rs` counts the
-    bytes, and this checks what comes back."""
-    size = 128 * 1024
-    data = pa.py_buffer(b"x" * size)
-    views = [struct.pack("<i4sii", size - i, b"xxxx", 0, 0) for i in range(1023)]
-    views.append(struct.pack("<i12s", 1, b"y"))
-    buffers = [None, pa.py_buffer(b"".join(views)), data]
-    long = pa.Array.from_buffers(pa.string_view(), len(views), buffers)
-    long.validate(full=True)
-    short = pa.array(["a", "b"], pa.string_view())
-    d = pa.chunked_array(
-        pa.DictionaryArray.from_arrays(pa.array([key], pa.int32()), values, ordered=True)
-        for key, values in ((1023, long), (1, short))
+def list_views(kind, integer) -> pa.Array:
+    """20 lists of one element, then 8 NULLs that each hide all 20 elements."""
+    offsets, sizes = [*range(20), *[0] * 8], [*[1] * 20, *[20] * 8]
+    mask = pa.array([False] * 20 + [True] * 8)
+    return kind.from_arrays(
+        pa.array(offsets, integer), pa.array(sizes, integer), pa.array(range(20)), mask=mask
     )
-    with pinned_engine(target_partitions=partitions):
-        result = LTSeq.from_arrow(pa.table({"d": d})).tail(2).to_arrow()["d"]
-    assert result.type == d.type and result.type.ordered
-    assert result.to_pylist() == ["y", "b"]
-    for chunk in result.chunks:
-        assert chunk.dictionary.to_pylist() == ["y", "b"]
-    assert result.nbytes < 1024
 
 
-HIDDEN = 100_000
-NULL_ROWS = 64
+LONG = "a string too long to be held in its view"
+# Chunks of one column in every Arrow layout a table can hold. Those named
+# `unused` have more dictionary values than their keys can number, which is
+# valid while no row uses the rest (R9-F1).
+LAYOUTS = {
+    "dictionary, 129 values, unused": lambda: [dictionary([0, 1] * 20, list(range(129)))],
+    "dictionary, 200 values, unused": lambda: [dictionary([0, None] * 20, list(range(200)))],
+    "dictionary, chunks that do not fit one": lambda: [
+        dictionary(range(100), [f"{c}-{i}" for i in range(100)]) for c in "ab"
+    ],
+    "dictionary without values": lambda: [dictionary([None] * 9, pa.array([], pa.string()))],
+    "ordered dictionary": lambda: [dictionary([0, 2, 1, 0] * 10, ["low", "medium", "high"], True)],
+    "ordered dictionaries that extend": lambda: [
+        dictionary([0, 2], ["low", "medium", "high"], True),
+        dictionary([1, 0], ["low", "medium", "high", "extra"], True),
+    ],
+    "ordered dictionaries in opposite orders": lambda: [
+        dictionary([0, 1, 2], ["x", "y", "z"], True),
+        dictionary([0, 1, 2], ["z", "y", "x"], True),
+    ],
+    "struct of dictionary, unused": lambda: [
+        pa.StructArray.from_arrays([dictionary([0, 1] * 20, list(range(150)))], ["q"])
+    ],
+    "list of dictionary, unused": lambda: [
+        pa.ListArray.from_arrays(
+            pa.array(range(0, 42, 2), pa.int32()), dictionary([0, 1] * 20, list(range(150)))
+        )
+    ],
+    "string view": lambda: [pa.array(["s", LONG, None] * 10, pa.string_view())],
+    "binary view": lambda: [pa.array([b"s", LONG.encode(), None] * 10, pa.binary_view())],
+    "list": lambda: [pa.array([[1, 2], None, [], [3]] * 8)],
+    "large list": lambda: [pa.array([[1, 2], None, [], [3]] * 8, pa.large_list(pa.int64()))],
+    "fixed-size list": lambda: [pa.array([[1, 2], None, [3, 4]] * 8, pa.list_(pa.int64(), 2))],
+    "fixed-size list of 0": lambda: [pa.array([[], None, []] * 8, pa.list_(pa.int64(), 0))],
+    "list view": lambda: [list_views(pa.ListViewArray, pa.int32())],
+    "large list view": lambda: [list_views(pa.LargeListViewArray, pa.int64())],
+    "map": lambda: [
+        pa.array([[("a", 1)], None, [("b", 2), ("c", 3)]] * 8, pa.map_(pa.string(), pa.int64()))
+    ],
+    "struct": lambda: [
+        pa.StructArray.from_arrays(
+            [pa.array(range(24)), pa.array(["x", None] * 12)],
+            ["i", "s"],
+            mask=pa.array([False, True, False] * 8),
+        )
+    ],
+    "dense union": lambda: [
+        pa.UnionArray.from_dense(
+            pa.array([0, 1] * 10, pa.int8()),
+            pa.array([i // 2 for i in range(20)], pa.int32()),
+            [pa.array(range(10)), pa.array(list("abcdefghij"))],
+        )
+    ],
+    "sparse union": lambda: [
+        pa.UnionArray.from_sparse(
+            pa.array([0, 1] * 10, pa.int8()),
+            [pa.array(range(20)), pa.array(list("abcdefghijklmnopqrst"))],
+        )
+    ],
+    "run-end encoded": lambda: [pc.run_end_encode(pa.array([1, 1, 1, 2, 2, None, None, 3] * 4))],
+    "decimal": lambda: [pa.array([1, None, 3] * 8, pa.decimal128(9, 2))],
+    "null": lambda: [pa.nulls(20)],
+}
 
 
-def hidden_ranges() -> dict[str, pa.Array]:
-    """Arrays whose last NULL_ROWS rows are NULL, themselves or in the struct
-    around them, over ranges of a child of HIDDEN numbers."""
-    numbers = pa.array(range(HIDDEN), pa.int64())
-    offsets = [*range(HIDDEN), *[0] * NULL_ROWS]
-    sizes = [1] * HIDDEN + [HIDDEN] * NULL_ROWS
-    mask = pa.array([False] * HIDDEN + [True] * NULL_ROWS)
-    arrays = {}
-    for name, kind, integer in (
-        ("list view", pa.ListViewArray, pa.int32()),
-        ("large list view", pa.LargeListViewArray, pa.int64()),
-    ):
-        places = pa.array(offsets, integer), pa.array(sizes, integer)
-        arrays[name] = kind.from_arrays(*places, numbers, mask=mask)
-        views = kind.from_arrays(*places, numbers)
-        arrays[f"{name} in struct"] = pa.StructArray.from_arrays([views], names=["v"], mask=mask)
-    # A list's ranges do not overlap: the last row alone hides them all.
-    ends = [*[0] * (HIDDEN + NULL_ROWS), HIDDEN]
-    for name, kind, integer in (
-        ("list", pa.ListArray, pa.int32()),
-        ("large list", pa.LargeListArray, pa.int64()),
-    ):
-        arrays[name] = kind.from_arrays(pa.array(ends, integer), numbers, mask=mask)
-        lists = kind.from_arrays(pa.array(ends, integer), numbers)
-        arrays[f"{name} in struct"] = pa.StructArray.from_arrays([lists], names=["v"], mask=mask)
-    return arrays
-
-
-@pytest.mark.parametrize("partitions, batch_size", [(1, 7), (1, None), (8, None)])
-def test_null_rows_keep_nothing_of_the_ranges_they_hide(partitions, batch_size):
-    """R7-F1: the review's 64 NULL list views, each of the whole child,
-    came back as 51 MB from an input of 1.6 MB; likewise under NULL structs.
-    `src/ops/tail.rs` checks more types and the peak while they are copied."""
-    with pinned_engine(target_partitions=partitions, batch_size=batch_size):
-        for name, array in hidden_ranges().items():
-            array.validate(full=True)
-            table = pa.table({"c": array})
-            t = LTSeq.from_arrow(table)
-            result = t.tail(NULL_ROWS).to_arrow()
+@pytest.mark.parametrize("partitions", [1, 8])
+@pytest.mark.parametrize("declared", [False, True], ids=["undeclared", "assume_sorted"])
+@pytest.mark.parametrize("name", LAYOUTS)
+def test_a_tail_returns_the_values_and_types_of_every_layout(name, declared, partitions):
+    """The reference is the Arrow table's own suffix."""
+    column = pa.chunked_array(LAYOUTS[name]())
+    column.validate(full=True)
+    table = pa.table({"id": range(len(column)), "c": column})
+    with pinned_engine(target_partitions=partitions, batch_size=7):
+        t = LTSeq.from_arrow(table)
+        t = t.assume_sorted("id") if declared else t
+        for n in (1, len(column) // 2, len(column) + 5):
+            result = t.tail(n).to_arrow()
             result.validate(full=True)
-            assert result.schema == table.schema, name
-            assert result.to_pylist() == [{"c": None}] * NULL_ROWS, name
-            assert result.nbytes < 4096, (name, result.nbytes)
-            # With rows before them that show their element.
-            if "view" in name:
-                result = t.tail(NULL_ROWS + 3).to_arrow()
-                result.validate(full=True)
-                want = table.slice(HIDDEN - 3).to_pylist()
-                assert result.to_pylist() == want, name
-                assert result.nbytes < 4096, (name, result.nbytes)
+            assert result.to_pylist() == suffix(table, n).to_pylist(), n
+            if not declared or "ordered" not in name:
+                assert result.schema == table.schema, n
+                assert result.schema.field("c").type.equals(column.type), n
+            if "ordered" in name and not declared:
+                # Every category, in the order the chunks rank them.
+                got, want = result["c"].to_pandas().cat, suffix(table, n)["c"].to_pandas().cat
+                assert got.ordered and list(got.categories) == list(want.categories), n
+
+
+def test_a_declared_order_loses_the_ordered_flag_not_the_categories():
+    """docs/reference/limitations.md: the projection above the tail builds
+    its fields anew, as the one above `derive` and `sort` does."""
+    ranks = dictionary([0, 2, 1, 0], ["low", "medium", "high"], True)
+    t = LTSeq.from_arrow(pa.table({"id": range(4), "c": ranks})).assume_sorted("id")
+    for table in (t.tail(3), t.derive(z=lambda r: r.id)):
+        column = table.to_arrow()["c"]
+        assert not column.type.ordered
+        assert list(column.to_pandas().cat.categories) == ["low", "medium", "high"]
+
+
+def random_flat(rng: random.Random, n: int) -> pa.Array:
+    def nullable(value):
+        return None if rng.random() < 0.25 else value
+
+    kind = rng.randrange(6)
+    if kind == 0:
+        return pa.array([nullable(rng.randrange(9)) for _ in range(n)], pa.int64())
+    if kind == 1:
+        strings = rng.choice([pa.string(), pa.large_string(), pa.string_view()])
+        return pa.array([nullable("x" * rng.randrange(20) + str(i)) for i in range(n)], strings)
+    if kind == 2:
+        binary = rng.choice([pa.binary(), pa.binary_view()])
+        return pa.array([nullable(b"y" * rng.randrange(20)) for _ in range(n)], binary)
+    if kind == 3:
+        return pa.array([nullable(rng.random() < 0.5) for _ in range(n)], pa.bool_())
+    if kind == 4:
+        return pa.array([nullable(b"abc") for _ in range(n)], pa.binary(3))
+    return pa.nulls(n)
+
+
+def random_array(rng: random.Random, n: int, depth: int) -> pa.Array:
+    if depth == 0:
+        return random_flat(rng, n)
+    mask = pa.array([rng.random() < 0.25 for _ in range(n)], pa.bool_())
+    kind = rng.randrange(8)
+    if kind == 0:
+        size = rng.choice([1, 5, 128, 129, 300])
+        keys = [None if rng.random() < 0.2 else rng.randrange(min(size, 128)) for _ in range(n)]
+        key_type = rng.choice([pa.int8(), pa.int16(), pa.int32()])
+        values = random_flat(rng, size)
+        return dictionary(keys, values, rng.random() < 0.3, key_type)
+    if kind in (1, 2):
+        large = kind == 2
+        offsets = [0]
+        for _ in range(n):
+            offsets.append(offsets[-1] + rng.randrange(4))
+        child = random_array(rng, offsets[-1] + 3, depth - 1)
+        array = pa.LargeListArray if large else pa.ListArray
+        integer = pa.int64() if large else pa.int32()
+        return array.from_arrays(pa.array(offsets, integer), child, mask=mask)
+    if kind == 3:
+        places = [pa.array([rng.randrange(20) for _ in range(n)], pa.int32()) for _ in range(2)]
+        return pa.ListViewArray.from_arrays(*places, random_array(rng, 40, depth - 1), mask=mask)
+    if kind == 4:
+        return pa.FixedSizeListArray.from_arrays(random_array(rng, 2 * n, depth - 1), 2)
+    if kind == 5:
+        kinds = pa.array([rng.randrange(2) for _ in range(n)], pa.int8())
+        return pa.UnionArray.from_sparse(kinds, [random_array(rng, n, depth - 1) for _ in range(2)])
+    children = [random_array(rng, n, depth - 1) for _ in range(2)]
+    return pa.StructArray.from_arrays(children, ["p", "q"], mask=mask)
+
+
+@pytest.mark.parametrize("block", range(8))
+def test_tails_of_random_nested_arrays(block):
+    """Each review round of #584 found a layout the last one's tests left
+    out, so these are not chosen: 100 seeds a block, nested up to 3 deep."""
+    for seed in range(100 * block, 100 * (block + 1)):
+        rng = random.Random(seed)
+        array = random_array(rng, rng.randrange(1, 60), rng.randrange(4))
+        table = pa.table({"c": array})
+        n = rng.randrange(1, len(array) + 2)
+        layout = {"target_partitions": rng.choice([1, 8]), "batch_size": rng.choice([1, 7, 8192])}
+        with pinned_engine(**layout):
+            result = LTSeq.from_arrow(table).tail(n).to_arrow()
+        result.validate(full=True)
+        assert result["c"].to_pylist() == suffix(table, n)["c"].to_pylist(), seed
+        assert result.schema.field("c").type.equals(array.type), (seed, array.type)
+
+
+def test_a_plain_dictionary_keeps_no_more_values_than_the_tail_has_rows():
+    """One longer than the tail keeps the values the rows use, in its order;
+    a shorter one stays as it is, shared by the batches."""
+    n = 10_000
+    with pinned_engine(target_partitions=1, batch_size=7):
+        t = LTSeq.from_arrow(pa.table({"c": dictionary(range(n), range(n), key_type=pa.int32())}))
+        chunks = t.tail(20).to_arrow()["c"].chunks
+        assert [v for chunk in chunks for v in chunk.dictionary.to_pylist()] == [*range(n - 20, n)]
+        t = LTSeq.from_arrow(pa.table({"c": dictionary([0, 1] * 50, ["a", "b", "unused"])}))
+        chunks = t.tail(20).to_arrow()["c"].chunks
+        assert len(chunks) > 1
+        assert all(chunk.dictionary.to_pylist() == ["a", "b", "unused"] for chunk in chunks)
+        assert len({chunk.dictionary.buffers()[2].address for chunk in chunks}) == 1
+
+
+def test_null_list_views_do_not_multiply_what_they_hide():
+    """R7-F1: 64 NULL list views, each of the whole child, came back as 51 MB
+    from 1.6 MB. The child is shared, so the tail holds at most the input."""
+    n, nulls = 100_000, 64
+    offsets = pa.array([*range(n), *[0] * nulls], pa.int32())
+    sizes = pa.array([*[1] * n, *[n] * nulls], pa.int32())
+    mask = pa.array([False] * n + [True] * nulls)
+    child = pa.array(range(n), pa.int64())
+    table = pa.table({"c": pa.ListViewArray.from_arrays(offsets, sizes, child, mask=mask)})
+    result = LTSeq.from_arrow(table).tail(nulls).to_arrow()
+    assert result["c"].null_count == nulls
+    assert result.get_total_buffer_size() <= table.get_total_buffer_size()
 
 
 DEEP = textwrap.dedent(

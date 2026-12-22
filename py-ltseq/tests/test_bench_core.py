@@ -310,8 +310,8 @@ def test_topk_suite_times_every_case_through_collect(monkeypatch, target_partiti
         assert len(r["samples_ms"]) == 2, name
         assert r["min_ms"] <= r["median_ms"] <= r["max_ms"], name
         assert (r["physical_plan"] is None) == (name in counts), name
-    # tail() counts the rows before it returns its plan; that count is timed.
-    assert "tail_5" in counted_in_timer
+    # tail() returns a plan and counts nothing (#582); only the counts count.
+    assert set(counted_in_timer) == counts
     assert "slice_n_minus_5_5" not in counted_in_timer
     assert rows["sort"]["ratio_to_sort"] == 1
     sweep = [r for r in layout["results"] if r["name"].startswith("sweep_")]

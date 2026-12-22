@@ -30,7 +30,6 @@ use tokio::runtime::Runtime;
 
 use crate::float_statistics::DropFloatStatistics;
 use crate::ops::lookup::OneRowPerKeyPlanner;
-use crate::ops::tail::KeepOrderedDictionaries;
 use crate::rewrite_guard::{
     self, Guarded, GuardedPhysical, KeepDemandedKeys, KeepStableSorts, NoZeroFetchSorts,
 };
@@ -157,11 +156,9 @@ impl LayoutOverrides {
 ///   #273)
 /// - `FloatListZeros`: Last optimizer rule, so a float IN list compares
 ///   -0.0 equal to 0.0 however DataFusion built it (#245)
-/// - `NoZeroFetchSorts`: After DataFusion's physical optimizer rules, so a
-///   sort kept under `head(0)` for a key that can fail reads its whole input
-///   instead of planning a TopK of no rows, which panics (#273)
-/// - `KeepOrderedDictionaries`: Last physical optimizer rule, so a tail's
-///   dictionaries stay as it returns them through the operators above (#582)
+/// - `NoZeroFetchSorts`: Last physical optimizer rule, so a sort kept under
+///   `head(0)` for a key that can fail reads its whole input instead of
+///   planning a TopK of no rows, which panics (#273)
 /// - `DropFloatStatistics`: First physical optimizer rule, so no Parquet
 ///   scan skips or replaces float values by statistics that leave NaN out
 ///   or by bloom filters that tell the zeros apart (#291)
@@ -224,11 +221,10 @@ pub(crate) fn session_context_with(overrides: LayoutOverrides) -> Arc<SessionCon
     // `DropFloatStatistics` goes before DataFusion's physical rules, so the
     // ones that read a scan's statistics see what the scan reads, and
     // `KeepSortsAboveOffsets` too, so `EnsureRequirements` sees its limits;
-    // and `NoZeroFetchSorts` after every rule that gives a sort a fetch.
-    // `KeepOrderedDictionaries` is last, as it changes the projections and
-    // repartitions those rules leave. (`KeepFileOrder`, #325, went with
-    // DataFusion 56: a scan with a declared output ordering always reads its
-    // files in order there, apache/datafusion#26434.)
+    // and `NoZeroFetchSorts` last, after every rule that gives a sort a
+    // fetch. (`KeepFileOrder`, #325, went with DataFusion 56: a scan with a
+    // declared output ordering always reads its files in order there,
+    // apache/datafusion#26434.)
     let rules = [
         Arc::new(DropFloatStatistics) as _,
         Arc::new(KeepSortsAboveOffsets) as _,
@@ -242,10 +238,7 @@ pub(crate) fn session_context_with(overrides: LayoutOverrides) -> Arc<SessionCon
             Arc::clone(rule)
         }
     }))
-    .chain([
-        Arc::new(NoZeroFetchSorts) as _,
-        Arc::new(KeepOrderedDictionaries) as _,
-    ])
+    .chain([Arc::new(NoZeroFetchSorts) as _])
     .collect();
     let state = SessionStateBuilder::new_from_existing(state)
         .with_optimizer_rules(logical)
@@ -313,9 +306,9 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
 ///
 /// DataFusion 55's `EnsureRequirements` pushes an order requirement down
 /// through a `GlobalLimitExec` with a fetch, and gives the operator below it
-/// the limit's fetch without its offset. `sort("a").tail(5).sort("a", "b")`,
-/// when `tail` was a slice (before #582), then kept the first 5 rows by
-/// `(a, b)` beneath the limit, which skipped all of them; above a slice of a table with no declared order, any sort
+/// the limit's fetch without its offset. `sort("a").slice(95, 5).sort("a", "b")`
+/// on 100 rows then kept the first 5 by `(a, b)` beneath the limit, which skipped
+/// all of them; above a slice of a table with no declared order, any sort
 /// did the same. A window's sort and the kernels' own sorts after a slice
 /// lost rows the same way. `EnsureRequirements` does not push a
 /// requirement that carries a fetch through an operator that drops rows, so
