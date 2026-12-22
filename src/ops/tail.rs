@@ -56,7 +56,7 @@ use async_trait::async_trait;
 use datafusion::arrow::array::{
     downcast_dictionary_array, downcast_run_array, make_view, Array, ArrayData, ArrayRef, AsArray,
     DictionaryArray, GenericByteViewArray, PrimitiveArray, RecordBatch, RecordBatchOptions,
-    RunArray, StructArray, UInt64Array, MAX_INLINE_VIEW_LEN,
+    RunArray, StructArray, UInt64Array, UnionArray, MAX_INLINE_VIEW_LEN,
 };
 use datafusion::arrow::buffer::{Buffer, NullBuffer, ScalarBuffer};
 use datafusion::arrow::compute::take;
@@ -765,13 +765,13 @@ fn can_multiply(data_type: &DataType, in_list: bool) -> bool {
 }
 
 /// `rows` of `array`, NULL where `hidden` is: the NULLs of the structs
-/// around it.
+/// around it, which a union cannot show and passes to its children.
 ///
 /// `take` on a struct copies its children's rows before it looks at the
 /// struct's NULLs, so one NULL struct over a long list copied the list,
 /// which nobody can read. Here a struct's NULLs reach its children first.
-/// Only structs do this: what a NULL hides inside a list is copied with the
-/// list's elements, once.
+/// Only structs and the sparse unions in them do this: what a NULL hides
+/// inside a list is copied with the list's elements, once.
 fn taken(
     array: &ArrayRef,
     rows: &ScalarBuffer<u64>,
@@ -797,8 +797,25 @@ fn taken(
         }
         // A union has no NULLs of its own. For a NULL index `take` looks
         // for a child that can hold one, fails without one, and copies the
-        // first row of a sparse union's other children, once per NULL.
-        DataType::Union(_, _) => take(array, &UInt64Array::new(rows.clone(), None), None),
+        // first row of the other children, once per NULL. A child that may
+        // not hold NULLs keeps the values nobody can read.
+        DataType::Union(fields, UnionMode::Sparse) => {
+            let union = array.as_union();
+            let children = fields
+                .iter()
+                .map(|(id, field)| {
+                    let nulls = nulls.as_ref().filter(|_| field.is_nullable());
+                    taken(union.child(id), rows, nulls)
+                })
+                .collect::<Result<_, _>>()?;
+            let ids = rows.iter().map(|&i| union.type_id(i as usize)).collect();
+            Ok(Arc::new(UnionArray::try_new(
+                fields.clone(),
+                ids,
+                None,
+                children,
+            )?))
+        }
         _ => take(array, &UInt64Array::new(rows.clone(), nulls), None),
     }
 }

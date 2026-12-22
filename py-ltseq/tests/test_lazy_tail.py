@@ -351,6 +351,19 @@ def list_views(kind, integer) -> pa.Array:
     )
 
 
+def required_union() -> pa.Array:
+    """A sparse union with a child that may not hold NULLs and one that may."""
+    fields = [
+        pa.field("i", pa.int64(), nullable=False),
+        pa.field("s", pa.struct([pa.field("t", pa.string(), nullable=False)])),
+    ]
+    texts = pa.StructArray.from_arrays([pa.array(list("abcdefghijklmnopqrst"))], fields=[*fields[1].type])
+    kinds = pa.py_buffer(bytes([0, 0, 1, 1] * 5))
+    return pa.Array.from_buffers(
+        pa.sparse_union(fields), 20, [None, kinds], children=[pa.array(range(20)), texts]
+    )
+
+
 LONG = "a string too long to be held in its view"
 # Chunks of one column in every Arrow layout a table can hold. Those named
 # `unused` have more dictionary values than their keys can number, which is
@@ -433,6 +446,9 @@ LAYOUTS = {
             ],
             mask=pa.array([False, True] * 10),
         )
+    ],
+    "NULL structs of a union with a required child": lambda: [
+        pa.StructArray.from_arrays([required_union()], ["u"], mask=pa.array([False, True] * 10))
     ],
     "run-end encoded": lambda: [pc.run_end_encode(pa.array([1, 1, 1, 2, 2, None, None, 3] * 4))],
     "decimal": lambda: [pa.array([1, None, 3] * 8, pa.decimal128(9, 2))],
@@ -778,6 +794,9 @@ def hidden(kind) -> pa.Array:
         return pa.Array.from_buffers(pa.string_view(), 2, [validity, *views.buffers()[1:]])
     if kind == "string":
         child = pa.array([LONG, "y" * 8 * n])
+    elif kind == "sparse union":
+        texts = pa.array([LONG, "y" * 8 * n])
+        child = pa.UnionArray.from_sparse(pa.array([0, 1], pa.int8()), [pa.array([1, 2]), texts])
     else:
         child = pa.ListArray.from_arrays([0, 1, n], pa.array(np.arange(n)))
     if kind == "list, itself NULL":
@@ -788,7 +807,8 @@ def hidden(kind) -> pa.Array:
 
 
 @pytest.mark.parametrize(
-    "kind", ["list", "list, itself NULL", "list, two structs up", "string", "string view"]
+    "kind",
+    ["list", "list, itself NULL", "list, two structs up", "string", "string view", "sparse union"],
 )
 def test_what_a_null_hides_is_not_copied(kind):
     """A NULL struct over a valid list of a million numbers came back with
