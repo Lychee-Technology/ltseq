@@ -171,6 +171,17 @@ print([row["prev"] for row in keyed.derive(prev=lambda r: r.v.shift(1)).to_dicts
 - **Evidence:** `_join_chunks` in `py-ltseq/ltseq/transforms.py`; the timings are from a one-off run, recorded on #569.
 - **Checked:** `68096fb`, 2026-12-20, for the ratios; `28dc317`, the same day, on the audit wheel, where 7-row chunks took 1.3 s and the same rows joined first 0.3 s.
 
+### A short tail can keep its input in memory
+
+- **Affects:** the memory held by the result of `tail(n)`, for as long as that result, a slice of it or a selection of its columns is in use. The rows are correct.
+- **Precondition:** a column that `tail` returns as a slice of the input, or whose storage it shares: a dictionary that is ordered, has no more values than the tail has rows, or is inside another type; a list view; a string or binary view inside another type; a dense union; a run-end encoded array inside another type; a union inside a list; or any column whose chunks share storage, such as a repeated chunk (`pa.concat_tables([t] * 128)`), when copies of the chunks would take more memory than the input. Other columns are copied, and their input is freed.
+- **Behavior:** the storage of such a column stays in memory whole, up to the size of the input, however few of its rows the tail has. Deleting the input does not free it, and neither does keeping only a slice or other columns of the result: a one-row slice, and the `id` column alone, each still held 8.3 MB of an 8.3 MB input. `to_pandas()` can hold it too. It is freed when nothing refers to the result any more.
+- **Workaround:** a result that is used and dropped needs none. To keep one for long, in a cache for example, keep a copy instead: `rows = result.to_pylist()` on the pyarrow table holds nothing of the input.
+- **Class:** accepted: a slice never holds more than the input, while the copies could be many times larger, and avoiding both needs code for each Arrow layout. v0.5 decodes dictionary and run-end encoded columns and turns list views into lists (contract §6.2).
+- **Owner:** owner decisions of 2026-12-22 on #582.
+- **Evidence:** `test_a_tail_holds_no_more_than_its_input` and `test_chunks_that_share_storage_are_not_copied_apart` in `test_lazy_tail.py`; the 8.3 MB are from a one-off run.
+- **Checked:** `b67af14`, 2026-12-22, on #584's debug build.
+
 ### tail of an ordered dictionary column after assume_sorted
 
 - **Affects:** `tail(n)` on a table with an ordered dictionary column, a pandas ordered categorical.
