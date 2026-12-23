@@ -732,11 +732,11 @@ note = "Without a declared order the rows returned need not be the first in file
 
 [[note]]
 member = "LTSeq.search_pattern"
-note = "Needs a declared order but does not check for one; see [known limitations](limitations.md#search_pattern-accepts-a-table-without-a-declared-order)."
+note = "Raises `SortRequiredError` on a table without a declared order."
 
 [[note]]
 member = "LTSeq.search_pattern_count"
-note = "Needs a declared order but does not check for one; see [known limitations](limitations.md#search_pattern-accepts-a-table-without-a-declared-order)."
+note = "Raises `SortRequiredError` on a table without a declared order."
 
 [[note]]
 member = "LTSeq.write_csv"

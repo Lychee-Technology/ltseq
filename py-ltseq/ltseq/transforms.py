@@ -43,6 +43,19 @@ def _window_sort_required_error() -> Exception:
     )
 
 
+def _pattern_sort_required_error(method: str) -> Exception:
+    """Build the SortRequiredError ``search_pattern`` and
+    ``search_pattern_count`` raise on a table with no declared row order."""
+    from .exceptions import SortRequiredError
+
+    return SortRequiredError(
+        f"{method}() matches its steps on consecutive rows and therefore "
+        "requires a declared row order, with or without partition_by. Call "
+        ".sort(...) first, or .assume_sorted(...) if the data is already "
+        "ordered." + _COMPUTED_SORT_HINT
+    )
+
+
 def _process_select_col(col: str | Callable, schema: dict[str, str]) -> dict[str, Any] | list[dict[str, Any]]:
     """Process a single column argument for select()."""
     if isinstance(col, str):
@@ -1207,6 +1220,11 @@ class TransformMixin(LookupMixin, LTSeqLike):
         NULL is no match, and &, | and ~ follow SQL's three-valued logic,
         so NULL | TRUE matches.
 
+        "Successive" follows the table's declared order, so the table needs
+        one: call sort() first, or assume_sorted() on data already in order.
+        partition_by does not replace it, and a computed sort key declares
+        none (derive the key as a column and sort by that).
+
         Returns the rows where step 1 matched (i.e., row i where
         step1(i), step2(i+1), ..., stepN(i+N-1) all match).
 
@@ -1227,9 +1245,13 @@ class TransformMixin(LookupMixin, LTSeqLike):
         Returns:
             New LTSeq with matching rows
 
+        Raises:
+            SortRequiredError: If the table has no declared order
+                (``sort_keys`` is None).
+
         Example:
             >>> # Find 3-step URL funnel
-            >>> matches = t.search_pattern(
+            >>> matches = t.sort("userid", "ts").search_pattern(
             ...     lambda r: r.url.s.starts_with("http://example.com/landing"),
             ...     lambda r: r.url.s.starts_with("http://example.com/product"),
             ...     lambda r: r.url.s.starts_with("http://example.com/checkout"),
@@ -1250,6 +1272,10 @@ class TransformMixin(LookupMixin, LTSeqLike):
             _require_partition_by_column(partition_by, self._schema)
 
         step_dicts = [self._capture_expr(p) for p in step_predicates]
+        # Checked after the arguments, so an unknown column is reported first,
+        # and with partition_by too: it does not order the rows of a partition.
+        if not self._sort_keys:
+            raise _pattern_sort_required_error("search_pattern")
         # One value per row for each rand() (R1-F2 of #413's review).
         staged, step_dicts, draws = stage_draws(self._inner, step_dicts)
         result_inner = unstage(staged.search_pattern(step_dicts, partition_by), draws)
@@ -1262,7 +1288,8 @@ class TransformMixin(LookupMixin, LTSeqLike):
 
         Optimized version of search_pattern(...).count() that avoids
         collecting the full table — only collects the columns needed
-        for predicate evaluation.
+        for predicate evaluation. Like search_pattern(), it needs a declared
+        order: call sort() first, or assume_sorted() on data already in order.
 
         Args:
             *step_predicates: Lambda predicates for each step in the pattern.
@@ -1274,8 +1301,12 @@ class TransformMixin(LookupMixin, LTSeqLike):
         Returns:
             Number of matching pattern instances
 
+        Raises:
+            SortRequiredError: If the table has no declared order
+                (``sort_keys`` is None).
+
         Example:
-            >>> count = t.search_pattern_count(
+            >>> count = t.sort("userid", "ts").search_pattern_count(
             ...     lambda r: r.url.s.starts_with("http://example.com/landing"),
             ...     lambda r: r.url.s.starts_with("http://example.com/product"),
             ...     lambda r: r.url.s.starts_with("http://example.com/checkout"),
@@ -1293,6 +1324,8 @@ class TransformMixin(LookupMixin, LTSeqLike):
             _require_partition_by_column(partition_by, self._schema)
 
         step_dicts = [self._capture_expr(p) for p in step_predicates]
+        if not self._sort_keys:
+            raise _pattern_sort_required_error("search_pattern_count")
         # One value per row for each rand() (R1-F2 of #413's review).
         staged, step_dicts, _ = stage_draws(self._inner, step_dicts)
         return staged.search_pattern_count(step_dicts, partition_by)
