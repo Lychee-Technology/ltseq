@@ -4,6 +4,7 @@
 
 ### Changed
 
+- **Breaking:** `search_pattern()` and `search_pattern_count()` raise `SortRequiredError` on a table without a declared order (`sort_keys` is `None`), as `shift`, `group_ordered` and `fold` do (#573). They ran, and matched their steps on whichever rows were read next to each other, so a count could be wrong without an error and change between identical calls. The check applies with `partition_by=` too, which does not order the rows of a partition, and after a sort by a computed key only, which declares no order. Call `sort(...)` first, or `assume_sorted(...)` on data already in order; for a computed key, derive it as a column and sort by that.
 - `show(n)` reads only the `n` rows it prints (#155). It collected the whole table first, so printing ten rows of a large table held all of it in memory; a declared order now plans as a top-n sort.
 - `pivot()` returns the aggregate as a lazy plan (#155). It executed the aggregate at the call and returned its rows from memory; it now executes only to find the distinct pivot values, which name the output columns, and the aggregate runs when the result is read. An error the aggregate raises is raised then, by the terminal, instead of by `pivot()`, and a result read twice runs it twice. `test_no_materialization_rule.py` now checks that `src/ops/pivot.rs` executes nothing else.
 - `rvs()`, `step()` and keyed `distinct()` no longer copy their snapshot of the table into one batch (#155). That copy briefly held the table twice.

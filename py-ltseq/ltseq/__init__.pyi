@@ -196,6 +196,7 @@ class LTSeq:
 
     # ------------------------------------------------------------------ window / sequence ops
     def cum_sum(self, *cols: str | Callable[[SchemaProxy], Expr]) -> "LTSeq": ...
+    # search_pattern and search_pattern_count raise SortRequiredError without a declared order.
     def search_pattern(
         self,
         *step_predicates: Callable[[SchemaProxy], Expr],

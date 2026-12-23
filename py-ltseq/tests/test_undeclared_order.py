@@ -10,14 +10,13 @@ declared-order regression (#325). Each test reads one source both ways:
   source, none twice, and only rows the filter keeps;
 - declared, it returns exactly the first ones.
 
-`search_pattern` accepts an undeclared order too, and then matches steps on
-rows that need not be neighbours in the source, so its count can be wrong
-("search_pattern accepts a table without a declared order" on the same page).
-Here only its declared count is asserted.
+`search_pattern` and `search_pattern_count` match steps on consecutive rows,
+which an undeclared order does not define, so both raise `SortRequiredError`
+there (#573). With the order declared, their matches are asserted.
 
 Which rows an undeclared read returns depends on the source, its size and the
 partition count, and changes from one call to the next, so no test asserts
-them. Each test prints them: `pytest py-ltseq/tests/test_undeclared_order.py
+them. The limit test prints them: `pytest py-ltseq/tests/test_undeclared_order.py
 -s` measures the installed package.
 """
 
@@ -32,7 +31,7 @@ import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 import pytest
 
-from ltseq import LTSeq
+from ltseq import LTSeq, SortRequiredError
 
 from .layouts import CPUS
 
@@ -144,7 +143,9 @@ def test_a_limit_with_and_without_a_declared_order(source, partitions, engine_co
     noise = input_rows(n).column("noise").to_numpy()
     matches = int(((noise[:-1] < 0.5) & (noise[1:] >= 0.5)).sum())
     steps = (lambda r: r.noise < 0.5, lambda r: r.noise >= 0.5)
-    print(f"{source} p{partitions} search_pattern: {table.search_pattern_count(*steps)} of {matches}")
+    for search in (table.search_pattern, table.search_pattern_count):
+        with pytest.raises(SortRequiredError):
+            search(*steps)
     for declared in (table.sort("date"), table.assume_sorted("date")):
         assert declared.search_pattern_count(*steps) == matches
         assert len(declared.search_pattern(*steps)) == matches
@@ -154,7 +155,8 @@ def test_a_limit_with_and_without_a_declared_order(source, partitions, engine_co
 def test_a_pattern_across_files_on_one_partition(source, engine_config, tmp_path):
     """One partition is no declared order: a limit on a Parquet directory can
     take other files than the first by name, and then rows of files that do not
-    follow each other are read as neighbours. Each pattern is the last date of
+    follow each other would be read as neighbours, so both methods refuse the
+    table there too (#573). Each pattern is the last date of
     one file followed by the first date of the next; the limit ends inside the
     third file, so a declared order gives the first two and not the third."""
     engine_config(target_partitions=1)
@@ -169,6 +171,8 @@ def test_a_pattern_across_files_on_one_partition(source, engine_config, tmp_path
             found.append((limited.search_pattern_count(*steps), len(limited.search_pattern(*steps))))
         return found
 
-    print(f"{source} p1 search_pattern across files: {matches(table)}")
+    for search in (table.slice(0, 60).search_pattern, table.slice(0, 60).search_pattern_count):
+        with pytest.raises(SortRequiredError):
+            search(lambda r: r.date == 24, lambda r: r.date == 25)
     for declared in (table.sort("date"), table.assume_sorted("date")):
         assert matches(declared) == [(1, 1), (1, 1), (0, 0)]

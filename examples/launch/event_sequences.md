@@ -51,10 +51,11 @@ id; `group_ordered` then groups the runs of equal ids. This is the form to
 use: the flag says in one place what starts a session.
 
 `search_pattern` returns the row where step 1 matched, and with
-`partition_by="user"` a match never spans two users. It, `search_pattern_count`
-and `search_first` read rows in the table's order, but they do not require
-one to be declared: on a table that was never sorted they silently use
-arrival order. Here every search runs on a sorted table.
+`partition_by="user"` a match never spans two users. It and
+`search_pattern_count` match consecutive rows, so they raise
+`SortRequiredError` on a table with no declared order. `search_first` does
+not: on a table that was never sorted it can return any matching row. Here
+every search runs on a sorted table.
 
 ## Output
 

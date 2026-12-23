@@ -177,8 +177,8 @@ execute it. ADR 0005 lists the transforms that collect mid-plan.
 | `scan_parquet(path)` | classmethod | planned removal in v0.5 (REMOVE) | Create a streaming cursor for a Parquet file. |
 | `schema` | property | changes in v0.5 (REDESIGN → `LTSeq.schema` (§6.1)) | Return the table schema with column names and types. |
 | `search_first(predicate)` | method | kept in v0.5 | Return the first matching row. *Note:* Without a declared order the rows returned need not be the first in file order; see [known limitations](limitations.md#head-slice-and-search_first-without-a-declared-order). |
-| `search_pattern(*step_predicates, partition_by=None)` | method | kept in v0.5 | Find rows where consecutive rows match a sequence of predicates. *Note:* Needs a declared order but does not check for one; see [known limitations](limitations.md#search_pattern-accepts-a-table-without-a-declared-order). |
-| `search_pattern_count(*step_predicates, partition_by=None)` | method | planned removal in v0.5 (REMOVE) | Count rows where consecutive rows match a sequence of predicates. *Note:* Needs a declared order but does not check for one; see [known limitations](limitations.md#search_pattern-accepts-a-table-without-a-declared-order). |
+| `search_pattern(*step_predicates, partition_by=None)` | method | kept in v0.5 | Find rows where consecutive rows match a sequence of predicates. *Note:* Raises `SortRequiredError` on a table without a declared order. |
+| `search_pattern_count(*step_predicates, partition_by=None)` | method | planned removal in v0.5 (REMOVE) | Count rows where consecutive rows match a sequence of predicates. *Note:* Raises `SortRequiredError` on a table without a declared order. |
 | `select(*cols)` | method | changes in v0.5 (REDESIGN → `LTSeq.select()` (§7.2)) | Project specified columns or expressions. |
 | `semi_join(other, on)` | method | kept in v0.5 | Semi-join: return rows from left table where keys exist in right table. |
 | `show(n=10)` | method | changes in v0.5 (REDESIGN → `LTSeq.show()` (§7.9)) | Print the data as a pretty-printed ASCII table. |
