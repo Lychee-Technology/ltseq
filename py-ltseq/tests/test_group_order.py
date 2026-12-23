@@ -5,8 +5,9 @@ rows by `__group_id__` and returns the groups in the order its partitions
 finish, which changes from run to run. Each group operation ends with a sort
 by group and row number. `first()` and `last()` used to get that order only
 from the sort that ends `flatten()`, when DataFusion pushed their filter
-beneath it. Their results, and `agg`'s, declare no `sort_keys`, so nothing
-else restores the order where they are read.
+beneath it. They keep the grouped table's `sort_keys` since #591
+(test_group_first_last_order.py); `agg`'s result declares none, so nothing
+else restores its order where it is read.
 
 The tests follow #196's 0.3.0 slice:
 

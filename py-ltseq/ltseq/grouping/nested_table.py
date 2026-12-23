@@ -106,7 +106,10 @@ class NestedTable:
         Get the first row of each group.
 
         Returns an LTSeq containing only the first row within each group,
-        with the groups in sequence order. Its sort_keys is None.
+        with the groups in sequence order. It keeps the grouped table's
+        sort_keys, so windows and other ordered calls work on it without
+        another sort. Groups tied on every key keep their sequence order as
+        far as the docstring of ``LTSeq.sort`` says tied rows do.
         The returned LTSeq has a fast path for .count() that avoids
         materializing per-row metadata arrays.
 
@@ -121,7 +124,10 @@ class NestedTable:
         Get the last row of each group.
 
         Returns an LTSeq containing only the last row within each group,
-        with the groups in sequence order. Its sort_keys is None.
+        with the groups in sequence order. It keeps the grouped table's
+        sort_keys, so windows and other ordered calls work on it without
+        another sort. Groups tied on every key keep their sequence order as
+        far as the docstring of ``LTSeq.sort`` says tied rows do.
 
         Example:
             >>> grouped.last()  # Returns LTSeq with last row per group
