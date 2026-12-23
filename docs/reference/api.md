@@ -162,8 +162,8 @@ execute it. ADR 0005 lists the transforms that collect mid-plan.
 | `intersect(other, on=None)` | method | changes in v0.5 (REDESIGN → `LTSeq.intersect()` (§13.2)) | Intersection of two tables. |
 | `is_sorted_by(*keys, desc=False, nulls_last=True)` | method | changes in v0.5 (REDESIGN → `LTSeq.is_sorted_by()` (§9.6)) | Check if this table is sorted by the specified keys. |
 | `is_subset(other, on=None)` | method | planned removal in v0.5 (REMOVE) | Check if this table is a subset of another. |
-| `join(other, on=None, how='inner', strategy=None, *, left_on=None, right_on=None, suffix='_right')` | method | changes in v0.5 (REDESIGN → `LTSeq.join()` (§12.1)) | Join two tables with configurable strategy. |
-| `link(target_table, on, as_=None, join_type='inner', *, alias=None)` | method | planned removal in v0.5 (MERGE → `LTSeq.join(alias=)` (§12.1) (not in this package)) | Link this table to another table as a deferred, prefix-aliased equi-join. |
+| `join(other, on=None, how='inner', strategy=None, *, left_on=None, right_on=None, suffix='_right')` | method | changes in v0.5 (REDESIGN → `LTSeq.join()` (§12.1)) | Join two tables with configurable strategy. *Note:* The result's row order is undefined; see [known limitations](limitations.md#row-order-of-a-joins-result). |
+| `link(target_table, on, as_=None, join_type='inner', *, alias=None)` | method | planned removal in v0.5 (MERGE → `LTSeq.join(alias=)` (§12.1) (not in this package)) | Link this table to another table as a deferred, prefix-aliased equi-join. *Note:* The row order of the joined rows is undefined; see [known limitations](limitations.md#row-order-of-a-joins-result). |
 | `modify(pos, **updates)` | method | planned removal in v0.5 (MERGE → `LTSeq.update(pos, ...)` (§7.10)) | Modify specific columns in the single row at 0-based position pos (copy-on-write). |
 | `partition(*args, by=None)` | method | changes in v0.5 (REDESIGN → `LTSeq.partition()` (§14.5)) | Partition the table into groups based on columns or a key function. |
 | `pipe(func, *args, **kwargs)` | method | kept in v0.5 | Apply a function to this table, enabling functional composition in chains. |

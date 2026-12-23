@@ -841,8 +841,10 @@ class TransformMixin(LookupMixin, LTSeqLike):
         read and returned in another order among themselves (#562): by a
         window with ``partition_by`` or its own ``order_by``, and, on more
         than one partition, by a window after a computed ``derive`` or a
-        ``filter`` or ``derive`` after a window. To depend on their order
-        there, add a tie-breaking key such as a row index column.
+        ``filter`` or ``derive`` after a window, or after ``head`` or
+        ``slice`` (#585). ``docs/reference/limitations.md`` lists every known
+        case. To depend on their order there, add a tie-breaking key such as
+        a row index column.
 
         Computed keys (e.g. ``lambda r: r.a * 2``) sort the data physically
         but cannot be tracked as declared order: sort metadata truncates at
