@@ -739,6 +739,14 @@ member = "LTSeq.search_pattern_count"
 note = "Raises `SortRequiredError` on a table without a declared order."
 
 [[note]]
+member = "LTSeq.join"
+note = "The result's row order is undefined; see [known limitations](limitations.md#row-order-of-a-joins-result)."
+
+[[note]]
+member = "LTSeq.link"
+note = "The row order of the joined rows is undefined; see [known limitations](limitations.md#row-order-of-a-joins-result)."
+
+[[note]]
 member = "LTSeq.write_csv"
 note = "Atomic replacement has limits; see [known limitations](limitations.md#file-writers)."
 

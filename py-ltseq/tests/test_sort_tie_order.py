@@ -20,9 +20,10 @@ What holds, at every point of the grid: reads, `filter`, `select`, computed
 `derive` steps, and windows over the table's order taken straight after the
 sort or after filters, alone, side by side, or one over another.
 
-What does not, as found by #562 and escalated under #321 (G1) rather than
-documented away; the tests mark it `xfail`, expecting `TieOrderLost` and no
-other failure, and assert the weaker guarantee that does hold first:
+What does not, as found by #562 and accepted for 0.3.0 by the owner's
+decision on #572 (docs/reference/limitations.md); the tests mark it
+`xfail`, expecting `TieOrderLost` and no other failure, and assert the
+weaker guarantee that does hold first:
 
 - On more than one partition, once the sorted rows span several batches, a
   window after a computed `derive`, and a `filter` or computed `derive`
@@ -341,7 +342,7 @@ GRID = [
     for order in ORDERS
 ]
 
-ESCALATED = "tie order lost: #562 found it, escalated under #321 (G1)"
+OUTSIDE_GUARANTEE = "tie order lost: outside the 0.3.0 guarantee (#562, #572)"
 
 
 def sorted_table(tmp_path, source, order_id):
@@ -383,16 +384,16 @@ def splits_and_merges(partitions: int, batch_size: int) -> bool:
 
 class TieOrderLost(AssertionError):
     """The rows or the window values are not the oracle's, although the
-    weaker guarantee (`check_some_tie_order`) holds: the defect #562
-    escalated. The `xfail` markers expect this exception and no other, so
-    any other failure of those tests, the weaker guarantee's included, is
-    reported as a failure."""
+    weaker guarantee (`check_some_tie_order`) holds: the cases #562
+    found, outside the 0.3.0 guarantee (#572). The `xfail` markers expect
+    this exception and no other, so any other failure of those tests, the
+    weaker guarantee's included, is reported as a failure."""
 
 
 # The one expected failure of this module: every test that loses the tie
 # order carries it, statically or through `request.applymarker`, and
 # `test_every_expected_failure_is_lost_tie_order` refuses any other `xfail`.
-LOSES_TIES = pytest.mark.xfail(reason=ESCALATED, raises=TieOrderLost, strict=False)
+LOSES_TIES = pytest.mark.xfail(reason=OUTSIDE_GUARANTEE, raises=TieOrderLost, strict=False)
 
 
 def same_as_oracle(what: str, got: list[dict], want: list[dict]) -> None:
@@ -937,7 +938,7 @@ def test_every_expected_failure_is_lost_tie_order():
     `request.applymarker` or given to a parameter, goes through it, so no
     other failure of a test that loses the tie order is reported as
     expected."""
-    assert LOSES_TIES.kwargs == {"reason": ESCALATED, "raises": TieOrderLost, "strict": False}
+    assert LOSES_TIES.kwargs == {"reason": OUTSIDE_GUARANTEE, "raises": TieOrderLost, "strict": False}
     assert LOSES_TIES.args == ()
     with open(__file__, encoding="utf-8") as f:
         tokens = list(tokenize.generate_tokens(io.StringIO(f.read()).readline))
