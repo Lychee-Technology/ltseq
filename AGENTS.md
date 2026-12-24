@@ -143,6 +143,7 @@ Tests are in `py-ltseq/tests/`. Key test files:
 - `test_group_ordered.py`, `test_group_sorted.py` - Sequential grouping
 - `test_set_ops.py` - Union, intersect, diff
 - `test_no_materialization_rule.py` - Guards the no-materialization rule described above
+- `boundary_kernel/` - The independent suite of the ordered boundary kernel, run on test doubles until #557 connects the kernel (`docs/ORDERED_BOUNDARY_SUITE.md`; its Rust half is `src/ordered_boundary_suite.rs`)
 
 Agents: don't let the full suite outlast your harness's idle limit. Run serially, it took 73–75 minutes on four CPUs in #436's measurement, before #472 optimized the dependencies (which cut CI's parallel run to 5–8 minutes; the local serial time was not remeasured), and an unattended harness can kill an agent that writes nothing for 30 minutes, which is how #369's fix attempts died at 89%. In Claude Code (seen on CLI 2.1.319), a foreground `Bash` call that reaches its timeout (10 minutes at most) moves to the background and is stopped 10 minutes later, and ending your turn or waiting on `Monitor` while a background task runs writes nothing to the output stream. So run the tests your change affects and leave the rest to CI, which runs the whole suite on every PR. When you do need the full suite, use one of these and don't end your turn until it finishes:
 

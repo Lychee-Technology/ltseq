@@ -1,0 +1,28 @@
+{"kinds": ["utf8"], "rows": [["\"a\""], ["\"a\""]], "layout": [[1, 1]], "lead": 0, "trail": 0}
+{"kinds": ["utf8"], "rows": [["\"a\""], ["\"b\""]], "layout": [[1, 1]], "lead": 0, "trail": 0}
+{"kinds": ["utf8"], "rows": [["\"a\""], ["\"a\""]], "layout": [[1, 0, 1]], "lead": 0, "trail": 0}
+{"kinds": ["float32"], "rows": [["0.0"], ["0.0"]], "layout": [[1], [1]], "lead": 0, "trail": 0}
+{"kinds": ["dict_float64"], "rows": [["0.0"], ["0.0"]], "layout": [[1], [], [1]], "lead": 0, "trail": 0}
+{"kinds": ["decimal128"], "rows": [["~1"], ["~"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["decimal128"], "rows": [["0"], ["~"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["bool"], "rows": [["~"], ["~"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["float32"], "rows": [["x7fc00000"], ["x7fc00000"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["float32"], "rows": [["x7fc00000"], ["xffc00000"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["float64"], "rows": [["x7ff8000000000000"], ["xfff8000000000000"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["float64"], "rows": [["0.0"], ["-0.0"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["dict_float64"], "rows": [["0.0"], ["0.0"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["float32", "dict_float64"], "rows": [["0.0", "0.0"], ["0.0", "1.0"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["int64", "bool"], "rows": [["0", "false"], ["1", "false"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["utf8"], "rows": [["\"a\""], ["\"a\""]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["float32"], "rows": [["0.0"], ["0.0"], ["0.0"], ["0.0"], ["0.0"], ["0.0"], ["0.0"], ["0.0"], ["1.0"]], "layout": [[9]], "lead": 0, "trail": 0}
+{"kinds": ["float32"], "rows": [["0.0"], ["0.0"], ["0.0"], ["0.0"], ["0.0"], ["0.0"], ["0.0"], ["0.0"], ["0.0"], ["1.0"]], "layout": [[10]], "lead": 0, "trail": 0}
+{"kinds": ["utf8"], "rows": [["\"a\""], ["\"b\""]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["float32"], "rows": [["~"], ["~"]], "layout": [[2]], "lead": 1, "trail": 0}
+{"kinds": ["utf8"], "rows": [["\"b\""], ["\"\""]], "layout": [[1, 1]], "lead": 2, "trail": 0}
+{"kinds": ["float32"], "rows": [["0.0"], ["1.0"], ["0.0"]], "layout": [[3]], "lead": 0, "trail": 0}
+{"kinds": ["utf8"], "rows": [["\"b\""], ["\"a\""]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["bool"], "rows": [["false"]], "layout": [[1]], "lead": 0, "trail": 0}
+{"kinds": ["timestamp_ns"], "rows": [["9223372036854775807"], ["9223372036854775806"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["int64"], "rows": [["9007199254740993"], ["9007199254740992"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["decimal128"], "rows": [["0"], ["18446744073709551616"]], "layout": [[2]], "lead": 0, "trail": 0}
+{"kinds": ["utf8"], "rows": [["\"twelve_bytes\""], ["\"twelve_bytes_1\""]], "layout": [[2]], "lead": 0, "trail": 0}

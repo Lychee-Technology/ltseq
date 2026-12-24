@@ -1,0 +1,308 @@
+# Ordered boundary examples (#597), read by py-ltseq/tests/boundary_kernel and
+# by src/ordered_boundary_suite.rs. Every expected position is written by hand
+# from contract §18 (equality) and §9.4/§9.5 (order); none comes from LTSeq.
+#
+# A case is a block of lines, ended by a blank line:
+#
+#   case NAME
+#   why TEXT                what the case tells apart
+#   key TYPE VALUE...       one line per key column, one value per row
+#   starts ROW...           the run starts
+#   group ROW...            one line per distinct key: all of its rows, in order
+#                           (left out where every run is a whole group)
+#   sort DIR...             the sort declared over the key columns, in order:
+#                           asc or desc, with :first where NULLs come first
+#   violations ROW...       the later row of each adjacent pair that violates it
+#   groupby COLUMN...       the key columns (by position) a consumer groups by;
+#                           starts and group then describe these columns only
+#   contiguous yes|no       whether the declared sort alone proves that every
+#                           run of the groupby columns is a whole group
+#
+# Values hold no spaces:
+#
+#   ~        NULL; the slot holds zero bytes     ~V    NULL; the slot holds V
+#   xHEX     a float's bits                      "s"   a string; \uXXXX is a
+#                                                      code point
+#   ^        dictionary types: a valid index of a NULL dictionary entry
+#   int, float, true, false as usual; temporal values are ticks since the epoch,
+#   decimals are unscaled integers.
+
+case empty
+why An empty stream has no first row, so it has no start.
+key int64
+starts
+
+case one_row
+why The first row starts a run whatever its value, NULL here.
+key int64 ~
+starts 0
+
+case all_equal
+why One run: only the first row starts one.
+key int64 7 7 7 7 7 7 7 7 7
+starts 0
+
+case all_different
+why Every row starts a run.
+key int64 1 2 3 4 5 6 7 8 9
+starts 0 1 2 3 4 5 6 7 8
+
+case runs_are_not_groups
+why A comes back after B: three runs, two distinct keys.
+key utf8 "A" "A" "B" "A" "A"
+starts 0 2 3
+group 0 1 3 4
+group 2
+
+case null_payloads
+why NULL equals NULL whatever the slots hold, and differs from 0 and from the value its slot holds.
+key int64 ~ ~1 ~0 0 0 ~0 ~5 5 ~5
+starts 0 3 5 7 8
+group 0 1 2 5 6 8
+group 3 4
+group 7
+
+case null_string_payloads
+why A NULL string may cover bytes; NULL differs from the empty string.
+key utf8 ~ ~"a" "" ~"" "a" ~"a"
+starts 0 2 3 4 5
+group 0 1 3 5
+group 2
+group 4
+
+case nan_payloads_and_signs
+why Every NaN bit pattern is the same value: quiet, signalling, either sign, any payload.
+key float64 1.0 x7ff8000000000000 xfff8000000000000 x7ff8000000000001 xfff8dead0000beef x7ff0000000000001 inf
+starts 0 1 6
+
+case nan_payloads_and_signs_float32
+why The same in single precision.
+key float32 1.0 x7fc00000 xffc00000 x7fc00001 xffc0beef x7f800001 inf
+starts 0 1 6
+
+case signed_zero
+why -0.0 equals 0.0; the smallest subnormals of either sign equal neither.
+key float64 -0.0 0.0 -0.0 x0000000000000001 x8000000000000001 0.0
+starts 0 3 4 5
+group 0 1 2 5
+group 3
+group 4
+
+case signed_zero_float32
+why The same in single precision.
+key float32 -0.0 0.0 -0.0 x00000001 x80000001 0.0
+starts 0 3 4 5
+group 0 1 2 5
+group 3
+group 4
+
+case infinities
+why The infinities differ from each other, from NaN and from the largest finite value.
+key float64 -inf -inf inf inf x7ff8000000000000 inf x7fefffffffffffff
+starts 0 2 4 5 6
+group 0 1
+group 2 3 5
+group 4
+group 6
+
+case null_is_not_nan
+why NULL is not NaN, also where the NULL slot holds a NaN.
+key float64 x7ff8000000000000 ~x7ff8000000000000 ~ x7ff8000000000000
+starts 0 1 3
+group 0 3
+group 1 2
+
+case adjacent_floats
+why Neighbouring doubles differ by one bit and are different values.
+key float64 1.0 x3ff0000000000001 1.0
+starts 0 1 2
+group 0 2
+group 1
+
+case booleans
+why Boolean values are bits, so a slice's bit offset moves the values as well as the validity.
+key bool true true false ~true ~false false true
+starts 0 2 3 5 6
+group 0 1 6
+group 2 5
+group 3 4
+
+case integers_past_2_53
+why Integers a double cannot tell apart are different values.
+key int64 9007199254740992 9007199254740993 9007199254740993 9223372036854775807 9223372036854775806 -9223372036854775808
+starts 0 1 3 4 5
+
+case unsigned_top
+why The top of uint64 is not -1 and not rounded.
+key uint64 18446744073709551615 18446744073709551615 18446744073709551614 0
+starts 0 2 3
+
+case decimal_high_half
+why These decimals share their low 64 bits.
+key decimal128 1 18446744073709551617 18446744073709551617 -1 99999999999999999999999999999999999999
+starts 0 1 3 4
+
+case timestamp_nanoseconds
+why Ticks one nanosecond apart, in one microsecond and near the end of the range, are different instants.
+key timestamp_ns 1704067200000000000 1704067200000000000 1704067200000000001 1704067200000000999 9223372036854775806 9223372036854775807 -1 0
+starts 0 2 3 4 5 6 7
+
+case repeated_local_hour
+why 01:30 EDT and 01:30 EST on 2024-11-03 read the same on a New York clock and are two instants.
+key timestamp_us_ny 1730611800000000 1730611800000000 1730615400000000 1730615400000000 1730611800000000
+starts 0 2 4
+group 0 1 4
+group 2 3
+
+case dates
+why Days before and after the epoch.
+key date32 -1 -1 0 ~0 1 1
+starts 0 2 3 4
+
+case long_common_prefixes
+why Strings that agree in their first 4 and 12 bytes, and in length.
+key utf8 "same_prefix_1" "same_prefix_2" "same_prefix_2" "same" "same_prefix_22"
+starts 0 1 3 4
+
+case unnormalized_text
+why Strings are equal by code point: the composed and the combining form differ.
+key utf8 "\u00e9" "e\u0301" "\u00e9"
+starts 0 1 2
+group 0 2
+group 1
+
+case dictionary_strings
+why Dictionary keys are compared by value; an index means nothing outside its batch.
+key dict_utf8 "a" "a" "b" "b" "a" ~"a" ~"b" ^ "c"
+starts 0 2 4 5 8
+group 0 1 4
+group 2 3
+group 5 6 7
+group 8
+
+case dictionary_floats
+why Dictionary entries follow §18 too: two NaN entries and two zero entries are one value each.
+key dict_float64 x7ff8000000000000 xfff8000000000001 0.0 -0.0 1.0
+starts 0 2 4
+
+case composite_or
+why A row starts a run when either key changes: rows 1 and 2 change one column, row 4 both.
+key int64 1 1 2 2 3 3
+key utf8 "x" "y" "y" "y" "z" "z"
+starts 0 1 2 4
+
+case composite_nulls_and_nans
+why NULL and NaN keep their equality inside a composite key.
+key float64 x7ff8000000000000 xfff8000000000000 ~ ~1.0 -0.0 0.0
+key int64 ~ ~3 ~ 0 0 0
+key timestamp_ns 5 5 5 5 5 6
+starts 0 2 3 4 5
+
+case composite_only_last_changes
+why Only the third key changes, by one nanosecond.
+key int64 1 1 1 1
+key dict_utf8 "a" "a" "a" "a"
+key timestamp_ns 10 10 11 11
+starts 0 2
+
+case secondary_key_alone
+why Sorted by (a, b), grouped by b alone: b comes back under every a, so its runs are not groups.
+key int64 1 1 2 2
+key int64 1 2 1 2
+sort asc asc
+violations
+groupby 1
+contiguous no
+starts 0 1 2 3
+group 0 2
+group 1 3
+
+case secondary_key_happens_to_be_contiguous
+why The same declaration over rows whose b is contiguous. The declaration proves nothing about b, so a consumer that reads only the declaration must still refuse.
+key int64 1 1 2 2
+key int64 1 1 2 2
+sort asc asc
+violations
+groupby 1
+contiguous no
+starts 0 2
+
+case leading_key
+why The first sort key alone is contiguous.
+key int64 1 1 2 2
+key int64 1 2 1 2
+sort asc asc
+violations
+groupby 0
+contiguous yes
+starts 0 2
+
+case both_keys_in_another_order
+why Grouping by (b, a) has the same groups as (a, b), so the leading keys count as a set.
+key int64 1 1 2 2
+key int64 1 2 1 2
+sort asc asc
+violations
+groupby 1 0
+contiguous yes
+starts 0 1 2 3
+
+case first_and_third_key
+why A gap in the sort keys breaks contiguity: c comes back under another b.
+key int64 1 1 1 1
+key int64 1 1 2 2
+key int64 1 2 1 2
+sort asc asc asc
+violations
+groupby 0 2
+contiguous no
+starts 0 1 2 3
+group 0 2
+group 1 3
+
+case undeclared_order
+why Without a declared sort nothing proves contiguity, however the rows lie.
+key int64 1 1 2 2
+groupby 0
+contiguous no
+starts 0 2
+
+case violation_is_also_a_boundary
+why The descent at row 3 violates the declared order and starts a run; the ascent at row 1 only starts one.
+key int64 1 2 2 1
+sort asc
+violations 3
+starts 0 1 3
+group 0 3
+group 1 2
+
+case null_placement_violation
+why A value after a NULL violates NULLS LAST. The boundaries do not depend on the placement.
+key int64 1 ~ ~7 2
+sort asc
+violations 3
+starts 0 1 3
+
+case null_placement_allowed_first
+why The same NULLs under NULLS FIRST: the violation is the NULL that follows a value.
+key int64 1 ~ ~7 2
+sort asc:first
+violations 1
+starts 0 1 3
+
+case nan_sorts_above_infinity
+why §9.4 puts every NaN above +inf, so inf after NaN violates and NaN after inf does not.
+key float64 -0.0 0.0 inf xfff8000000000000 x7ff8000000000001 inf
+sort asc
+violations 5
+starts 0 2 3 5
+group 0 1
+group 2 5
+group 3 4
+
+case descending_with_a_violation
+why A descending declaration: the ascent violates it, equal neighbours never do.
+key int64 3 3 1 2 2
+sort desc
+violations 3
+starts 0 2 3
