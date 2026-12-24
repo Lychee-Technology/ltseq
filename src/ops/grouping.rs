@@ -23,7 +23,8 @@
 //!
 //! ## first_row_impl / last_row_impl
 //!
-//! Filters table to only first/last row per group, in group order. Requires
+//! Filters table to only first/last row per group, in group order, keeping the
+//! declared order (`sort_specs`). Requires
 //! `__group_id__` column from prior flatten() call. Uses ROW_NUMBER() OVER
 //! (PARTITION BY __group_id__).
 
@@ -645,17 +646,9 @@ fn first_or_last_row_impl(
         }
     };
 
-    // The rows come back in group order (#196). A flatten() product ends in
-    // that order, but this filter sits above its sort, and DataFusion is free
-    // to repartition a filter above a sort (#311): the order reached the
-    // result only when DataFusion pushed the filter beneath the sort. The
-    // result declares no sort_specs, so no root sort restores it either.
-    // Where the filter is pushed down, the input is already in this order and
-    // DataFusion plans no second sort.
     let picked = (**df)
         .clone()
         .filter(predicate)
-        .and_then(|df| df.sort(original_order(names)))
         .map_err(|e| LtseqError::Runtime(format!("Failed to filter {} rows: {}", which, e)))?;
 
     // Drop the grouping columns by exact name (issue #214): a user column
@@ -664,19 +657,49 @@ fn first_or_last_row_impl(
     let keep_cols = original_column_exprs(picked.schema().as_arrow(), names);
 
     // If no user columns remain (metadata-only table from linear scan),
-    // return the filtered DF as-is — count() still works on it.
-    let result = if keep_cols.is_empty() {
-        picked
-    } else {
-        picked.select(keep_cols).map_err(|e| {
-            LtseqError::Runtime(format!("Failed to project {}_row result: {}", which, e))
-        })?
-    };
+    // return the filtered DF in group order: count() still works on it, and
+    // it holds no column to declare an order by.
+    if keep_cols.is_empty() {
+        let result = picked
+            .sort(original_order(names))
+            .map_err(|e| LtseqError::Runtime(format!("Failed to order {} rows: {}", which, e)))?;
+        return Ok(LTSeqTable::from_df(
+            Arc::clone(&table.session),
+            result,
+            Vec::new(),
+            None,
+        ));
+    }
+
+    // The rows come back in group order (#196) and keep the declared order
+    // (#591). The filter above sits over flatten()'s sort, and DataFusion is
+    // free to repartition a filter above a sort (#311), so this sorts again;
+    // where the filter is pushed beneath the lower sort, that one is dropped.
+    //
+    // Groups are numbered in the declared order, so sorting by the declared
+    // keys and then by group is group order. It is planned as `sort_impl`
+    // plans a stable sort, with the group id, unique among these rows, as the
+    // position: groups tied on every declared key then keep their order
+    // wherever tied rows of a `sort` do. With a sort by group alone, a later
+    // step would sort again by the declared keys, unstably.
+    let position = (0..)
+        .map(|i| format!("{}{i}", crate::ops::sort::POSITION_PREFIX))
+        .find(|name| !has(name))
+        .expect("an unbounded range has a free name");
+    let mut positioned = keep_cols.clone();
+    positioned.push(column(&names.id).alias(&position));
+    let mut order = crate::metadata::sort_specs_to_df_sort_exprs(&table.sort_specs);
+    order.push(column(&position).sort(true, false));
+    let result = picked
+        .select(positioned)
+        .and_then(|df| df.sort(order))
+        .and_then(|df| df.select(keep_cols))
+        .map_err(|e| LtseqError::Runtime(format!("Failed to order {} rows: {}", which, e)))?;
 
     Ok(LTSeqTable::from_df(
         Arc::clone(&table.session),
         result,
-        Vec::new(),
+        table.sort_specs.clone(),
         None, // row set / columns diverge from the raw file: drop fast-path token
     ))
 }
