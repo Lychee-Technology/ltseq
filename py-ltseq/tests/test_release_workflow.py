@@ -139,6 +139,15 @@ def test_the_wheels_hash_is_in_the_build_log_and_in_every_tests_log():
     assert test.index("actions/download-artifact") < hashed < test.index("pip\" install --no-index")
 
 
+def test_every_tests_log_shows_what_undeclared_tables_return():
+    """The release-candidate record needs the output of each cell (#572)."""
+    test = uncommented(PLATFORM_JOBS["test"])
+    measured = re.search(r"run: python -m pytest py-ltseq/tests/test_undeclared_order\.py .*-s$", test, re.MULTILINE)
+    assert measured
+    # Against the installed wheel, as the suite.
+    assert test.index("ln -s \"$installed\" py-ltseq/ltseq") < measured.start()
+
+
 def test_no_release_job_is_non_gating():
     # A failing job of either file fails the run, so the publish jobs never
     # go ahead past a wheel that failed to build or test.

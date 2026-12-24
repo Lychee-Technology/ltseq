@@ -221,6 +221,33 @@ print([(row["id"], row["fill"]) for row in by_id])
 - **Evidence:** `test_stub_parity.py` (`test_undeclared_rolling_aggregates_are_refused`).
 - **Checked:** `28dc317`, 2026-12-20, on the audit wheel: the four raise and the six run.
 
+### Nanoseconds of a time64 column in Python values
+
+- **Affects:** `to_dicts()`, iteration over a table and the rows `fold` passes to its callback, for a `time64[ns]` column.
+- **Precondition:** a value that is not a whole number of microseconds.
+- **Behavior:** the value arrives as a `datetime.time`, which holds microseconds at most, with the rest cut off and no error. `fold` then computes from the shortened value. `to_arrow()` keeps the exact value, and `to_pandas()` raises `ArrowInvalid`.
+- **Workaround:** read the column through `to_arrow()`, or cast it to `int64` nanoseconds in pyarrow before the conversion, as below. For `fold`, add that integer column before `from_arrow`.
+- **Class:** accepted (owner decision, [#333](https://github.com/Lychee-Technology/ltseq/issues/333#issuecomment-8016638981)): outside the scope of the 0.3.0 preview. v0.5 raises `CastError` instead (contract §16.3).
+- **Owner:** #567.
+- **Evidence:** the example below; `fold` and `to_pandas()` from a one-off run.
+- **Checked:** 2026-12-24, on the published 0.1.0 Linux x86-64 wheel with pyarrow 25.0.1 and 26.0.0.
+
+```python
+import pyarrow as pa
+from ltseq import LTSeq
+
+t = LTSeq.from_arrow(pa.table({"t": pa.array([1001], pa.time64("ns"))}))
+print(t.to_dicts())
+print(t.to_arrow()["t"].cast(pa.int64()).to_pylist())
+```
+
+> **Expected output**
+>
+> ```text
+> [{'t': datetime.time(0, 0, 0, 1)}]
+> [1001]
+> ```
+
 ### Eager steps in lazy pipelines
 
 - **Affects:** `fold`, `rvs`, `step`, keyed `distinct`, `partition` (key discovery and `map`), `assume_sorted` on a non-Parquet table, `asof_join`, `pivot`, the mutations by position (`insert`, `modify` and `delete(pos)`), `search_pattern`, and the general `group_ordered(...).first().count()` path.

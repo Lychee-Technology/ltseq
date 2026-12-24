@@ -193,3 +193,10 @@ jobs:
 
       - name: Run tests
         run: python -m pytest py-ltseq/tests/ -v -rs
+
+      # Which rows a limit returns without a declared order depends on the
+      # platform, and no test asserts it. The suite above captures what this
+      # file prints, so it runs once more with the output shown: the
+      # release-candidate record needs it from every cell (#572).
+      - name: Measure what undeclared tables return
+        run: python -m pytest py-ltseq/tests/test_undeclared_order.py -v -s
