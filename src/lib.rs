@@ -28,6 +28,8 @@ pub(crate) mod gil; // GIL release boundary for heavy execution (issue #142)
 pub(crate) mod metadata; // SortSpec and sort-metadata helpers
 pub(crate) mod ops; // Table operations grouped by category
 pub(crate) mod order_key; // The value a float sorts by in §9.4's order (#268)
+#[cfg(test)]
+mod ordered_boundary_suite; // The boundary kernel's test suite, for #557 (issue #597)
 pub(crate) mod python_glob; // Python's glob.glob, for a reader's glob (issue #261)
 pub(crate) mod rewrite_guard; // Guards of the rewrites rated Restricted (issue #273)
 #[cfg(test)]

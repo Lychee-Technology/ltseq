@@ -1,0 +1,193 @@
+# The faulty kernels the suite must reject (#597), one per way the kernel is
+# likely to go wrong. `fault` is a switch of `doubles.DoubleKernel`; `paths` are
+# the paths it breaks; `killed_by` is the check in `checks.CHECKS` that must fail.
+# test_mutants.py runs `killed_by` on the mutant (it must fail) and holds this
+# record to be complete: a fault without a row, or a row without a fault, fails.
+# `random = false` marks a fault that one generated scenario cannot show.
+
+[[mutant]]
+fault = "batch_reset"
+what = "every batch starts a run: state is reset at the batch seam"
+paths = ["scalar", "wide"]
+killed_by = "example[all_equal]"
+
+[[mutant]]
+fault = "batch_seam_joined"
+what = "a batch's first row never starts a run"
+paths = ["scalar", "wide"]
+killed_by = "example[all_different]"
+
+[[mutant]]
+fault = "empty_batch_drops_state"
+what = "an empty batch forgets the row before it"
+paths = ["scalar", "wide"]
+killed_by = "exhaustive_with_empty_batches"
+
+[[mutant]]
+fault = "partition_reset"
+what = "partition-local starts are not stitched at the partition seam"
+paths = ["scalar", "wide"]
+killed_by = "example[runs_are_not_groups]"
+
+[[mutant]]
+fault = "empty_partition_drops_state"
+what = "a partition is stitched to the one before it only, which may be empty"
+paths = ["scalar", "wide"]
+killed_by = "exhaustive_with_empty_batches"
+
+[[mutant]]
+fault = "execution_state_kept"
+what = "the last key survives into the next execution"
+paths = ["scalar", "wide"]
+killed_by = "executions_start_fresh"
+random = false
+
+[[mutant]]
+fault = "null_payload_compared"
+what = "two NULLs are compared by what their slots hold"
+paths = ["scalar", "wide"]
+killed_by = "example[null_payloads]"
+
+[[mutant]]
+fault = "null_ignored"
+what = "validity is ignored, so a NULL equals the value in its slot"
+paths = ["scalar", "wide"]
+killed_by = "null_widths"
+
+[[mutant]]
+fault = "null_unequal"
+what = "NULL differs from NULL, as in a comparison"
+paths = ["scalar", "wide"]
+killed_by = "exhaustive[2]"
+
+[[mutant]]
+fault = "nan_unequal"
+what = "NaN differs from NaN, as in IEEE 754"
+paths = ["scalar", "wide"]
+killed_by = "example[nan_sorts_above_infinity]"
+
+[[mutant]]
+fault = "nan_bits"
+what = "NaNs are compared by their bits"
+paths = ["scalar", "wide"]
+killed_by = "example[nan_payloads_and_signs]"
+
+[[mutant]]
+fault = "nan_sign"
+what = "a negative NaN differs from a positive one"
+paths = ["scalar", "wide"]
+killed_by = "example[nan_payloads_and_signs_float32]"
+
+[[mutant]]
+fault = "zero_bits"
+what = "-0.0 differs from 0.0"
+paths = ["scalar", "wide"]
+killed_by = "example[signed_zero]"
+
+[[mutant]]
+fault = "dictionary_indices"
+what = "dictionary keys are compared by index"
+paths = ["scalar", "wide"]
+killed_by = "example[dictionary_strings]"
+
+[[mutant]]
+fault = "first_key_only"
+what = "every key column but the first is ignored"
+paths = ["scalar", "wide"]
+killed_by = "example[composite_only_last_changes]"
+
+[[mutant]]
+fault = "last_key_only"
+what = "every key column but the last is ignored"
+paths = ["scalar", "wide"]
+killed_by = "example[composite_or]"
+
+[[mutant]]
+fault = "composite_and"
+what = "a run starts only where every key column changes"
+paths = ["scalar", "wide"]
+killed_by = "example[composite_or]"
+
+[[mutant]]
+fault = "all_columns"
+what = "a column that is not a key starts runs"
+paths = ["scalar", "wide"]
+killed_by = "example[all_equal]"
+
+[[mutant]]
+fault = "last_lane_skipped"
+what = "the last lane of each step is never reported"
+paths = ["wide"]
+killed_by = "widths"
+
+[[mutant]]
+fault = "first_lane_skipped"
+what = "a boundary between two steps is never reported"
+paths = ["wide"]
+killed_by = "widths"
+
+[[mutant]]
+fault = "tail_skipped"
+what = "the rows after the last whole step are not compared"
+paths = ["wide"]
+killed_by = "exhaustive[2]"
+
+[[mutant]]
+fault = "padding_leak"
+what = "lanes past the end of the batch are reported"
+paths = ["wide"]
+killed_by = "widths"
+
+[[mutant]]
+fault = "validity_offset_ignored"
+what = "the validity bitmap is read from bit 0 of a slice"
+paths = ["scalar", "wide"]
+killed_by = "example[null_payloads]"
+
+[[mutant]]
+fault = "value_offset_ignored"
+what = "the values are read from the start of a sliced buffer"
+paths = ["scalar", "wide"]
+killed_by = "exhaustive[3]"
+
+[[mutant]]
+fault = "global_groups"
+what = "a key that came up before does not start a run again"
+paths = ["scalar", "wide"]
+killed_by = "example[runs_are_not_groups]"
+
+[[mutant]]
+fault = "ascents_only"
+what = "a run starts only where the key ascends, so order violations are merged"
+paths = ["scalar", "wide"]
+killed_by = "example[violation_is_also_a_boundary]"
+
+[[mutant]]
+fault = "last_run_dropped"
+what = "the last run has no length"
+paths = ["scalar", "wide"]
+killed_by = "example[one_row]"
+
+[[mutant]]
+fault = "timestamp_microseconds"
+what = "nanosecond timestamps are compared as microseconds"
+paths = ["scalar", "wide"]
+killed_by = "example[timestamp_nanoseconds]"
+
+[[mutant]]
+fault = "int_as_float"
+what = "integers are compared as doubles"
+paths = ["scalar", "wide"]
+killed_by = "example[integers_past_2_53]"
+
+[[mutant]]
+fault = "decimal_low_half"
+what = "decimals are compared by their low 64 bits"
+paths = ["scalar", "wide"]
+killed_by = "example[decimal_high_half]"
+
+[[mutant]]
+fault = "string_prefix"
+what = "strings are compared by their first 12 bytes, a view's inline part"
+paths = ["scalar", "wide"]
+killed_by = "example[long_common_prefixes]"
