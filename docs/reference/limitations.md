@@ -221,6 +221,39 @@ print([(row["id"], row["fill"]) for row in by_id])
 - **Evidence:** `test_stub_parity.py` (`test_undeclared_rolling_aggregates_are_refused`).
 - **Checked:** `28dc317`, 2026-12-20, on the audit wheel: the four raise and the six run.
 
+### Integer overflow
+
+- **Affects:** `+`, `-`, `*`, `sum`, `cum_sum`, `diff` and rolling sums on integers.
+- **Precondition:** a result outside `int64`.
+- **Behavior:** the result wraps to a wrong value without an error: `sum` of `[2**63 - 1, 1]` is `-9223372036854775808`.
+- **Workaround:** cast the column to `pa.decimal128(38, 0)` in pyarrow before `from_arrow`.
+- **Class:** accepted (owner decision, [#333](https://github.com/Lychee-Technology/ltseq/issues/333#issuecomment-8023635526)).
+- **Owner:** #502.
+- **Evidence:** a one-off run; see [Numeric precision](../NUMERIC_PRECISION.md).
+- **Checked:** 2026-12-24, on the published 0.1.0 wheel, Linux x86-64, with pyarrow 25.0.1.
+
+### Overflow of a decimal128 sum
+
+- **Affects:** `sum`, `cum_sum` and rolling sums on a `decimal128` column. `+`, `*` and `/` raise instead.
+- **Precondition:** a sum beyond about 1.7e38, counted in units of the column's last decimal place.
+- **Behavior:** the sum wraps to a wrong value, often negative, without an error.
+- **Workaround:** use a `pa.decimal256` column.
+- **Class:** accepted (owner decision, [#333](https://github.com/Lychee-Technology/ltseq/issues/333#issuecomment-8023635526)).
+- **Owner:** #502.
+- **Evidence:** a one-off run; see [Numeric precision](../NUMERIC_PRECISION.md).
+- **Checked:** 2026-12-24, on the published 0.1.0 wheel, Linux x86-64, with pyarrow 25.0.1.
+
+### Rolling float statistics after a much larger value
+
+- **Affects:** `rolling(n).sum()`, `.mean()` and `.std()` on a float column. `min` and `max` are not affected.
+- **Precondition:** a value much larger than the later ones has passed through the window.
+- **Behavior:** the window subtracts the value that leaves it, and the rounding error stays. `rolling(2).sum()` over `[1e16, 1, 1, 1]` ends in `0.0` where `2.0` is right; after a value around 1e9 the error is about 1e-7, and `std` can be `0.0` or `NaN`.
+- **Workaround:** for sums and means, use a decimal column. For a short window, add the shifted columns (`r.x + r.x.shift(1)`).
+- **Class:** accepted (owner decision, [#333](https://github.com/Lychee-Technology/ltseq/issues/333#issuecomment-8023635526)).
+- **Owner:** #501.
+- **Evidence:** a one-off run; see [Numeric precision](../NUMERIC_PRECISION.md).
+- **Checked:** 2026-12-24, on the published 0.1.0 wheel, Linux x86-64, with pyarrow 25.0.1.
+
 ### Nanoseconds of a time64 column in Python values
 
 - **Affects:** `to_dicts()`, iteration and `fold`, on a `time64[ns]` column.

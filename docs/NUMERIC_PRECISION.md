@@ -16,11 +16,11 @@ Written on 2026-12-24, after the decisions it records. The behavior was checked 
 |---|---|
 | Float `sum`, `mean` | `float64`, rounded at each addition. The result depends on the order in which partitions are added: 15 reads of one 200,000-row sum gave 3 different values, all within 5e-16 of the exact one (relative) |
 | Float `sum` with cancellation | `sum` of `[1e16, 1.0, -1e16]` is `0.0`; the exact sum is `1.0` |
-| Float `rolling(n)` | The window adds the new value and subtracts the old one, so an error stays in it. `rolling(2).sum()` over `[1e16, 1, 1, 1]` ends in `0.0, 0.0`; the exact values are `2.0, 2.0` |
+| Float `rolling(n)` | The window adds the new value and subtracts the old one, so an error stays in it. `rolling(2).sum()` over `[1e16, 1, 1, 1]` ends in `0.0, 0.0`; the exact values are `2.0, 2.0`. `mean` and `std` have the same problem, and `std` can become `NaN` |
 | `median` | Selected from all values, not approximated |
 | `percentile(p)` | An approximation (t-digest). The 0.25 percentile of 1 to 10 is `3.0`, where linear interpolation gives `3.25` |
-| Integer `+ - *`, `sum` | Exact until `int64` overflows, then wraps to a wrong value without an error |
-| Decimal `sum`, `cum_sum`, `rolling(n).sum()` | Exact while the result fits. A `decimal128` sum beyond the type's range wraps without an error |
+| Integer `+ - *`, `sum`, `cum_sum`, `diff`, rolling sum | Exact until `int64` overflows, then wraps to a wrong value without an error |
+| Decimal `sum`, `cum_sum`, `rolling(n).sum()` | Exact while the result fits. Beyond the range of `decimal128` all three wrap without an error |
 | Decimal `/`, `mean` | A decimal with a fixed number of digits: `1/3` on scale-2 columns is `0.333333`. `/` raises when an intermediate value overflows, even if the result would fit |
 | Decimal `var`, `std`, `percentile` | Computed in `float64` |
 | `time64[ns]` in `to_dicts`, iteration, `fold` | Cut to microseconds without an error (#567) |
@@ -48,10 +48,11 @@ Compensated summation, a common middle way, cost 1.1 to 1.6× on windows. It is 
 - **The current package does not compute exact float statistics.** The 0.3.0 preview keeps the behavior above.
 - **v0.5 still specifies exact results** ([contract §14.2](proposals/v0.5/contract/aggregation.md#142-aggregate-expressions)). The owner kept that on 2026-12-11 with a [cost budget per operation](proposals/v0.5/review/history/m0-budget-closure.md). Two parts wait for cheaper designs (#528): rolling statistics and statistics over many groups. This page changes nothing in the contract.
 - **The prototypes were removed on 2026-12-10** (#486, PR #489). Their numbers had served the decision, and more than 7,000 lines of Rust had to keep compiling on every change. Commit `5fb8160` is the last that has them.
+- **0.3.0 accepts integer overflow, `decimal128` sum overflow and the rolling float error** ([owner decision](https://github.com/Lychee-Technology/ltseq/issues/333#issuecomment-8023635526)) as [known limitations](reference/limitations.md#integer-overflow). #502 and #501 correct them in v0.5.
 - **`time64[ns]` truncation is accepted for 0.3.0** ([owner decision](https://github.com/Lychee-Technology/ltseq/issues/333#issuecomment-8016638981)). It needs values finer than a microsecond, and the exact value stays readable through `to_arrow()`. v0.5 raises an error instead.
 - **Release checks record only what can decide something.** PR #595 would have printed, in each of the nine release cells, which rows `head` returns from a table without a declared order. No two cells printed the same rows, and nothing says which would be right, so the PR was closed on 2026-12-24. The suite already asserts what does have to hold.
 
-The rule behind the last three: extra precision, in a result or in the evidence for it, has to change a decision or a user's outcome to be worth its upkeep.
+The rule behind removing the prototypes, the `time64[ns]` decision and closing #595: extra precision, in a result or in the evidence for it, has to change a decision or a user's outcome to be worth its upkeep.
 
 ## If you need more precision
 
