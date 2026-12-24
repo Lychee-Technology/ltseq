@@ -1,0 +1,320 @@
+"""One measured process: verify the LTSeq build, run one adapter, report raw samples.
+
+    <subject env>/bin/python -I .../crossver/worker.py REQUEST.json RESPONSE.json
+
+``-I`` keeps the working directory, the script's directory, ``PYTHONPATH``
+and the user's site-packages off ``sys.path``. The harness copies this file
+out of the checkout, so nothing the checkout holds can be imported by
+accident. Before ``ltseq`` is imported, every file of the installed package
+is compared with the wheel the harness resolved; after it, the modules
+actually loaded are.
+"""
+
+from __future__ import annotations
+
+import gc
+import hashlib
+import importlib
+import importlib.metadata
+import importlib.util
+import json
+import os
+import platform
+import resource
+import sys
+import time
+import traceback
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+
+LINUX = sys.platform == "linux"
+
+
+# --- Identity -----------------------------------------------------------------
+
+
+def sha256_file(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def package_problems(files: dict[str, str], site: Path, search_path: Sequence[str]) -> list[str]:
+    """Why the ``ltseq`` an import would find is not the wheel's, if it is not.
+
+    ``files`` maps each path of the wheel under ``ltseq/`` to its digest and
+    ``site`` is the environment's site-packages.
+    """
+    found = []
+    for entry in search_path:
+        directory = Path(entry or ".").resolve()
+        if directory != site and ((directory / "ltseq").exists() or (directory / "ltseq.py").exists()):
+            found.append(f"sys.path entry {directory} also holds an ltseq")
+    installed = {
+        path.relative_to(site).as_posix()
+        for path in (site / "ltseq").rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    }
+    found += [f"{name} is missing from the environment" for name in sorted(set(files) - installed)]
+    found += [f"{name} is not in the wheel" for name in sorted(installed - set(files))]
+    found += [
+        f"{name} differs from the wheel's"
+        for name in sorted(installed & set(files))
+        if sha256_file(site / name) != files[name]
+    ]
+    return found
+
+
+def loaded_problems(site: Path, extension: str) -> list[str]:
+    """Why the modules loaded are not the verified files, if they are not."""
+    found = []
+    for name, module in sorted(sys.modules.items()):
+        if name == "ltseq" or name.startswith("ltseq."):
+            origin = getattr(module, "__file__", None)
+            if origin is None or not Path(origin).resolve().is_relative_to(site / "ltseq"):
+                found.append(f"{name} was loaded from {origin}")
+    core = sys.modules.get("ltseq.ltseq_core")
+    if core is None or core.__file__ is None or Path(core.__file__).resolve() != (site / extension).resolve():
+        found.append(f"the extension loaded is not {extension}")
+    return found
+
+
+def import_verified(identity: dict[str, Any]) -> tuple[Any, list[str]]:
+    """The ``ltseq`` module and what is wrong with it; it is imported only when nothing is so far."""
+    import sysconfig
+
+    site = Path(sysconfig.get_paths()["platlib"]).resolve()
+    problems = package_problems(identity["files"], site, sys.path)
+    spec = importlib.util.find_spec("ltseq")
+    if spec is None or spec.origin is None or Path(spec.origin).resolve() != site / "ltseq" / "__init__.py":
+        problems.append(f"import ltseq resolves to {spec.origin if spec else None}")
+    try:
+        version = importlib.metadata.version("ltseq")
+    except importlib.metadata.PackageNotFoundError:
+        version = None
+    if version != identity["version"]:
+        problems.append(f"the installed version is {version}, the wheel's {identity['version']}")
+    if problems:
+        return None, problems
+    module = importlib.import_module("ltseq")
+    return module, loaded_problems(site, identity["extension"])
+
+
+def interpreter() -> dict[str, Any]:
+    """The Python and the packages the measured process runs with."""
+    dependencies = {d.metadata["Name"].lower(): d.version for d in importlib.metadata.distributions()}
+    dependencies.pop("ltseq", None)
+    return {
+        "python": platform.python_version(),
+        "implementation": platform.python_implementation(),
+        "dependencies": dict(sorted(dependencies.items())),
+    }
+
+
+# --- Memory -------------------------------------------------------------------
+
+
+def status_field(field: str) -> int | None:
+    """An integer field of ``/proc/self/status``, in its own unit."""
+    if not LINUX:
+        return None
+    with open("/proc/self/status") as status:
+        for line in status:
+            if line.startswith(field + ":"):
+                return int(line.split()[1])
+    return None
+
+
+def reset_peak() -> bool:
+    """Reset the kernel's peak-RSS counter; whether it could."""
+    if not LINUX:
+        return False
+    try:
+        with open("/proc/self/clear_refs", "w") as clear_refs:
+            clear_refs.write("5")
+    except OSError:
+        return False
+    return True
+
+
+def peak_rss(was_reset: bool, first: bool) -> int | None:
+    """Peak RSS in bytes: the trial's own, or up to the first trial's end without a reset."""
+    if was_reset:
+        kib = status_field("VmHWM")
+        return None if kib is None else kib * 1024
+    if not first:
+        return None  # The checks between trials would count.
+    raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return raw if sys.platform == "darwin" else raw * 1024
+
+
+def busy_jiffies() -> int | None:
+    """CPU time every process of the machine has used, in clock ticks."""
+    if not LINUX:
+        return None
+    with open("/proc/stat") as stat:
+        fields = [int(v) for v in stat.readline().split()[1:9]]
+    return sum(fields) - fields[3] - fields[4]  # Without idle and iowait.
+
+
+# --- Trials -------------------------------------------------------------------
+
+
+def run_once(adapter: Any, state: Any, pa: Any) -> tuple[Any, dict[str, float | None]]:
+    """One execution: its result as an Arrow table, and its times in seconds."""
+    first = None
+    cpu = time.process_time_ns()
+    start = time.perf_counter_ns()
+    planned = adapter.plan(state)
+    planned_at = time.perf_counter_ns()
+    if adapter.terminal == "stream":
+        reader = pa.RecordBatchReader.from_stream(planned)
+        batches = []
+        for batch in reader:
+            if first is None and batch.num_rows:
+                first = time.perf_counter_ns()
+            batches.append(batch)
+        end = time.perf_counter_ns()
+        cpu = time.process_time_ns() - cpu
+        result = pa.Table.from_batches(batches, reader.schema)
+    else:
+        value = planned()
+        end = time.perf_counter_ns()
+        cpu = time.process_time_ns() - cpu
+        result = pa.table({"count": pa.array([value], pa.int64())})
+    return result, {
+        "plan_s": (planned_at - start) / 1e9,
+        "execute_s": (end - planned_at) / 1e9,
+        "wall_s": (end - start) / 1e9,
+        "cpu_s": cpu / 1e9,
+        "first_output_s": None if first is None else (first - start) / 1e9,
+    }
+
+
+def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) -> dict[str, Any]:
+    """Warm up, run the timed trials and export the last trial's own result."""
+    import pyarrow as pa
+
+    from crossver import content
+
+    started = time.perf_counter_ns()
+    state = adapter.setup(ltseq, request["dataset"])
+    setup_s = (time.perf_counter_ns() - started) / 1e9
+    for _ in range(request["warmups"]):
+        run_once(adapter, state, pa)
+
+    samples: dict[str, list[Any]] = {}
+    digests = []
+    result = None
+    was_reset = False
+    wall, busy, own = time.perf_counter(), busy_jiffies(), time.process_time()
+    for index in range(request["trials"]):
+        result = None  # The previous result must not count towards this trial's peak.
+        gc.collect()
+        was_reset = reset_peak()
+        before = status_field("VmRSS")
+        result, times = run_once(adapter, state, pa)
+        peak = peak_rss(was_reset, index == 0)
+        sample = {**times, "peak_rss_bytes": peak, "rss_before_bytes": None if before is None else before * 1024}
+        sample["rows"] = result.num_rows
+        for name, value in sample.items():
+            samples.setdefault(name, []).append(value)
+        # Outside the timed region. A float that depends on addition order has no stable digest.
+        if workload.float_rel_tol is None:
+            digests.append(content.digest(result, ordered=workload.ordered))
+    others = None
+    if busy is not None and (now := busy_jiffies()) is not None:
+        ticks = (now - busy) / os.sysconf("SC_CLK_TCK")
+        others = max(ticks - (time.process_time() - own), 0.0) / (time.perf_counter() - wall)
+
+    response: dict[str, Any] = {
+        "status": "measured",
+        "setup_s": setup_s,
+        "samples": samples,
+        "peak_rss_method": "VmHWM reset before each trial" if was_reset else "ru_maxrss after the first trial",
+        "threads": status_field("Threads"),
+        "other_cpu_cores": others,
+    }
+    if adapter.contract in workload.expected and (len(set(digests)) > 1 or len(set(samples["rows"])) > 1):
+        return {**response, "status": "wrong_result", "reason": "the trials of one process returned different results"}
+    response["digest"] = digests[0] if digests else None
+    assert result is not None
+    with pa.OSFile(request["export"], "wb") as sink, pa.ipc.new_file(sink, result.schema) as writer:
+        writer.write_table(result)
+    return response
+
+
+def choose_adapter(ltseq: Any, workload: Any, contract: str | None) -> tuple[Any, str]:
+    """The first adapter the build supports, of ``contract`` unless it is ``None``."""
+    reasons = []
+    for adapter in workload.adapters:
+        if contract is not None and adapter.contract != contract:
+            continue
+        missing = [name for name in adapter.requires if not hasattr(ltseq.LTSeq, name)]
+        if missing:
+            reasons.append(f"{adapter.name} needs LTSeq.{', LTSeq.'.join(missing)}")
+        elif adapter.probe is not None and not adapter.probe(ltseq):
+            reasons.append(f"{adapter.name}'s probe says the build does not behave as it needs")
+        else:
+            return adapter, ""
+    return None, "; ".join(reasons)
+
+
+def layout(ltseq: Any, pin: dict[str, int] | None) -> tuple[Any, dict[str, int] | None, str]:
+    """A context that pins the engine layout, the layout in effect, and why it cannot be pinned."""
+    import contextlib
+
+    try:
+        testing = importlib.import_module("ltseq._testing")
+        read: Callable[[], dict[str, int]] = testing.current_engine_config
+        pinned = testing.pinned_engine
+    except (ImportError, AttributeError):
+        return contextlib.nullcontext(), None, "the build has no ltseq._testing.pinned_engine"
+    if pin is None:
+        return contextlib.nullcontext(), read(), ""
+    with pinned(**pin) as effective:
+        effective = dict(effective)
+    if any(effective[name] != value for name, value in pin.items()):
+        return contextlib.nullcontext(), effective, f"the engine runs at {effective}, not at {pin}"
+    return pinned(**pin), effective, ""
+
+
+def respond(request: dict[str, Any]) -> dict[str, Any]:
+    response: dict[str, Any] = {"interpreter": interpreter()}
+    try:
+        ltseq, problems = import_verified(request["identity"])
+        if problems:
+            return {**response, "status": "environment_mismatch", "reason": "; ".join(problems[:5])}
+        suite = importlib.import_module(request["suite_module"]).SUITE
+        workload = suite.workload(request["workload"])
+        adapter, reason = choose_adapter(ltseq, workload, request["contract"])
+        if adapter is None:
+            return {**response, "status": "unsupported", "reason": reason}
+        response |= {"adapter": adapter.name, "contract": adapter.contract}
+        context, engine, reason = layout(ltseq, request["pin"])
+        response["engine"] = engine
+        if request["pin"] is not None and reason:
+            return {**response, "status": "unsupported", "reason": reason}
+        with context:
+            return {**response, **measure(ltseq, workload, adapter, request)}
+    except Exception as error:
+        return {
+            **response,
+            "status": "execution_failure",
+            "reason": f"{type(error).__name__}: {error}"[:2000],
+            "traceback": traceback.format_exc()[-4000:],
+        }
+
+
+def main(argv: Sequence[str]) -> int:
+    request = json.loads(Path(argv[0]).read_text())
+    if request.get("cpus") and hasattr(os, "sched_setaffinity"):
+        os.sched_setaffinity(0, request["cpus"])  # Before any thread pool is sized.
+    Path(argv[1]).write_text(json.dumps(respond(request)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

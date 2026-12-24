@@ -1,0 +1,233 @@
+"""Run a suite over resolved subjects in fresh processes, and validate every result."""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import importlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+from . import api, host
+from .compare import EQUIVALENT, RUN_SCHEMA
+from .subjects import REQUIREMENTS, EnvironmentMismatch, InvalidInput, Store, environment, sha256_file, write_json
+
+HERE = Path(__file__).resolve().parent
+# What the worker and the reference load. Their digest is part of the suite's
+# identity, since a change to any of them can change what is measured.
+STAGED = ("__init__.py", "api.py", "content.py", "worker.py", "reference.py", "suites/__init__.py")
+
+
+def load_suite(name: str) -> api.Suite:
+    if not name.isidentifier() or not (HERE / "suites" / f"{name}.py").is_file():
+        raise InvalidInput(f"there is no suite {name}")
+    suite = importlib.import_module(f"crossver.suites.{name}").SUITE
+    api.check_suite(suite)
+    return suite
+
+
+def stage(name: str, directory: Path) -> str:
+    """Copy the measured half of the harness out of the checkout; the digest of what was copied."""
+    digest = hashlib.sha256()
+    for relative in (*STAGED, f"suites/{name}.py"):
+        data = (HERE / relative).read_bytes()
+        target = directory / "crossver" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        digest.update(f"{relative}\0{len(data)}\0".encode() + data)
+    return digest.hexdigest()
+
+
+def order(labels: list[str], block: int) -> list[str]:
+    """The subjects rotated by one place each block, so that none is always first."""
+    shift = block % len(labels)
+    return labels[shift:] + labels[:shift]
+
+
+def schedule(plan: dict[str, Any], labels: list[str]) -> Iterator[tuple[int, str, str, int, str]]:
+    """``(block, workload, lane, position, subject)``: the subjects of a comparison run back to back."""
+    for block in range(plan["blocks"]):
+        for workload in plan["workloads"]:
+            for lane in plan["lanes"]:
+                for position, label in enumerate(order(labels, block)):
+                    yield block, workload, lane, position, label
+
+
+class Session:
+    """The staged files and scratch space of one run."""
+
+    def __init__(self, suite_name: str, store: Store, repo: Path, timeout: float) -> None:
+        self.store, self.repo, self.timeout = store, repo, timeout
+        (store.root / "tmp").mkdir(exist_ok=True)
+        self.directory = Path(tempfile.mkdtemp(prefix="run-", dir=store.root / "tmp"))
+        self.cwd = self.directory / "cwd"
+        self.cwd.mkdir()
+        self.suite_module = f"crossver.suites.{suite_name}"
+        self.suite_sha256 = stage(suite_name, self.directory)
+        self.calls = 0
+
+    def scrub(self, text: str) -> str:
+        """``text`` without the paths of this machine, since runs are published."""
+        for path, name in ((self.store.root, "$STORE"), (self.repo, "$REPO"), (Path.home(), "~")):
+            text = text.replace(str(path), name)
+        return text
+
+    def call(self, python: Path, script: str, request: dict[str, Any]) -> dict[str, Any]:
+        """Run a staged script in ``python``; what it answered, or how it died."""
+        self.calls += 1
+        paths = [self.directory / f"{self.calls}.{kind}.json" for kind in ("request", "response")]
+        paths[0].write_text(json.dumps({"suite_module": self.suite_module, **request}))
+        kept = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TZ")
+        try:
+            done = subprocess.run(
+                [python, "-I", self.directory / "crossver" / script, *paths],
+                cwd=self.cwd,
+                env={k: os.environ[k] for k in kept if k in os.environ},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=self.timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return {"status": "execution_failure", "reason": f"no answer within {self.timeout:g} s"}
+        if done.returncode or not paths[1].exists():
+            tail = done.stderr.strip()[-2000:]
+            return {"status": "execution_failure", "reason": f"the process ended with {done.returncode}: {tail}"}
+        return json.loads(paths[1].read_text())
+
+    def close(self) -> None:
+        shutil.rmtree(self.directory, ignore_errors=True)
+
+
+def prepare_dataset(session: Session, reference: Path, dataset: api.Dataset) -> Path:
+    """The dataset's file, regenerated if the store lacks it and refused unless its digests are the suite's."""
+    path = session.store.root / "datasets" / f"{dataset.id}-{dataset.sha256[:16]}.parquet"
+    if path.exists():
+        if sha256_file(path) != dataset.sha256:
+            raise InvalidInput(f"the stored file of {dataset.id} was changed; delete {path}")
+        return path
+    path.parent.mkdir(exist_ok=True)
+    partial = session.directory / f"{dataset.id}.parquet"
+    answer = session.call(reference, "reference.py", {"action": "dataset", "dataset": dataset.id, "path": str(partial)})
+    if "sha256" not in answer:
+        raise InvalidInput(f"{dataset.id} could not be generated: {answer['reason']}")
+    frozen = {name: getattr(dataset, name) for name in ("content_sha256", "writer", "sha256")}
+    if answer != frozen:
+        raise InvalidInput(f"{dataset.id} regenerated as {answer}, but the suite froze {frozen}")
+    partial.chmod(0o444)
+    partial.replace(path)
+    return path
+
+
+def validate(session: Session, reference: Path, files: dict[str, Path], pending: list[dict[str, Any]]) -> None:
+    """Replace the status ``measured`` of each pending observation by the reference's verdict."""
+    if not pending:
+        return
+    results = [{"workload": o["workload"], "contract": o["contract"], "path": o["export"]} for o in pending]
+    answer = session.call(
+        reference,
+        "reference.py",
+        {"action": "validate", "results": results, "datasets": {k: str(v) for k, v in files.items()}},
+    )
+    if "verdicts" not in answer:
+        raise InvalidInput(f"the reference failed: {answer['reason']}")
+    for observation, (status, reason) in zip(pending, answer["verdicts"], strict=True):
+        observation["status"] = status
+        if reason:
+            observation["reason"] = reason
+
+
+def execute(
+    suite_name: str,
+    subjects: list[dict[str, Any]],
+    plan: dict[str, Any],
+    store: Store,
+    repo: Path,
+    timeout: float,
+    log: Callable[[str], None],
+) -> dict[str, Any]:
+    """Run the plan and return the run, ready to be saved."""
+    suite = load_suite(suite_name)
+    session = Session(suite_name, store, repo, timeout)
+    try:
+        reference = environment(store, None)
+        used = {suite.workload(name).dataset for name in plan["workloads"]}
+        files = {d.id: prepare_dataset(session, reference, d) for d in suite.datasets if d.id in used}
+        pythons: dict[str, Path] = {}
+        for subject in subjects:
+            subject["status"], subject["reason"] = "ready", None
+            try:
+                pythons[subject["label"]] = environment(store, subject["wheel_sha256"])
+            except EnvironmentMismatch as error:
+                subject["status"], subject["reason"] = "environment_mismatch", str(error)
+                log(f"{subject['label']} cannot be installed; it will not be measured")
+
+        by_label = {s["label"]: s for s in subjects}
+        observations: list[dict[str, Any]] = []
+        block_done = -1
+        started = datetime.datetime.now(datetime.UTC)
+        for block, name, lane, position, label in schedule(plan, list(by_label)):
+            if block != block_done:
+                log(f"block {block + 1} of {plan['blocks']}")
+                block_done = block
+            if label not in pythons:
+                continue
+            workload = suite.workload(name)
+            subject = by_label[label]
+            export = session.directory / f"{len(observations)}.arrow"
+            answer = session.call(
+                pythons[label],
+                "worker.py",
+                {
+                    "identity": {k: subject[k] for k in ("version", "extension", "files")},
+                    "workload": name,
+                    "contract": workload.contract if lane == EQUIVALENT else None,
+                    "pin": plan["pin"] if lane == EQUIVALENT else None,
+                    "dataset": str(files[workload.dataset]),
+                    "warmups": plan["warmups"],
+                    "trials": plan["trials"],
+                    "cpus": plan["cpus"],
+                    "export": str(export),
+                },
+            )
+            interpreter = answer.pop("interpreter", None)
+            if interpreter is not None:
+                subject["interpreter"] = interpreter
+            where = {"block": block, "position": position, "lane": lane, "workload": name, "subject": label}
+            observations.append({**where, **answer, "export": str(export)})
+        validate(session, reference, files, [o for o in observations if o["status"] == "measured"])
+        for dataset_id, path in files.items():
+            if sha256_file(path) != suite.dataset(dataset_id).sha256:
+                raise InvalidInput(f"{dataset_id} changed during the run")
+        for observation in observations:
+            del observation["export"]
+        described = api.describe(suite)
+        described["datasets"] = {k: v for k, v in described["datasets"].items() if k in used}
+        run = {
+            "schema": RUN_SCHEMA,
+            "started": started.isoformat(timespec="seconds"),
+            "suite": {**described, "sha256": session.suite_sha256},
+            "requirements_sha256": sha256_file(REQUIREMENTS),
+            "controller": {"python": sys.version.split()[0]},
+            "host": host.describe(plan["cpus"]),
+            "plan": plan,
+            "subjects": {s["label"]: {k: v for k, v in s.items() if k != "files"} for s in subjects},
+            "observations": observations,
+        }
+        # Paths can be anywhere a message or a cargo configuration is.
+        return json.loads(session.scrub(json.dumps(run)))
+    finally:
+        session.close()
+
+
+def save(run: dict[str, Any], path: Path) -> None:
+    if path.exists():
+        raise InvalidInput(f"{path} exists; a run is never overwritten")
+    write_json(path, run, indent=None)

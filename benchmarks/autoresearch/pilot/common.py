@@ -2,15 +2,19 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeIs
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT / "benchmarks") not in sys.path:
+    sys.path.append(str(REPO_ROOT / "benchmarks"))
+
+# Shared with the cross-version harness (#599).
+from crossver.stats import is_positive_number, percentile  # noqa: E402
+
 AUTORESEARCH_DIR = Path(__file__).resolve().parents[1]
 PILOT_DIR = Path(__file__).resolve().parent
 REPORT_DIR = PILOT_DIR / "reports"
@@ -180,19 +184,7 @@ def write_json(path: Path, payload: dict) -> None:
 
 
 def p95(values: list[float]) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(float(v) for v in values)
-    if len(ordered) == 1:
-        return ordered[0]
-    rank = (len(ordered) - 1) * 0.95
-    lower = math.floor(rank)
-    upper = math.ceil(rank)
-    if lower == upper:
-        return ordered[lower]
-    lower_value = ordered[lower]
-    upper_value = ordered[upper]
-    return lower_value + (upper_value - lower_value) * (rank - lower)
+    return percentile(values, 0.95)
 
 
 def normalize_round(round_payload: dict, spec: TargetSpec) -> dict:
@@ -333,15 +325,6 @@ def format_metric(value: float | None) -> str:
 
 def workload_map(summary: dict) -> dict[str, dict]:
     return {workload["id"]: workload for workload in summary.get("workloads", [])}
-
-
-def is_positive_number(value: object) -> TypeIs[int | float]:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-        and value > 0
-    )
 
 
 def ltseq_metric(workload: dict | None, metric: str) -> object:

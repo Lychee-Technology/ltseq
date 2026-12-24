@@ -319,6 +319,13 @@ rows where step 1 matched; any other steps are each evaluated over the whole
 batch. Both paths evaluate step predicates with LTSeq's own evaluator rather
 than DataFusion, and that evaluator has no implicit type coercion (#188).
 
+## Comparing LTSeq Builds
+
+The scripts above measure the extension in the current environment. To compare
+a release, a commit or a wheel with another, use `benchmarks/crossver`, which
+builds and verifies each one, runs them interleaved and validates their
+results before giving a ratio: [BENCHMARK_CROSS_VERSION.md](BENCHMARK_CROSS_VERSION.md).
+
 ## Benchmark-Gated Experiments
 
 To judge one performance change, capture a baseline, apply the change, capture
