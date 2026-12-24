@@ -39,7 +39,7 @@ class DoubleKernel:
         path = force or "wide"
         if path == "absent":
             raise UnsupportedPath(path)
-        work = {"scalar": 0, "wide": 0}
+        work: list[dict[str, int]] = []
         starts: list[int] = []
         base = 0
         last = self._leaked  # the key before the next partition
@@ -58,7 +58,7 @@ class DoubleKernel:
             self._leaked = last
         return self._forms(starts, base, path, work)
 
-    def _forms(self, starts: list[int], rows: int, path: str, work: dict[str, int]) -> Observation:
+    def _forms(self, starts: list[int], rows: int, path: str, work: list[dict[str, int]]) -> Observation:
         starts = sorted(starts)
         bitmap = bytearray((rows + 7) // 8)
         for start in starts:
@@ -84,6 +84,7 @@ class DoubleKernel:
         seen: set = set()
         for batch in batches:
             count = batch.num_rows
+            work.append({"scalar": 0, "wide": 0})
             if not count:
                 if "empty_batch_drops_state" in self.faults:
                     last = None
@@ -99,9 +100,8 @@ class DoubleKernel:
                 at_seam = False
             if at_seam:
                 starts.append(base + rows)
-            work["scalar"] += 1
             loop = self._scalar if path == "scalar" else self._wide
-            found = loop(columns, count, work)
+            found = loop(columns, count, work[-1])
             if "global_groups" in self.faults:
                 if at_seam:
                     starts.pop()
@@ -124,7 +124,7 @@ class DoubleKernel:
             if self._differs(previous, current):
                 found.append(i)
             previous = current
-        work["scalar"] += count - 1
+            work["scalar"] += 1
         return found
 
     def _wide(self, columns, count, work) -> list[int]:
@@ -133,8 +133,6 @@ class DoubleKernel:
         found = []
         for at in range(1, count, LANES):
             left = count - at
-            if left < LANES and "tail_skipped" in self.faults:
-                break
             mask = -1 if "composite_and" in self.faults else 0
             for column in self._compared(columns):
                 bits = 0
@@ -145,12 +143,14 @@ class DoubleKernel:
                 mask = mask & bits if "composite_and" in self.faults else mask | bits
             if left < LANES and "padding_leak" not in self.faults:
                 mask &= (1 << left) - 1
+            if left < LANES and "tail_skipped" in self.faults:
+                mask = 0
             if "last_lane_skipped" in self.faults:
                 mask &= ~(1 << (LANES - 1))
             if "first_lane_skipped" in self.faults and at > 1:
                 mask &= ~1
             found.extend(at + lane for lane in range(LANES) if mask >> lane & 1)
-        work["wide"] += count - 1
+            work["wide"] += min(left, LANES)
         return found
 
     def _compared(self, columns):
@@ -269,7 +269,10 @@ def _float_word(bits: int, width: int, faults: frozenset[str]):
 
 
 class FakePathKernel(DoubleKernel):
-    """A correct kernel that is dishonest about forced paths, in the way ``lie`` names."""
+    """A correct kernel that is dishonest about forced paths, in the way ``lie`` names.
+
+    ``one_step_batches`` dispatches to ``wide`` as asked, and ``wide`` itself hands
+    every batch of exactly one whole step to ``scalar``, whose loop counts it."""
 
     def __init__(self, lie: str):
         super().__init__()
@@ -279,14 +282,18 @@ class FakePathKernel(DoubleKernel):
     def run(self, stream: Stream, force: str | None = None) -> Observation:
         if self.lie == "runs_unsupported" and force == "absent":
             force = "scalar"
-        if force != "wide":
+        if force != "wide" or self.lie == "one_step_batches":
             return super().run(stream, force)
         true = super().run(stream, "scalar")
         path, work = {
             "silent_fallback": ("scalar", true.work),
             "echoed_name": ("wide", true.work),
-            "no_evidence": ("wide", {}),
-            "partial_evidence": ("wide", {"wide": 1}),
-            "runs_unsupported": ("wide", {"wide": stream.rows}),
+            "no_evidence": ("wide", ()),
+            "partial_evidence": ("wide", [{"wide": 1} for _ in stream.batches]),
         }[self.lie]
         return Observation(true.bitmap, true.offsets, true.lengths, true.count, path, work)
+
+    def _wide(self, columns, count, work) -> list[int]:
+        if self.lie == "one_step_batches" and count - 1 == LANES:
+            return self._scalar(columns, count, work)
+        return super()._wide(columns, count, work)

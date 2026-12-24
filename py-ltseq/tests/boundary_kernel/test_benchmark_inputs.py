@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from .adapter import Stream, observe, verify
@@ -71,6 +72,29 @@ def test_each_shape_is_what_it_is_named_for():
 def test_an_empty_input_has_no_starts(shape):
     data = inputs.build(shape, 0)
     assert (data.rows, len(data.starts)) == (0, 0)
+
+
+@pytest.mark.parametrize("rows", [0, 100])
+@pytest.mark.parametrize("key", inputs.KEYS)
+def test_the_command_writes_a_file_per_shape(key, rows, tmp_path, monkeypatch, capsys):
+    out = tmp_path / "out"
+    monkeypatch.setattr(sys, "argv", ["boundary_inputs.py", "--rows", str(rows), "--key", key, "--out", str(out)])
+    inputs.main()
+    printed = capsys.readouterr().out
+    assert len(list(out.iterdir())) == len(inputs.SHAPES)
+    for shape in inputs.SHAPES:
+        table = pq.read_table(out / f"boundary_{shape}_{key}.parquet")
+        assert table.num_rows == rows
+        assert table.schema.equals(inputs.build(shape, 10, key).batches[0].schema)
+        assert f"| {shape} | {rows} |" in printed
+
+
+def test_the_command_refuses_a_negative_row_count(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["boundary_inputs.py", "--rows", "-1", "--out", str(tmp_path / "out")])
+    with pytest.raises(SystemExit) as exit:
+        inputs.main()
+    assert exit.value.code == 2
+    assert "--rows must not be negative" in capsys.readouterr().err
 
 
 def test_unknown_names_are_errors():

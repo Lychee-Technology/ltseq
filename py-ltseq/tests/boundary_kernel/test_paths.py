@@ -20,9 +20,9 @@ SCENARIO = Scenario(("int64",), tuple((str(i // 3 % 2),) for i in range(40)), ((
     "lie, why",
     [
         ("silent_fallback", "its dispatcher chose another path"),
-        ("echoed_name", "40 rows went to 'scalar', more than the 8 it may take"),
-        ("no_evidence", "its loops decided 0 of 40 rows"),
-        ("partial_evidence", "its loops decided 1 of 40 rows"),
+        ("echoed_name", "batch 0: 16 rows went to 'scalar', more than the 0 it may take"),
+        ("no_evidence", "it reports the work of 0 of 3 batches"),
+        ("partial_evidence", "batch 0: its loops decided 1 of 16 rows"),
     ],
 )
 def test_a_fake_forced_path_is_refused(lie, why):
@@ -30,6 +30,20 @@ def test_a_fake_forced_path_is_refused(lie, why):
     verify(runs(SCENARIO.logical()), kernel.run(SCENARIO.stream(), "wide"))
     with pytest.raises(PathEvidenceError, match=why):
         observe(kernel, SCENARIO.stream(), "wide")
+
+
+def test_the_tails_of_other_batches_do_not_pay_for_a_whole_step():
+    """The one whole step of the stream runs on ``scalar``. The other batches leave
+    14 rows that ``scalar`` might have taken, so a sum over the stream hides it."""
+    scenario = Scenario(("int64",), tuple((str(i // 3 % 2),) for i in range(25)), ((9, 8, 8),))
+    kernel = FakePathKernel("one_step_batches")
+    result = kernel.run(scenario.stream(), "wide")
+    verify(runs(scenario.logical()), result)
+    assert result.path == "wide"
+    assert result.work == [{"scalar": 8, "wide": 0}, {"scalar": 0, "wide": 7}, {"scalar": 0, "wide": 7}]
+    with pytest.raises(PathEvidenceError, match="batch 0: 8 rows went to 'scalar', more than the 0"):
+        observe(kernel, scenario.stream(), "wide")
+    observe(DoubleKernel(), scenario.stream(), "wide")
 
 
 def test_an_unsupported_path_that_runs_is_refused():
@@ -51,29 +65,31 @@ def test_an_unknown_path_is_an_error():
 def test_an_honest_forced_path_is_believed(force):
     result = observe(DoubleKernel(), SCENARIO.stream(), force)
     assert result.path == force
-    assert result.work[force] >= 38
+    assert [work[force] for work in result.work] == [16, 0, 22]
 
 
-def test_a_remainder_may_take_the_tail_and_no_more():
-    """A kernel whose vector loop leaves its tail to ``scalar`` passes; one row more does not."""
+@pytest.mark.parametrize("layout", [(17, 0, 23), (16,), (9, 8, 8), (1, 2, 8)])
+def test_a_remainder_may_take_the_tail_and_no_more(layout):
+    """A kernel whose vector loop leaves its tails to ``scalar`` passes; one row more
+    in any one batch does not."""
 
     class TailToScalar(DoubleKernel):
-        moved = 0
-
-        def paths(self):
-            return (PathInfo("wide", lanes=LANES, remainder="scalar"), PathInfo("scalar"))
+        extra = None
 
         def run(self, stream, force=None):
             result = super().run(stream, force)
-            tails = sum((batch.num_rows - 1) % LANES for batch in stream.batches if batch.num_rows)
-            work = {
-                "wide": result.work["wide"] - tails - self.moved,
-                "scalar": result.work["scalar"] + tails + self.moved,
-            }
+            work = []
+            for number, batch in enumerate(stream.batches):
+                rows = max(batch.num_rows - 1, 0)
+                scalar = rows % LANES + (number == self.extra)
+                work.append({"wide": rows - scalar, "scalar": scalar})
             return type(result)(result.bitmap, path=result.path, work=work)
 
     kernel = TailToScalar()
-    assert verify(runs(SCENARIO.logical()), observe(kernel, SCENARIO.stream(), "wide")) == ("bitmap",)
-    kernel.moved = 1
-    with pytest.raises(PathEvidenceError, match="more than the"):
-        observe(kernel, SCENARIO.stream(), "wide")
+    scenario = Scenario(("int64",), tuple((str(i // 3 % 2),) for i in range(sum(layout))), (layout,))
+    assert verify(runs(scenario.logical()), observe(kernel, scenario.stream(), "wide")) == ("bitmap",)
+    for number, size in enumerate(layout):
+        if size > LANES:
+            kernel.extra = number
+            with pytest.raises(PathEvidenceError, match=f"batch {number}: .* more than the"):
+                observe(kernel, scenario.stream(), "wide")

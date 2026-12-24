@@ -7,16 +7,18 @@ the result forms it produces; no form is required beyond one that has positions.
 Forced paths follow contract §24.1 criterion 4: a test names the path, and the
 run fails unless that path did the work. ``observe`` enforces it from two
 independent statements of the kernel: which path its dispatcher chose, and how
-many rows each path's own loop decided. A path name that is only copied from the
-request therefore does not pass. A kernel must count rows inside the loop that
-handles them; a counter bumped by the dispatcher proves nothing, and no
-test on this side of the interface can tell.
+many rows of each batch each path's own loop decided. A path name that is only
+copied from the request therefore does not pass, and neither does a kernel that
+falls back on some batches only: the counts are judged batch by batch, never as
+a sum. A kernel must count rows inside the loop that handles them; a counter
+bumped by the dispatcher proves nothing, and no test on this side of the
+interface can tell.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Protocol
 
 import pyarrow as pa
@@ -49,7 +51,9 @@ class PathInfo:
 
     name: str
     lanes: int = 1
-    """Rows per step. A forced run may leave less than one step per batch to ``remainder``."""
+    """Rows per step, counted from a batch's second row: the first is compared across
+    the seam. A forced run may leave to ``remainder`` what whole steps leave over in
+    each batch. A kernel that steps from the first row needs another rule for that."""
     remainder: str | None = None
     """The path that takes the rows a whole step does not cover, if another one does."""
     unsupported: str | None = None
@@ -69,8 +73,10 @@ class Observation:
     count: int | None = None
     path: str | None = None
     """The path the dispatcher chose."""
-    work: Mapping[str, int] = field(default_factory=dict)
-    """For each path, the rows its own loop decided. Every row is decided once."""
+    work: Sequence[Mapping[str, int]] = ()
+    """For each batch of the stream in order, empty ones too: the rows after the
+    batch's first that each path's own loop decided. Every such row is decided
+    once. The first is left out, since comparing it across the seam is no step."""
 
 
 class UnsupportedPath(Exception):
@@ -121,21 +127,31 @@ def observe(kernel: Kernel, stream: Stream, force: str | None = None) -> Observa
 def _require_evidence(kernel: Kernel, path: PathInfo, stream: Stream, result: Observation) -> None:
     def refuse(why: str):
         raise PathEvidenceError(
-            f"{kernel.name} was forced to {path.name!r}: {why} (chose {result.path!r}, work {dict(result.work)})"
+            f"{kernel.name} was forced to {path.name!r}: {why} "
+            f"(chose {result.path!r}, work {_short([dict(work) for work in result.work])})"
         )
 
     if result.path != path.name:
         refuse("its dispatcher chose another path")
-    if sum(result.work.values()) != stream.rows:
-        refuse(f"its loops decided {sum(result.work.values())} of {stream.rows} rows")
-    others = {name: rows for name, rows in result.work.items() if name != path.name and rows}
-    if set(others) - {path.remainder}:
-        refuse("a path that is not its remainder did part of the work")
-    # A batch's first row is compared across the seam, and the rest of it
-    # leaves less than one step over.
-    allowed = sum(1 + (batch.num_rows - 1) % path.lanes for batch in stream.batches if batch.num_rows)
-    if sum(others.values()) > allowed:
-        refuse(f"{sum(others.values())} rows went to {path.remainder!r}, more than the {allowed} it may take")
+    batches = stream.batches
+    if len(result.work) != len(batches):
+        refuse(f"it reports the work of {len(result.work)} of {len(batches)} batches")
+    # Batch by batch: in a sum, the tails of some batches would pay for a whole
+    # step that another batch did not do on this path.
+    for number, (batch, work) in enumerate(zip(batches, result.work)):
+        rows = max(batch.num_rows - 1, 0)
+        if sum(work.values()) != rows:
+            refuse(f"batch {number}: its loops decided {sum(work.values())} of {rows} rows")
+        others = {name: count for name, count in work.items() if name != path.name and count}
+        if set(others) - {path.remainder}:
+            refuse(f"batch {number}: a path that is not its remainder did part of the work")
+        # Always less than one step, so no whole step fits in it.
+        allowed = rows % path.lanes
+        if sum(others.values()) > allowed:
+            refuse(
+                f"batch {number}: {sum(others.values())} rows went to {path.remainder!r}, "
+                f"more than the {allowed} it may take"
+            )
 
 
 def verify(expected: Runs, result: Observation) -> tuple[str, ...]:
@@ -144,10 +160,7 @@ def verify(expected: Runs, result: Observation) -> tuple[str, ...]:
         raise BoundaryMismatch("the kernel returned no form that says where a run starts")
     seen = []
     if result.bitmap is not None:
-        if len(result.bitmap) * 8 < expected.rows:
-            raise BoundaryMismatch(f"bitmap of {len(result.bitmap)} bytes for {expected.rows} rows")
-        bits = tuple(i for i in range(expected.rows) if result.bitmap[i >> 3] >> (i & 7) & 1)
-        _same("bitmap", bits, expected.starts)
+        _same("bitmap", set_bits(result.bitmap, expected.rows), expected.starts)
         seen.append("bitmap")
     if result.offsets is not None:
         _same("offsets", tuple(result.offsets), expected.starts)
@@ -159,6 +172,13 @@ def verify(expected: Runs, result: Observation) -> tuple[str, ...]:
         _same("count", result.count, expected.count)
         seen.append("count")
     return tuple(seen)
+
+
+def set_bits(bitmap: bytes, rows: int) -> tuple[int, ...]:
+    """The rows among the first ``rows`` whose bit is set."""
+    if len(bitmap) * 8 < rows:
+        raise BoundaryMismatch(f"bitmap of {len(bitmap)} bytes for {rows} rows")
+    return tuple(i for i in range(rows) if bitmap[i >> 3] >> (i & 7) & 1)
 
 
 def _same(form: str, actual, expected) -> None:

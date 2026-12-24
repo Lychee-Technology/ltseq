@@ -35,6 +35,9 @@ const EXAMPLES: &str = include_str!("../py-ltseq/tests/fixtures/ordered_boundary
 /// The key columns of one batch.
 type Batch = Vec<ArrayRef>;
 
+/// The rows of one batch that each path decided, counted in that path's loop.
+type Work = BTreeMap<&'static str, usize>;
+
 /// What one execution returned. `None` marks a form the kernel does not
 /// produce; one that has positions must be there.
 #[derive(Debug, Default)]
@@ -47,17 +50,19 @@ struct Observation {
     count: Option<usize>,
     /// The path the dispatcher chose.
     path: &'static str,
-    /// For each path, the rows its own loop decided, counted in that loop.
-    work: BTreeMap<&'static str, usize>,
+    /// For each batch of the stream, empty ones too, the rows after its first
+    /// that each path's loop decided. The first is compared across the seam,
+    /// which is no step.
+    work: Vec<Work>,
 }
 
 /// One way a kernel can run.
 #[derive(Clone, Copy)]
 struct Path {
     name: &'static str,
-    /// Rows per step.
+    /// Rows per step, counted from a batch's second row.
     lanes: usize,
-    /// The path that takes a batch's first row and what a step does not cover.
+    /// The path that may take what whole steps leave over in each batch.
     remainder: Option<&'static str>,
     /// Why this machine cannot run it.
     unsupported: Option<&'static str>,
@@ -77,7 +82,9 @@ fn kernels() -> Vec<Box<dyn BoundaryKernel>> {
 }
 
 /// Runs `kernel` and, for a forced path, refuses a run that path did not do,
-/// from what the dispatcher chose and what each loop counted.
+/// from what the dispatcher chose and what each loop counted. The counts are
+/// judged batch by batch: in a sum, the tails of some batches would pay for a
+/// whole step that another batch did not do on the path.
 fn observe(
     kernel: &dyn BoundaryKernel,
     batches: &[Batch],
@@ -101,21 +108,29 @@ fn observe(
             observed.path
         ));
     }
-    let sizes: Vec<usize> = batches
-        .iter()
-        .map(|batch| batch[0].len())
-        .filter(|&rows| rows > 0)
-        .collect();
-    let decided: usize = observed.work.values().sum();
-    if decided != sizes.iter().sum::<usize>() {
+    if observed.work.len() != batches.len() {
         return Err(format!(
-            "forced to {force}, the loops decided {decided} rows"
+            "forced to {force}, the kernel reports the work of {} of {} batches",
+            observed.work.len(),
+            batches.len()
         ));
     }
-    let allowed: usize = sizes.iter().map(|rows| 1 + (rows - 1) % path.lanes).sum();
-    for (&name, &rows) in &observed.work {
-        if name != force && rows > 0 && (path.remainder != Some(name) || rows > allowed) {
-            return Err(format!("forced to {force}, {name} decided {rows} rows"));
+    for (number, (batch, work)) in batches.iter().zip(&observed.work).enumerate() {
+        let rows = batch[0].len().saturating_sub(1);
+        let decided: usize = work.values().sum();
+        if decided != rows {
+            return Err(format!(
+                "forced to {force}, the loops decided {decided} of {rows} rows in batch {number}"
+            ));
+        }
+        // Always less than one step, so no whole step fits in it.
+        let allowed = rows % path.lanes;
+        for (&name, &rows) in work {
+            if name != force && rows > 0 && (path.remainder != Some(name) || rows > allowed) {
+                return Err(format!(
+                    "forced to {force}, {name} decided {rows} rows in batch {number}"
+                ));
+            }
         }
     }
     Ok(observed)
@@ -421,6 +436,10 @@ enum Fault {
     EchoedPath,
     /// The kernel runs `scalar` when forced to `wide`, and says so.
     SilentFallback,
+    /// The dispatcher chooses `wide`, whose scan hands every batch to `scalar`.
+    ScanFallback,
+    /// The same, only for a batch of exactly one whole step.
+    OneStepFallback,
 }
 
 /// One comparable value read from an Arrow array.
@@ -534,18 +553,31 @@ impl Double {
         }
     }
 
-    /// The rows after the first of a batch that start a run.
-    fn scan(&self, rows: &[Vec<Word>], wide: bool) -> Vec<usize> {
-        if !wide {
-            let changed = |&row: &usize| self.differs(&rows[row - 1], &rows[row]);
-            return (1..rows.len()).filter(changed).collect();
+    /// The rows after the first of a batch that start a run, a row at a time.
+    fn scan_scalar(&self, rows: &[Vec<Word>], work: &mut Work) -> Vec<usize> {
+        let mut found = Vec::new();
+        let mut decided = 0;
+        for row in 1..rows.len() {
+            if self.differs(&rows[row - 1], &rows[row]) {
+                found.push(row);
+            }
+            decided += 1;
+        }
+        *work.entry("scalar").or_insert(0) += decided;
+        found
+    }
+
+    /// The same, [`LANES`] rows at a time.
+    fn scan_wide(&self, rows: &[Vec<Word>], work: &mut Work) -> Vec<usize> {
+        if self.has(Fault::ScanFallback)
+            || self.has(Fault::OneStepFallback) && rows.len() - 1 == LANES
+        {
+            return self.scan_scalar(rows, work);
         }
         let mut found = Vec::new();
+        let mut decided = 0;
         for at in (1..rows.len()).step_by(LANES) {
             let left = rows.len() - at;
-            if left < LANES && self.has(Fault::TailSkipped) {
-                break;
-            }
             let mut mask = 0u8;
             for lane in 0..LANES {
                 // A lane past the end holds whatever the padding does.
@@ -556,6 +588,9 @@ impl Double {
             if left < LANES && !self.has(Fault::PaddingLeak) {
                 mask &= (1 << left) - 1;
             }
+            if left < LANES && self.has(Fault::TailSkipped) {
+                mask = 0;
+            }
             if self.has(Fault::LastLaneSkipped) {
                 mask &= 0x7f;
             }
@@ -564,7 +599,9 @@ impl Double {
                     .filter(|lane| mask >> lane & 1 == 1)
                     .map(|lane| at + lane),
             );
+            decided += left.min(LANES);
         }
+        *work.entry("wide").or_insert(0) += decided;
         found
     }
 }
@@ -591,13 +628,15 @@ impl BoundaryKernel for Double {
             Some(other) => return Err(format!("{other}: no machine has this hardware")),
         };
         let mut starts = Vec::new();
-        let mut work = BTreeMap::new();
+        let mut work = Vec::with_capacity(batches.len());
         let mut last: Option<Vec<Word>> = None;
         let mut seen: Vec<Vec<Word>> = Vec::new();
         let mut base = 0;
         for batch in batches {
             let count = batch[0].len();
+            let mut decided = Work::new();
             if count == 0 {
+                work.push(decided);
                 if self.has(Fault::EmptyBatchDropsState) {
                     last = None;
                 }
@@ -610,7 +649,12 @@ impl BoundaryKernel for Double {
                 None => true,
             };
             let mut found: Vec<usize> = head.then_some(0).into_iter().collect();
-            found.extend(self.scan(&rows, wide));
+            found.extend(if wide {
+                self.scan_wide(&rows, &mut decided)
+            } else {
+                self.scan_scalar(&rows, &mut decided)
+            });
+            work.push(decided);
             if self.has(Fault::GlobalGroups) {
                 found.retain(|&row| {
                     let new = !seen.contains(&rows[row]);
@@ -618,10 +662,6 @@ impl BoundaryKernel for Double {
                     new
                 });
             }
-            *work.entry("scalar").or_insert(0) += 1;
-            *work
-                .entry(if wide { "wide" } else { "scalar" })
-                .or_insert(0) += count - 1;
             starts.extend(found.into_iter().map(|row| base + row));
             base += count;
             last = rows.last().cloned();
@@ -986,6 +1026,8 @@ fn every_fault_is_rejected() {
         (GlobalGroups, "short sequences"),
         (EchoedPath, "widths"),
         (SilentFallback, "widths"),
+        (ScanFallback, "widths"),
+        (OneStepFallback, "widths"),
     ];
     for (fault, killer) in killed_by {
         let (_, check) = CHECKS.iter().find(|(name, _)| *name == killer).unwrap();
@@ -997,17 +1039,71 @@ fn every_fault_is_rejected() {
     }
 }
 
-/// Both lies about the path give the right starts, so only the evidence tells.
+/// Every lie about the path gives the right starts, so only the evidence tells.
 #[test]
 fn a_fake_path_is_rejected_for_its_evidence() {
     let stream = [vec![array("int64", &vec![parse("int64", "1"); 20], 0, 0)]];
     for (fault, why) in [
-        (Fault::EchoedPath, "scalar decided 20 rows"),
+        (Fault::EchoedPath, "scalar decided 19 rows in batch 0"),
         (Fault::SilentFallback, "the kernel chose scalar"),
+        (Fault::ScanFallback, "scalar decided 19 rows in batch 0"),
     ] {
         let mutant = Double { fault: Some(fault) };
         assert!(verify(&[0], 20, &mutant.run(&stream, Some("wide")).unwrap()).is_ok());
         let refused = observe(&mutant, &stream, Some("wide")).unwrap_err();
         assert!(refused.contains(why), "{refused}");
+    }
+}
+
+/// The one whole step of the stream runs on `scalar`, inside the `wide` scan.
+/// The other batches leave 14 rows that `scalar` might have taken, so a sum
+/// over the stream would hide it.
+#[test]
+fn the_tails_of_other_batches_do_not_pay_for_a_whole_step() {
+    let ones = |rows| vec![array("int64", &vec![parse("int64", "1"); rows], 0, 0)];
+    let stream = [ones(9), ones(8), ones(8)];
+    let mutant = Double {
+        fault: Some(Fault::OneStepFallback),
+    };
+    let ran = mutant.run(&stream, Some("wide")).unwrap();
+    assert!(verify(&[0], 25, &ran).is_ok());
+    assert_eq!(ran.path, "wide");
+    assert_eq!(
+        ran.work,
+        [("scalar", 8), ("wide", 7), ("wide", 7)].map(|counted| Work::from([counted]))
+    );
+    let refused = observe(&mutant, &stream, Some("wide")).unwrap_err();
+    assert!(
+        refused.contains("scalar decided 8 rows in batch 0"),
+        "{refused}"
+    );
+    assert!(observe(&Double { fault: None }, &stream, Some("wide")).is_ok());
+}
+
+/// `scalar` may take each batch's tail, and in no batch a row more.
+#[test]
+fn a_remainder_may_take_the_tail_and_no_more() {
+    /// Runs `wide` and reports `scalar` for this many rows of each batch.
+    struct Reported([usize; 3]);
+    impl BoundaryKernel for Reported {
+        fn paths(&self) -> Vec<Path> {
+            Double { fault: None }.paths()
+        }
+
+        fn run(&self, batches: &[Batch], force: Option<&str>) -> Result<Observation, String> {
+            let mut observed = Double { fault: None }.run(batches, force)?;
+            for (work, scalar) in observed.work.iter_mut().zip(self.0) {
+                *work.get_mut("wide").unwrap() -= scalar;
+                work.insert("scalar", scalar);
+            }
+            Ok(observed)
+        }
+    }
+    let ones = |rows| vec![array("int64", &vec![parse("int64", "1"); rows], 0, 0)];
+    let stream = [ones(9), ones(16), ones(20)];
+    let judge = |scalar| observe(&Reported(scalar), &stream, Some("wide")).map(|_| ());
+    assert_eq!(judge([0, 7, 3]), Ok(()));
+    for more in [[1, 0, 0], [0, 8, 0], [0, 0, 4]] {
+        assert!(judge(more).is_err(), "{more:?}");
     }
 }

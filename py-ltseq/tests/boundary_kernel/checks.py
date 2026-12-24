@@ -11,12 +11,12 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Sequence
 from functools import partial
-from itertools import product
+from itertools import accumulate, product
 
 import pyarrow as pa
 
 from . import scenarios, values
-from .adapter import BoundaryMismatch, Kernel, Stream, observe, verify
+from .adapter import BoundaryMismatch, Kernel, Stream, observe, set_bits, verify
 from .reference import Row, Runs, canonical, runs
 from .scenarios import Layout, Scenario
 
@@ -169,7 +169,8 @@ def counterexample(kernel: Kernel, force: str | None, scenario: Scenario, found:
 def invariants(kernel: Kernel, force: str | None) -> int:
     """What must hold between the kernel's own answers, with no expected result.
 
-    The runs cover the rows without a gap, are not empty and cannot be extended.
+    The forms of every answer agree. The runs cover the rows without a gap, are
+    not empty and cannot be extended.
     Reversing the rows reverses the run lengths; writing every row twice doubles
     them; a composite key starts a run exactly where one of its columns does."""
     cases = 0
@@ -217,15 +218,25 @@ def invariants(kernel: Kernel, force: str | None) -> int:
 
 
 def _starts(kernel: Kernel, force: str | None, scenario: Scenario, stream: Stream | None = None) -> list[int]:
-    """The starts the kernel reports, from whichever form it has."""
+    """The starts the kernel reports, from whichever form it has, once the lengths
+    are positive and cover the stream and all its forms say the same."""
     result = observe(kernel, stream or scenario.stream(), force)
+    rows = len(scenario.rows)
+    if result.lengths is not None and (sum(result.lengths) != rows or min(result.lengths, default=1) <= 0):
+        raise BoundaryMismatch(
+            f"lengths {list(result.lengths)} are not positive with the sum {rows}: {scenario.to_json()}"
+        )
     if result.offsets is not None:
-        return list(result.offsets)
-    if result.bitmap is not None:
-        return [i for i in range(len(scenario.rows)) if result.bitmap[i >> 3] >> (i & 7) & 1]
-    if result.lengths is not None:
-        return [sum(result.lengths[:i]) for i in range(len(result.lengths))]
-    raise BoundaryMismatch("the kernel returned no form that says where a run starts")
+        starts = tuple(result.offsets)
+    elif result.bitmap is not None:
+        starts = set_bits(result.bitmap, rows)
+    else:
+        starts = tuple(accumulate(result.lengths or (), initial=0))[:-1]
+    try:
+        verify(Runs(rows, starts), result)
+    except BoundaryMismatch as error:
+        raise BoundaryMismatch(f"the kernel's forms disagree: {error}: {scenario.to_json()}") from None
+    return list(starts)
 
 
 def _lengths(starts: Sequence[int], rows: int) -> list[int]:
@@ -234,7 +245,7 @@ def _lengths(starts: Sequence[int], rows: int) -> list[int]:
 
 def _runs_are_maximal(rows: Sequence[Row], starts: Sequence[int], lengths: Sequence[int], scenario) -> None:
     keys = [tuple(canonical(value) for value in row) for row in rows]
-    whole = starts[0] == 0 and sum(lengths) == len(rows) and min(lengths) > 0
+    whole = starts[:1] == [0] and sum(lengths) == len(rows) and min(lengths) > 0
     if (
         not whole
         or any(len(set(keys[start : start + length])) != 1 for start, length in zip(starts, lengths))

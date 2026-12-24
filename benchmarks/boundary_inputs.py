@@ -50,6 +50,8 @@ class BoundaryInput:
     """Column ``k`` is the key and ``v`` an ``int64`` payload."""
     starts: np.ndarray
     """The global row of every run start, ascending."""
+    schema: pa.Schema
+    """The batches' schema, which an input without rows has too, though no batch."""
 
     @property
     def rows(self) -> int:
@@ -74,7 +76,7 @@ def build(shape: str, rows: int, key: str = "int64", seed: int = SEED) -> Bounda
         keys = np.where(null, rng.integers(0, DISTINCT, rows), keys)
     column = _column(key, keys, null)
     table = pa.record_batch({"k": column, "v": pa.array(np.arange(rows, dtype=np.int64))})
-    return BoundaryInput(shape, _cut(table, shape, rng), starts)
+    return BoundaryInput(shape, _cut(table, shape, rng), starts, table.schema)
 
 
 def _starts(shape: str, rows: int, rng: np.random.Generator) -> np.ndarray:
@@ -125,12 +127,14 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--out", type=Path, required=True, help="directory for one Parquet file per shape")
     args = parser.parse_args()
+    if args.rows < 0:
+        parser.error("--rows must not be negative")
     args.out.mkdir(parents=True, exist_ok=True)
     print("| shape | rows | batches | runs |")
     print("|---|---|---|---|")
     for shape in SHAPES:
         data = build(shape, args.rows, args.key, args.seed)
-        with pq.ParquetWriter(args.out / f"boundary_{shape}_{args.key}.parquet", data.batches[0].schema) as out:
+        with pq.ParquetWriter(args.out / f"boundary_{shape}_{args.key}.parquet", data.schema) as out:
             for batch in data.batches:
                 if batch.num_rows:
                     out.write_batch(batch, row_group_size=batch.num_rows)
