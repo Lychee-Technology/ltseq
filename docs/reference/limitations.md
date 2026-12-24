@@ -221,6 +221,17 @@ print([(row["id"], row["fill"]) for row in by_id])
 - **Evidence:** `test_stub_parity.py` (`test_undeclared_rolling_aggregates_are_refused`).
 - **Checked:** `28dc317`, 2026-12-20, on the audit wheel: the four raise and the six run.
 
+### Nanoseconds of a time64 column in Python values
+
+- **Affects:** `to_dicts()`, iteration and `fold`, on a `time64[ns]` column.
+- **Precondition:** a value that is not a whole number of microseconds.
+- **Behavior:** the value arrives as a `datetime.time` with the nanoseconds cut off, without an error.
+- **Workaround:** read the column through `to_arrow()`, or cast it to `int64` in pyarrow first.
+- **Class:** accepted (owner decision, [#333](https://github.com/Lychee-Technology/ltseq/issues/333#issuecomment-8016638981)): outside the scope of the 0.3.0 preview. [Numeric precision](../NUMERIC_PRECISION.md) has the wider picture.
+- **Owner:** #567.
+- **Evidence:** a one-off run.
+- **Checked:** 2026-12-24, on the published 0.1.0 wheel, Linux x86-64, with pyarrow 25.0.1 and 26.0.0.
+
 ### Eager steps in lazy pipelines
 
 - **Affects:** `fold`, `rvs`, `step`, keyed `distinct`, `partition` (key discovery and `map`), `assume_sorted` on a non-Parquet table, `asof_join`, `pivot`, the mutations by position (`insert`, `modify` and `delete(pos)`), `search_pattern`, and the general `group_ordered(...).first().count()` path.

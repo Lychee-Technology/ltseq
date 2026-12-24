@@ -75,6 +75,7 @@ Start here:
 - `docs/reference/support.md`: the support matrix: platforms, Python versions and install methods, and the evidence for each
 - `docs/reference/limitations.md`: the known limitations of the installed package, each with its workaround, owning issue and evidence
 - `docs/api.cn.md`: the Chinese API documentation entry point
+- `docs/NUMERIC_PRECISION.md`: what numeric results guarantee, what exact results were measured to cost, the decisions taken, and the options when you need more precision
 - `docs/LINKING_GUIDE.md`: focused guide for prefix-aliased linking
 - `docs/BENCHMARK.md`: how to run the core and ClickBench benchmarks (see also `benchmarks/README.md`)
 - `docs/BENCHMARK_AUTORESEARCH.md`: baseline/candidate benchmark comparison, keep/discard evaluation and profiling
@@ -96,6 +97,7 @@ Start here:
 - `docs/reference/api.md`：已安装 API 参考，由 `tools/api_reference.py` 根据包本身、存根和 v0.5 清单生成，并标出每个名称在 v0.5 中的处理（仅有英文版）
 - `docs/reference/support.md`：支持矩阵：平台、Python 版本和安装方式，以及每一项的依据（仅有英文版）
 - `docs/reference/limitations.md`：已安装包的已知限制，每项附变通办法、负责的 issue 和依据（仅有英文版）
+- `docs/NUMERIC_PRECISION.cn.md`：数值结果的保证、精确计算的实测代价、相关决定，以及需要更高精度时的办法
 - `docs/LINKING_GUIDE.cn.md`：中文 Linking 指南
 - `docs/BENCHMARK.md`：核心基准与 ClickBench 对比的运行说明（另见 `benchmarks/README.md`）
 - `docs/BENCHMARK_AUTORESEARCH.md`：baseline/candidate 基准对比、keep/discard 评估与性能剖析
