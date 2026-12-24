@@ -56,7 +56,7 @@ installed package with the wheel and looks for a second `ltseq` on
 included, came from. A difference is an environment mismatch, and nothing is
 timed.
 
-Wheels, builds, environments and datasets are kept in `~/.cache/ltseq-bench`
+Wheels, builds, environments and generated datasets are kept in `~/.cache/ltseq-bench`
 (`--store`). It can be deleted at any time, at the cost of building again and
 of wheels that `--like` can no longer find.
 
@@ -71,10 +71,11 @@ answer, computed with numpy and pyarrow in an environment without LTSeq.
 A renamed method needs a second adapter of the same contract. A method that
 now returns something else needs a new contract.
 
-A dataset is generated from a seed, and its file and its rows are frozen by
-digest. A regenerated file that differs is refused, before anything runs. To
-freeze a new dataset, run it with any digest and copy the ones the refusal
-prints, after checking the data.
+A dataset is either generated or taken from the dataset catalog. A generated
+one is made from a seed, and its file and its rows are frozen by digest. A
+regenerated file that differs is refused, before anything runs. To freeze a new
+dataset, run it with any digest and copy the ones the refusal prints, after
+checking the data.
 
 The digest of the suite module and of the harness files it runs with is part
 of every run. After any edit to them, earlier runs are no longer comparable
@@ -82,7 +83,56 @@ and baselines must be measured again.
 
 `foundation` has six workloads at 1,000,000 and 10,000 rows. They cover the
 execution shapes the harness must handle, not LTSeq's operators, which BENCH-02
-to BENCH-05 add.
+to BENCH-05 add. `public` has three workloads on public data, at 100,000 and
+3,066,766 rows.
+
+## Data from the dataset catalog
+
+[`ltseq-benchmark-datasets`](https://github.com/Lychee-Technology/ltseq-benchmark-datasets)
+owns the manifests and preparation tools of public data. A suite names one
+prepared file of it with `api.CatalogDataset`: the catalog's full commit SHA,
+the snapshot (the dataset's version), dataset, profile and variant, and the
+canonical digest of the manifest. The manifest states every other digest, so
+the suite repeats none.
+
+```bash
+python benchmarks/crossver/cli.py run --suite public --workload '*_small' \
+  --subject old=tag:v0.1.0 --subject new=commit:HEAD --out DIR
+```
+
+Before any build is measured:
+
+1. The manifest is read from the pinned commit, not from a working tree. Its
+   digest must be the pinned one and the one in the catalog's own index.
+2. The upstream files in the cache must have the manifest's digests.
+3. The prepared file is used if it is in the cache. If not, the pinned commit's
+   own tool downloads and prepares it, in the environment that commit locks,
+   because the bytes depend on the pyarrow that writes them.
+4. The prepared file must have the manifest's digest. It is checked again after
+   the last trial.
+
+A mismatch ends the command with exit status 2. The file at fault is named and
+kept, and nothing is replaced by other data. Fetching and preparing happen
+before the first process of a build starts, so they are in no timing; what they
+took is under `preparation` in the run.
+
+The commit comes from the catalog's repository, or from a local clone with
+`--catalog CLONE`, and stays in the store. Files are kept in the cache of the
+catalog's own command, `~/.cache/ltseq-benchmark-datasets` (`--dataset-cache`).
+With `--offline` neither is fetched: the commit must be in the store or the
+clone, and the prepared file in the cache, or the upstream file and the tool's
+environment. It does not cover building revisions.
+
+`run.json` records the pin, snapshot, profile and variant, the digest of each
+upstream file, the digest of the prepared file, its schema, layout and order.
+The report and the export name them too.
+
+The pinned commit, `dbf96da`, is on the catalog's branch
+`bench-06/initial-catalog`. When this was written it was neither merged nor
+tagged, so a fresh clone of the catalog's `main` does not hold it. When the
+catalog publishes `v0.1.0`, change `commit` in `suites/public.py` to the
+released one. The manifest digest must not change; if it does, the released
+data is not the data measured here.
 
 ## What a run measures
 
@@ -110,10 +160,13 @@ Not measured, because no build reports it: physical planning time apart from
 execution, per-operator rows, time and spills, which kernel ran or why it
 declined, and bytes read. `export` lists each one with its reason.
 
-Results are checked outside the timed region. Every trial's result is
-digested, and the last one, which was timed, is compared with the independent
-answer. A sum of floats, whose last digits depend on the order of the
-additions, is compared within the workload's tolerance instead.
+Results are checked outside the timed region. Every trial's result is digested,
+and each distinct one is compared with the independent answer, so no trial's
+time is used without its result being judged. A sum of floats, whose last
+digits depend on the order of the additions, can give every trial a digest of
+its own; its float columns are compared within the workload's tolerance and its
+other columns exactly. `results` in the run says which trials returned what, and
+the verdict.
 
 ## The two lanes
 
@@ -135,16 +188,19 @@ figures across them.
 | `changed_semantics` | The builds answer different contracts | no |
 | `unsupported` | A build has no adapter for the contract, or its layout cannot be pinned | no |
 | `unverified` | The contract defines no single answer | no |
-| `wrong_result` | A result differs from the independent answer or between trials | no |
+| `wrong_result` | The result of at least one trial differs from the independent answer | no |
 | `execution_failure` | The process raised, crashed or ran out of time | no |
 | `environment_mismatch` | A build could not be installed or was not the one imported, or host, dependencies, data, suite, warm-ups, trials or pinned layout differ | no |
+| `invalid_record` | The saved run is not whole for this workload: a block is missing, repeated or not in the plan, a process has no final outcome, or a judged one lacks samples or a verdict for a trial | no |
 
 One bad process is enough to suppress a workload's ratios. A difference in
 compiler is not a mismatch, since it belongs to the build; the report shows
 each side's.
 
-An input that names no usable build (an unknown revision, a damaged wheel)
-stops the command with exit status 2 before anything is measured.
+An input that names no usable build (an unknown revision, a damaged wheel) or
+data that is not the pinned data stops the command with exit status 2 before
+anything is measured. So does a saved run of another schema version, or one
+whose observations do not belong to its plan.
 
 ## Baselines
 
@@ -160,8 +216,9 @@ python benchmarks/crossver/cli.py baseline history release
 
 **Choose** the latest release tag to report what users gain by upgrading, and
 the merge base to judge a branch. Before trusting a small ratio, give the base
-build a second label in the same run: the diff of those two is the noise. A run with a wrong or failed result in the equivalent lane is refused
-as a baseline.
+build a second label in the same run: the diff of those two is the noise. A
+run with a wrong, failed or incomplete result in the equivalent lane is
+refused as a baseline.
 
 **Replace** a baseline when a release supersedes it, or when the machine, the
 locked dependencies or the suite change, after which it would only give
@@ -189,7 +246,7 @@ its bytes; its digest says so.
 ## Using the results elsewhere (#230)
 
 `cli.py export DIR/run.json` prints one flat record per subject, lane and
-workload (`ltseq-crossver-flat/1`): identity, contract, adapter, status, the
+workload (`ltseq-crossver-flat/2`): identity, data and where it is pinned, contract, adapter, status, the
 median of each metric, and under `missing` the reason for each metric that is
 null. The format was designed from the epic's description in
 [ADR 0019](adr/0019-pipeline-compilation.md), not from #230's own

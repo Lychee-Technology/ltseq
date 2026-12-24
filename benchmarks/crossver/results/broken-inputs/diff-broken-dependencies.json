@@ -1,9 +1,9 @@
 {
- "schema": "ltseq-crossver-diff/1",
+ "schema": "ltseq-crossver-diff/2",
  "suite": {
   "id": "foundation",
   "version": 1,
-  "sha256": "0a94a3878bff1b8f4669501c2c1e30b904b11bd475385d964ed6415718f1bd00"
+  "sha256": "a5295552f38f5e36f5bf7156924c0416bd65ff017ea5415fd84f25cfdd4aadb6"
  },
  "base": {
   "label": "v0.1.0",
@@ -23,7 +23,7 @@
    "opt-level": 3,
    "strip": "symbols"
   },
-  "run_sha256": "6c8bce74acbc86a0dc712ab7cd2b568f17e15f19ea2129649fce3156003cb5ef"
+  "run_sha256": "ab57765a3f1e46859c9bdf538e26dc05bdc4382cc136b54bd075156349dedc38"
  },
  "candidate": {
   "label": "broken-dependencies",
@@ -38,7 +38,7 @@
   "extension_sha256": "8a24d452afc992695f0c2c06bbe3620a6faada110fdc640303daff486fad41bd",
   "rustc": null,
   "release_profile": null,
-  "run_sha256": "6c8bce74acbc86a0dc712ab7cd2b568f17e15f19ea2129649fce3156003cb5ef"
+  "run_sha256": "ab57765a3f1e46859c9bdf538e26dc05bdc4382cc136b54bd075156349dedc38"
  },
  "same_build": false,
  "interleaved": true,
@@ -64,6 +64,13 @@
   },
   "cpus": null
  },
+ "datasets": {
+  "events-10k": {
+   "sha256": "e2c8ae1968dfd048638648e8ab1b04d1f31b0ba9e3983e4a4e820b934fa54aab",
+   "catalog": null,
+   "sources": null
+  }
+ },
  "host": {
   "cpu_model": "Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz",
   "usable_cpus": [
@@ -85,7 +92,7 @@
     "workload": "filter_project_10k",
     "status": "environment_mismatch",
     "reasons": [
-     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
     ],
     "ratios": null,
     "base": {
@@ -98,84 +105,84 @@
       "filter-project/1"
      ],
      "engine": {
-      "target_partitions": 4,
       "default_target_partitions": 8,
+      "default_batch_size": 16384,
       "batch_size": 8192,
-      "default_batch_size": 16384
+      "target_partitions": 4
      },
      "metrics": {
       "wall_s": {
        "n": 10,
-       "median": 0.0017110825,
-       "min": 0.001653582,
-       "max": 0.002048004,
-       "p25": 0.0016685192500000001,
-       "p75": 0.0017606955,
-       "mad": 4.967350000000003e-05
+       "median": 0.0017748155,
+       "min": 0.001660755,
+       "max": 0.002014503,
+       "p25": 0.00166653825,
+       "p75": 0.00192216175,
+       "mad": 0.00011193599999999998
       },
       "cpu_s": {
        "n": 10,
-       "median": 0.0015446190000000001,
-       "min": 0.001504765,
-       "max": 0.001717663,
-       "p25": 0.001524845,
-       "p75": 0.0015627632499999999,
-       "mad": 1.967099999999986e-05
+       "median": 0.001680175,
+       "min": 0.001593272,
+       "max": 0.001782505,
+       "p25": 0.00165309425,
+       "p75": 0.001730574,
+       "mad": 3.921899999999995e-05
       },
       "plan_s": {
        "n": 10,
-       "median": 0.000166214,
-       "min": 0.00016166,
-       "max": 0.000172084,
-       "p25": 0.0001635955,
-       "p75": 0.00016996725,
-       "mad": 3.739500000000007e-06
+       "median": 0.000169245,
+       "min": 0.00016385,
+       "max": 0.000192041,
+       "p25": 0.000166725,
+       "p75": 0.000170955,
+       "mad": 2.4690000000000063e-06
       },
       "execute_s": {
        "n": 10,
-       "median": 0.001542813,
-       "min": 0.001483656,
-       "max": 0.001882134,
-       "p25": 0.001502754,
-       "p75": 0.0015943245,
-       "mad": 4.693649999999998e-05
+       "median": 0.0016098505,
+       "min": 0.001490481,
+       "max": 0.001822462,
+       "p25": 0.00149938575,
+       "p75": 0.001750178,
+       "mad": 0.00011530650000000009
       },
       "first_output_s": {
        "n": 10,
-       "median": 0.0011757705,
-       "min": 0.001133223,
-       "max": 0.001284032,
-       "p25": 0.00116839275,
-       "p75": 0.0011881910000000001,
-       "mad": 1.212650000000006e-05
+       "median": 0.0012407725,
+       "min": 0.001135996,
+       "max": 0.001411034,
+       "p25": 0.00114323025,
+       "p75": 0.00137046125,
+       "mad": 0.00010267849999999999
       },
       "peak_rss_bytes": {
        "n": 10,
-       "median": 83562496.0,
-       "min": 77533184.0,
-       "max": 83595264.0,
-       "p25": 83556352.0,
-       "p75": 83591168.0,
-       "mad": 28672.0
+       "median": 84295680.0,
+       "min": 78094336.0,
+       "max": 84766720.0,
+       "p25": 84288512.0,
+       "p75": 84757504.0,
+       "mad": 460800.0
       },
       "setup_s": {
        "n": 2,
-       "median": 0.002441694,
-       "min": 0.002437103,
-       "max": 0.002446285,
-       "p25": 0.0024393985,
-       "p75": 0.0024439895,
-       "mad": 4.59099999999997e-06
+       "median": 0.0024669095000000004,
+       "min": 0.002366406,
+       "max": 0.002567413,
+       "p25": 0.00241665775,
+       "p75": 0.0025171612500000003,
+       "mad": 0.0001005035
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 5844253.5646294085,
-     "other_cpu_cores_max": 0.18894030258820704
+     "rows_per_s": 5634388.475872562,
+     "other_cpu_cores_max": 0.36419221140098895
     },
     "candidate": {
      "status": "environment_mismatch",
      "reasons": [
-      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
      ],
      "adapters": [],
      "contracts": [],
@@ -186,7 +193,7 @@
     "workload": "window_lag_10k",
     "status": "environment_mismatch",
     "reasons": [
-     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
     ],
     "ratios": null,
     "base": {
@@ -199,84 +206,84 @@
       "lag-in-declared-order/1"
      ],
      "engine": {
-      "batch_size": 8192,
       "default_batch_size": 16384,
+      "default_target_partitions": 8,
       "target_partitions": 4,
-      "default_target_partitions": 8
+      "batch_size": 8192
      },
      "metrics": {
       "wall_s": {
        "n": 10,
-       "median": 0.0023186685,
-       "min": 0.002227502,
-       "max": 0.002381337,
-       "p25": 0.00228000975,
-       "p75": 0.00233139425,
-       "mad": 2.71195000000001e-05
+       "median": 0.002327335,
+       "min": 0.002225367,
+       "max": 0.00257446,
+       "p25": 0.0022654495,
+       "p75": 0.00239841275,
+       "mad": 7.09075e-05
       },
       "cpu_s": {
        "n": 10,
-       "median": 0.002102474,
-       "min": 0.002033293,
-       "max": 0.002207161,
-       "p25": 0.0020549684999999996,
-       "p75": 0.0021616082499999996,
-       "mad": 5.213100000000018e-05
+       "median": 0.002172008,
+       "min": 0.002067108,
+       "max": 0.002333952,
+       "p25": 0.0021160347499999997,
+       "p75": 0.002244978,
+       "mad": 6.237100000000008e-05
       },
       "plan_s": {
        "n": 10,
-       "median": 0.0002634735,
-       "min": 0.000253064,
-       "max": 0.00027882,
-       "p25": 0.00025843425,
-       "p75": 0.000267231,
-       "mad": 4.734000000000026e-06
+       "median": 0.0002517865,
+       "min": 0.000244992,
+       "max": 0.000312163,
+       "p25": 0.000247841,
+       "p75": 0.00028552775,
+       "mad": 6.656000000000012e-06
       },
       "execute_s": {
        "n": 10,
-       "median": 0.0020587395,
-       "min": 0.001969373,
-       "max": 0.002128273,
-       "p25": 0.0020125015,
-       "p75": 0.0020700799999999998,
-       "mad": 1.748900000000009e-05
+       "median": 0.002077985,
+       "min": 0.001946296,
+       "max": 0.002262297,
+       "p25": 0.002015431,
+       "p75": 0.0021289385,
+       "mad": 6.192549999999995e-05
       },
       "first_output_s": {
        "n": 10,
-       "median": 0.0014743500000000001,
-       "min": 0.00142319,
-       "max": 0.001554659,
-       "p25": 0.0014578645,
-       "p75": 0.0014949765,
-       "mad": 2.0073499999999963e-05
+       "median": 0.0015215905,
+       "min": 0.001416635,
+       "max": 0.001613368,
+       "p25": 0.00148459025,
+       "p75": 0.00156022275,
+       "mad": 4.136600000000004e-05
       },
       "peak_rss_bytes": {
        "n": 10,
-       "median": 83863552.0,
-       "min": 77877248.0,
-       "max": 83894272.0,
-       "p25": 83850240.0,
-       "p75": 83890176.0,
-       "mad": 26624.0
+       "median": 84422656.0,
+       "min": 78409728.0,
+       "max": 84545536.0,
+       "p25": 84419584.0,
+       "p75": 84507648.0,
+       "mad": 83968.0
       },
       "setup_s": {
        "n": 2,
-       "median": 0.0025525325000000003,
-       "min": 0.002161908,
-       "max": 0.002943157,
-       "p25": 0.00235722025,
-       "p75": 0.00274784475,
-       "mad": 0.00039062449999999996
+       "median": 0.0023850505000000003,
+       "min": 0.002338498,
+       "max": 0.002431603,
+       "p25": 0.00236177425,
+       "p75": 0.00240832675,
+       "mad": 4.6552500000000005e-05
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 4312820.051680523,
-     "other_cpu_cores_max": 0.6039784829768275
+     "rows_per_s": 4296760.028100811,
+     "other_cpu_cores_max": 0.2668634596416798
     },
     "candidate": {
      "status": "environment_mismatch",
      "reasons": [
-      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
      ],
      "adapters": [],
      "contracts": [],
@@ -287,7 +294,7 @@
     "workload": "group_sum_10k",
     "status": "environment_mismatch",
     "reasons": [
-     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
     ],
     "ratios": null,
     "base": {
@@ -301,83 +308,83 @@
      ],
      "engine": {
       "batch_size": 8192,
-      "default_target_partitions": 8,
       "target_partitions": 4,
+      "default_target_partitions": 8,
       "default_batch_size": 16384
      },
      "metrics": {
       "wall_s": {
        "n": 10,
-       "median": 0.0028569765,
-       "min": 0.002587372,
-       "max": 0.003182797,
-       "p25": 0.0027766455,
-       "p75": 0.0029207645,
-       "mad": 7.85034999999999e-05
+       "median": 0.0029721165,
+       "min": 0.002676273,
+       "max": 0.003281416,
+       "p25": 0.002822402,
+       "p75": 0.0030411855,
+       "mad": 0.00011373700000000004
       },
       "cpu_s": {
        "n": 10,
-       "median": 0.003253258,
-       "min": 0.003120914,
-       "max": 0.003653987,
-       "p25": 0.0032113092499999997,
-       "p75": 0.00335671175,
-       "mad": 8.45030000000001e-05
+       "median": 0.0032173139999999998,
+       "min": 0.002943684,
+       "max": 0.004004891,
+       "p25": 0.003040235,
+       "p75": 0.003420859,
+       "mad": 0.00019587599999999978
       },
       "plan_s": {
        "n": 10,
-       "median": 0.00027000850000000003,
-       "min": 0.000257306,
-       "max": 0.000411185,
-       "p25": 0.00026303675,
-       "p75": 0.0002742755,
-       "mad": 6.732000000000043e-06
+       "median": 0.00026988800000000003,
+       "min": 0.000262058,
+       "max": 0.000318679,
+       "p25": 0.00026805125000000003,
+       "p75": 0.00030655,
+       "mad": 6.461500000000013e-06
       },
       "execute_s": {
        "n": 10,
-       "median": 0.002591004,
-       "min": 0.002314921,
-       "max": 0.00292,
-       "p25": 0.00248821075,
-       "p75": 0.00265498125,
-       "mad": 9.58825e-05
+       "median": 0.0026564724999999997,
+       "min": 0.002408296,
+       "max": 0.003001299,
+       "p25": 0.00255210825,
+       "p75": 0.002760129,
+       "mad": 0.0001091690000000001
       },
       "first_output_s": {
        "n": 10,
-       "median": 0.0027638145,
-       "min": 0.00251168,
-       "max": 0.003118538,
-       "p25": 0.0027082455000000004,
-       "p75": 0.002831948,
-       "mad": 7.156799999999994e-05
+       "median": 0.0028872775,
+       "min": 0.002628267,
+       "max": 0.003206314,
+       "p25": 0.0027328365,
+       "p75": 0.00297527625,
+       "mad": 0.00011773450000000015
       },
       "peak_rss_bytes": {
        "n": 10,
-       "median": 81041408.0,
-       "min": 80240640.0,
-       "max": 81707008.0,
-       "p25": 80718848.0,
-       "p75": 81192960.0,
-       "mad": 280576.0
+       "median": 87830528.0,
+       "min": 80470016.0,
+       "max": 88662016.0,
+       "p25": 87546880.0,
+       "p75": 88209408.0,
+       "mad": 380928.0
       },
       "setup_s": {
        "n": 2,
-       "median": 0.0024435574999999996,
-       "min": 0.002337153,
-       "max": 0.002549962,
-       "p25": 0.0023903552499999997,
-       "p75": 0.00249675975,
-       "mad": 0.0001064045
+       "median": 0.0023331085,
+       "min": 0.002319236,
+       "max": 0.002346981,
+       "p25": 0.0023261722500000004,
+       "p75": 0.00234004475,
+       "mad": 1.3872500000000013e-05
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 3500203.799366218,
-     "other_cpu_cores_max": 1.6802549193361032
+     "rows_per_s": 3364605.6606462095,
+     "other_cpu_cores_max": 0.12846380546469466
     },
     "candidate": {
      "status": "environment_mismatch",
      "reasons": [
-      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
      ],
      "adapters": [],
      "contracts": [],
@@ -388,7 +395,7 @@
     "workload": "sort_tail_10k",
     "status": "environment_mismatch",
     "reasons": [
-     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
     ],
     "ratios": null,
     "base": {
@@ -401,84 +408,84 @@
       "last-five-by-value/1"
      ],
      "engine": {
-      "target_partitions": 4,
-      "batch_size": 8192,
+      "default_target_partitions": 8,
       "default_batch_size": 16384,
-      "default_target_partitions": 8
+      "target_partitions": 4,
+      "batch_size": 8192
      },
      "metrics": {
       "wall_s": {
        "n": 10,
-       "median": 0.0084366825,
-       "min": 0.008169037,
-       "max": 0.010256063,
-       "p25": 0.00830564275,
-       "p75": 0.0089034365,
-       "mad": 0.0002181300000000004
+       "median": 0.0090619165,
+       "min": 0.00815052,
+       "max": 0.009815265,
+       "p25": 0.00866855425,
+       "p75": 0.00927634225,
+       "mad": 0.000290813
       },
       "cpu_s": {
        "n": 10,
-       "median": 0.0087187385,
-       "min": 0.008366661,
-       "max": 0.010495748,
-       "p25": 0.00850043075,
-       "p75": 0.0091689805,
-       "mad": 0.00029001299999999956
+       "median": 0.009296959,
+       "min": 0.007900573,
+       "max": 0.009881304,
+       "p25": 0.008750124,
+       "p75": 0.009452190499999999,
+       "mad": 0.0003243874999999995
       },
       "plan_s": {
        "n": 10,
-       "median": 0.0033140955,
-       "min": 0.003111346,
-       "max": 0.004494031,
-       "p25": 0.003194553,
-       "p75": 0.00358308,
-       "mad": 0.00016088349999999986
+       "median": 0.0034120945,
+       "min": 0.00315813,
+       "max": 0.004189996,
+       "p25": 0.0033224780000000002,
+       "p75": 0.00361683075,
+       "mad": 0.00018545900000000023
       },
       "execute_s": {
        "n": 10,
-       "median": 0.005142842,
-       "min": 0.004942582,
-       "max": 0.005762032,
-       "p25": 0.00507183175,
-       "p75": 0.0054916127499999995,
-       "mad": 8.46620000000001e-05
+       "median": 0.0055824385,
+       "min": 0.004974048,
+       "max": 0.005757593,
+       "p25": 0.005282085000000001,
+       "p75": 0.005689458499999999,
+       "mad": 0.0001595949999999998
       },
       "first_output_s": {
        "n": 10,
-       "median": 0.008427291,
-       "min": 0.008162164,
-       "max": 0.010247443,
-       "p25": 0.00829711975,
-       "p75": 0.00888895475,
-       "mad": 0.00021601400000000048
+       "median": 0.009054996999999999,
+       "min": 0.008143314,
+       "max": 0.009808368,
+       "p25": 0.00866100575,
+       "p75": 0.00926911925,
+       "mad": 0.0002910059999999999
       },
       "peak_rss_bytes": {
        "n": 10,
-       "median": 91758592.0,
-       "min": 84230144.0,
-       "max": 94228480.0,
-       "p25": 89691136.0,
-       "p75": 92084224.0,
-       "mad": 1177600.0
+       "median": 93474816.0,
+       "min": 85536768.0,
+       "max": 95866880.0,
+       "p25": 91930624.0,
+       "p75": 93700096.0,
+       "mad": 1126400.0
       },
       "setup_s": {
        "n": 2,
-       "median": 0.002330843,
-       "min": 0.002303664,
-       "max": 0.002358022,
-       "p25": 0.0023172534999999998,
-       "p75": 0.0023444325,
-       "mad": 2.7179000000000005e-05
+       "median": 0.0023701115,
+       "min": 0.002342118,
+       "max": 0.002398105,
+       "p25": 0.00235611475,
+       "p75": 0.00238410825,
+       "mad": 2.79935000000002e-05
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 1185300.027587858,
-     "other_cpu_cores_max": 0.9830336635383462
+     "rows_per_s": 1103519.32728579,
+     "other_cpu_cores_max": 0.0
     },
     "candidate": {
      "status": "environment_mismatch",
      "reasons": [
-      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
      ],
      "adapters": [],
      "contracts": [],
@@ -489,7 +496,7 @@
     "workload": "session_count_10k",
     "status": "environment_mismatch",
     "reasons": [
-     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
     ],
     "ratios": null,
     "base": {
@@ -502,76 +509,76 @@
       "session-count/1"
      ],
      "engine": {
-      "default_batch_size": 16384,
+      "default_target_partitions": 8,
       "target_partitions": 4,
       "batch_size": 8192,
-      "default_target_partitions": 8
+      "default_batch_size": 16384
      },
      "metrics": {
       "wall_s": {
        "n": 10,
-       "median": 0.000702738,
-       "min": 0.000587557,
-       "max": 0.000811584,
-       "p25": 0.0006774435,
-       "p75": 0.00074654625,
-       "mad": 4.098050000000004e-05
+       "median": 0.0006814385,
+       "min": 0.000620047,
+       "max": 0.000874542,
+       "p25": 0.00066541925,
+       "p75": 0.00073983725,
+       "mad": 3.3562e-05
       },
       "cpu_s": {
        "n": 10,
-       "median": 0.0016972814999999999,
-       "min": 0.001470983,
-       "max": 0.001888332,
-       "p25": 0.00168249175,
-       "p75": 0.001807241,
-       "mad": 4.790399999999998e-05
+       "median": 0.0017406585000000001,
+       "min": 0.001555845,
+       "max": 0.001932696,
+       "p25": 0.0016944787500000002,
+       "p75": 0.00180736675,
+       "mad": 5.037100000000012e-05
       },
       "plan_s": {
        "n": 10,
-       "median": 8.455e-07,
-       "min": 6.9e-07,
-       "max": 9.62e-07,
-       "p25": 7.514999999999999e-07,
-       "p75": 9.2275e-07,
-       "mad": 8.700000000000002e-08
+       "median": 8.125000000000001e-07,
+       "min": 6.79e-07,
+       "max": 1.118e-06,
+       "p25": 7.51e-07,
+       "p75": 8.515e-07,
+       "mad": 5.750000000000003e-08
       },
       "execute_s": {
        "n": 10,
-       "median": 0.0007020355,
-       "min": 0.000586686,
-       "max": 0.000810677,
-       "p25": 0.0006766265,
-       "p75": 0.0007456907500000001,
-       "mad": 4.0792e-05
+       "median": 0.0006806455000000001,
+       "min": 0.000618929,
+       "max": 0.000873427,
+       "p25": 0.0006646375,
+       "p75": 0.00073914125,
+       "mad": 3.361900000000003e-05
       },
       "first_output_s": null,
       "peak_rss_bytes": {
        "n": 10,
-       "median": 80125952.0,
-       "min": 78995456.0,
-       "max": 80424960.0,
-       "p25": 80064512.0,
-       "p75": 80157696.0,
-       "mad": 57344.0
+       "median": 80670720.0,
+       "min": 79298560.0,
+       "max": 80769024.0,
+       "p25": 80621568.0,
+       "p75": 80714752.0,
+       "mad": 53248.0
       },
       "setup_s": {
        "n": 2,
-       "median": 0.0022892215,
-       "min": 0.002269603,
-       "max": 0.00230884,
-       "p25": 0.0022794122499999996,
-       "p75": 0.00229903075,
-       "mad": 1.9618500000000063e-05
+       "median": 0.0023997790000000003,
+       "min": 0.002245776,
+       "max": 0.002553782,
+       "p25": 0.0023227775,
+       "p75": 0.0024767805,
+       "mad": 0.000154003
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 14230054.444188304,
-     "other_cpu_cores_max": 0.8349403860829513
+     "rows_per_s": 14674838.595119001,
+     "other_cpu_cores_max": 0.33763247393363227
     },
     "candidate": {
      "status": "environment_mismatch",
      "reasons": [
-      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
      ],
      "adapters": [],
      "contracts": [],
@@ -582,7 +589,7 @@
     "workload": "pattern_count_10k",
     "status": "environment_mismatch",
     "reasons": [
-     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
     ],
     "ratios": null,
     "base": {
@@ -603,68 +610,68 @@
      "metrics": {
       "wall_s": {
        "n": 10,
-       "median": 0.000877552,
-       "min": 0.000827973,
-       "max": 0.001123312,
-       "p25": 0.0008428645,
-       "p75": 0.000983293,
-       "mad": 4.647249999999999e-05
+       "median": 0.0009718185000000001,
+       "min": 0.000913484,
+       "max": 0.001042812,
+       "p25": 0.000954064,
+       "p75": 0.0010247605000000002,
+       "mad": 4.753949999999999e-05
       },
       "cpu_s": {
        "n": 10,
-       "median": 0.002590571,
-       "min": 0.002446209,
-       "max": 0.003286025,
-       "p25": 0.002569043,
-       "p75": 0.00321458075,
-       "mad": 0.00011150749999999979
+       "median": 0.0030135245,
+       "min": 0.002818362,
+       "max": 0.003182967,
+       "p25": 0.0029235119999999996,
+       "p75": 0.003073317,
+       "mad": 8.952349999999994e-05
       },
       "plan_s": {
        "n": 10,
-       "median": 9.925e-07,
-       "min": 7.23e-07,
-       "max": 1.135e-06,
-       "p25": 8.915e-07,
-       "p75": 1.03925e-06,
-       "mad": 9.850000000000004e-08
+       "median": 8.225e-07,
+       "min": 6.93e-07,
+       "max": 1.237e-06,
+       "p25": 7.197500000000001e-07,
+       "p75": 9.1875e-07,
+       "mad": 1.0249999999999997e-07
       },
       "execute_s": {
        "n": 10,
-       "median": 0.000876592,
-       "min": 0.00082696,
-       "max": 0.001122269,
-       "p25": 0.0008420974999999999,
-       "p75": 0.00098238325,
-       "mad": 4.653300000000008e-05
+       "median": 0.0009709225,
+       "min": 0.000912791,
+       "max": 0.001042094,
+       "p25": 0.00095322225,
+       "p75": 0.001023971,
+       "mad": 4.75095e-05
       },
       "first_output_s": null,
       "peak_rss_bytes": {
        "n": 10,
-       "median": 81192960.0,
-       "min": 79970304.0,
-       "max": 81219584.0,
-       "p25": 81149952.0,
-       "p75": 81203200.0,
-       "mad": 18432.0
+       "median": 81784832.0,
+       "min": 80408576.0,
+       "max": 81907712.0,
+       "p25": 81702912.0,
+       "p75": 81797120.0,
+       "mad": 61440.0
       },
       "setup_s": {
        "n": 2,
-       "median": 0.0022547765,
-       "min": 0.002180177,
-       "max": 0.002329376,
-       "p25": 0.00221747675,
-       "p75": 0.0022920762500000004,
-       "mad": 7.459950000000002e-05
+       "median": 0.0022592755,
+       "min": 0.002255426,
+       "max": 0.002263125,
+       "p25": 0.00225735075,
+       "p75": 0.00226120025,
+       "mad": 3.84949999999995e-06
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 11395336.116834102,
-     "other_cpu_cores_max": 1.2674230963390007
+     "rows_per_s": 10289987.276430732,
+     "other_cpu_cores_max": 0.06949878934767595
     },
     "candidate": {
      "status": "environment_mismatch",
      "reasons": [
-      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
      ],
      "adapters": [],
      "contracts": [],
@@ -677,7 +684,7 @@
     "workload": "filter_project_10k",
     "status": "environment_mismatch",
     "reasons": [
-     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
     ],
     "ratios": null,
     "base": {
@@ -690,84 +697,84 @@
       "filter-project/1"
      ],
      "engine": {
+      "default_batch_size": 16384,
       "target_partitions": 8,
       "batch_size": 16384,
-      "default_target_partitions": 8,
-      "default_batch_size": 16384
+      "default_target_partitions": 8
      },
      "metrics": {
       "wall_s": {
        "n": 10,
-       "median": 0.0019181525,
-       "min": 0.001674773,
-       "max": 0.002277966,
-       "p25": 0.00184459225,
-       "p75": 0.0020361915000000003,
-       "mad": 0.00010325500000000001
+       "median": 0.001719403,
+       "min": 0.001666009,
+       "max": 0.001952647,
+       "p25": 0.00169687625,
+       "p75": 0.0017567429999999998,
+       "mad": 3.0005500000000003e-05
       },
       "cpu_s": {
        "n": 10,
-       "median": 0.0017350949999999999,
-       "min": 0.001618615,
-       "max": 0.002000112,
-       "p25": 0.00166114775,
-       "p75": 0.00183479325,
-       "mad": 9.349450000000013e-05
+       "median": 0.0016642879999999999,
+       "min": 0.001536678,
+       "max": 0.001732689,
+       "p25": 0.00157616725,
+       "p75": 0.0016920565000000001,
+       "mad": 4.0952000000000024e-05
       },
       "plan_s": {
        "n": 10,
-       "median": 0.0001809565,
-       "min": 0.000161683,
-       "max": 0.000221819,
-       "p25": 0.00016767475,
-       "p75": 0.00019105149999999998,
-       "mad": 1.3247000000000004e-05
+       "median": 0.0001675905,
+       "min": 0.000160678,
+       "max": 0.000173019,
+       "p25": 0.00016428500000000002,
+       "p75": 0.00016975675,
+       "mad": 3.0800000000000044e-06
       },
       "execute_s": {
        "n": 10,
-       "median": 0.001739544,
-       "min": 0.001490348,
-       "max": 0.002056147,
-       "p25": 0.00168138525,
-       "p75": 0.00184277025,
-       "mad": 9.961850000000006e-05
+       "median": 0.001550878,
+       "min": 0.001502593,
+       "max": 0.0017876,
+       "p25": 0.00153042925,
+       "p75": 0.0015883495,
+       "mad": 2.9363499999999977e-05
       },
       "first_output_s": {
        "n": 10,
-       "median": 0.0012807575,
-       "min": 0.001212973,
-       "max": 0.001598893,
-       "p25": 0.0012622602500000002,
-       "p75": 0.001413858,
-       "mad": 4.421949999999992e-05
+       "median": 0.0011674095,
+       "min": 0.001139953,
+       "max": 0.001300078,
+       "p25": 0.00115812625,
+       "p75": 0.00118946025,
+       "mad": 1.890799999999999e-05
       },
       "peak_rss_bytes": {
        "n": 10,
-       "median": 83714048.0,
-       "min": 77504512.0,
-       "max": 83886080.0,
-       "p25": 83710976.0,
-       "p75": 83880960.0,
-       "mad": 165888.0
+       "median": 84381696.0,
+       "min": 78012416.0,
+       "max": 84750336.0,
+       "p25": 84377600.0,
+       "p75": 84741120.0,
+       "mad": 358400.0
       },
       "setup_s": {
        "n": 2,
-       "median": 0.0026092759999999998,
-       "min": 0.002328345,
-       "max": 0.002890207,
-       "p25": 0.0024688105,
-       "p75": 0.0027497415,
-       "mad": 0.0002809310000000001
+       "median": 0.002388123,
+       "min": 0.002371772,
+       "max": 0.002404474,
+       "p25": 0.0023799475,
+       "p75": 0.0023962985,
+       "mad": 1.635100000000017e-05
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 5213349.824896613,
-     "other_cpu_cores_max": 1.9986560746400117
+     "rows_per_s": 5815972.171736353,
+     "other_cpu_cores_max": 0.10393019323813324
     },
     "candidate": {
      "status": "environment_mismatch",
      "reasons": [
-      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
      ],
      "adapters": [],
      "contracts": [],
@@ -778,7 +785,7 @@
     "workload": "window_lag_10k",
     "status": "environment_mismatch",
     "reasons": [
-     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
     ],
     "ratios": null,
     "base": {
@@ -791,84 +798,84 @@
       "lag-in-declared-order/1"
      ],
      "engine": {
-      "default_batch_size": 16384,
-      "default_target_partitions": 8,
       "batch_size": 16384,
-      "target_partitions": 8
+      "default_batch_size": 16384,
+      "target_partitions": 8,
+      "default_target_partitions": 8
      },
      "metrics": {
       "wall_s": {
        "n": 10,
-       "median": 0.0024504705000000003,
-       "min": 0.002027686,
-       "max": 0.003835319,
-       "p25": 0.00223967325,
-       "p75": 0.0034546610000000004,
-       "mad": 0.0003157085000000002
+       "median": 0.002254923,
+       "min": 0.00216601,
+       "max": 0.002393862,
+       "p25": 0.002190753,
+       "p75": 0.0023081185000000002,
+       "mad": 5.8378000000000206e-05
       },
       "cpu_s": {
        "n": 10,
-       "median": 0.00233185,
-       "min": 0.002016714,
-       "max": 0.003626617,
-       "p25": 0.0021973685,
-       "p75": 0.00321964975,
-       "mad": 0.00021758649999999982
+       "median": 0.0021126475000000002,
+       "min": 0.002032202,
+       "max": 0.002174719,
+       "p25": 0.00206517625,
+       "p75": 0.0021465925,
+       "mad": 4.8291e-05
       },
       "plan_s": {
        "n": 10,
-       "median": 0.000263483,
-       "min": 0.000248319,
-       "max": 0.000380607,
-       "p25": 0.000254821,
-       "p75": 0.00034235475000000005,
-       "mad": 1.3526000000000006e-05
+       "median": 0.0002505895,
+       "min": 0.000244102,
+       "max": 0.000254275,
+       "p25": 0.0002466555,
+       "p75": 0.00025272524999999995,
+       "mad": 2.4014999999999735e-06
       },
       "execute_s": {
        "n": 10,
-       "median": 0.00217048,
-       "min": 0.001776091,
-       "max": 0.003478538,
-       "p25": 0.0019875179999999998,
-       "p75": 0.0031194565000000002,
-       "mad": 0.0002898595
+       "median": 0.002003731,
+       "min": 0.001921908,
+       "max": 0.00214066,
+       "p25": 0.00194103375,
+       "p75": 0.0020600872500000002,
+       "mad": 6.452550000000013e-05
       },
       "first_output_s": {
        "n": 10,
-       "median": 0.0015358540000000001,
-       "min": 0.001318204,
-       "max": 0.002076711,
-       "p25": 0.0014597375,
-       "p75": 0.00191373625,
-       "mad": 0.00013498950000000013
+       "median": 0.0014439535,
+       "min": 0.00137861,
+       "max": 0.001544413,
+       "p25": 0.00141012825,
+       "p75": 0.001462675,
+       "mad": 3.226399999999995e-05
       },
       "peak_rss_bytes": {
        "n": 10,
-       "median": 83920896.0,
-       "min": 78098432.0,
-       "max": 83984384.0,
-       "p25": 83865600.0,
-       "p75": 83973120.0,
-       "mad": 55296.0
+       "median": 84533248.0,
+       "min": 78528512.0,
+       "max": 84729856.0,
+       "p25": 84526080.0,
+       "p75": 84696064.0,
+       "mad": 137216.0
       },
       "setup_s": {
        "n": 2,
-       "median": 0.002343398,
-       "min": 0.002233615,
-       "max": 0.002453181,
-       "p25": 0.0022885065,
-       "p75": 0.0023982895000000002,
-       "mad": 0.00010978300000000002
+       "median": 0.0023445955000000003,
+       "min": 0.002193739,
+       "max": 0.002495452,
+       "p25": 0.00226916725,
+       "p75": 0.00242002375,
+       "mad": 0.00015085649999999995
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 4080848.963494969,
-     "other_cpu_cores_max": 1.3457588634120319
+     "rows_per_s": 4434741.230631823,
+     "other_cpu_cores_max": 0.07682944389698734
     },
     "candidate": {
      "status": "environment_mismatch",
      "reasons": [
-      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
      ],
      "adapters": [],
      "contracts": [],
@@ -879,7 +886,7 @@
     "workload": "group_sum_10k",
     "status": "environment_mismatch",
     "reasons": [
-     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
     ],
     "ratios": null,
     "base": {
@@ -900,76 +907,76 @@
      "metrics": {
       "wall_s": {
        "n": 10,
-       "median": 0.0026541105,
-       "min": 0.002213906,
-       "max": 0.002799182,
-       "p25": 0.002397279,
-       "p75": 0.00275285725,
-       "mad": 0.00013398299999999985
+       "median": 0.0026729555,
+       "min": 0.002392122,
+       "max": 0.00346005,
+       "p25": 0.0025891522500000002,
+       "p75": 0.002943895,
+       "mad": 9.495499999999987e-05
       },
       "cpu_s": {
        "n": 10,
-       "median": 0.0029534645,
-       "min": 0.002563901,
-       "max": 0.003107317,
-       "p25": 0.00291888875,
-       "p75": 0.0030355465000000002,
-       "mad": 7.423150000000008e-05
+       "median": 0.003019422,
+       "min": 0.002508379,
+       "max": 0.003916581,
+       "p25": 0.002902093,
+       "p75": 0.0032010627500000002,
+       "mad": 0.0001810265000000001
       },
       "plan_s": {
        "n": 10,
-       "median": 0.0002754845,
-       "min": 0.000252621,
-       "max": 0.000361462,
-       "p25": 0.000261541,
-       "p75": 0.0002904975,
-       "mad": 1.722e-05
+       "median": 0.0002849515,
+       "min": 0.00026277,
+       "max": 0.000518849,
+       "p25": 0.000271127,
+       "p75": 0.000310481,
+       "mad": 2.0939999999999972e-05
       },
       "execute_s": {
        "n": 10,
-       "median": 0.0023564115,
-       "min": 0.001931873,
-       "max": 0.002540303,
-       "p25": 0.00209670825,
-       "p75": 0.0024776915,
-       "mad": 0.00017593200000000017
+       "median": 0.002408944,
+       "min": 0.002115775,
+       "max": 0.002941201,
+       "p25": 0.0022972287499999997,
+       "p75": 0.00264389075,
+       "mad": 0.00015941800000000015
       },
       "first_output_s": {
        "n": 10,
-       "median": 0.002547891,
-       "min": 0.002101178,
-       "max": 0.002761345,
-       "p25": 0.0022926237499999997,
-       "p75": 0.00267652925,
-       "mad": 0.00019587649999999995
+       "median": 0.002576406,
+       "min": 0.002316331,
+       "max": 0.003239939,
+       "p25": 0.0025095047499999997,
+       "p75": 0.00278342975,
+       "mad": 8.15849999999999e-05
       },
       "peak_rss_bytes": {
        "n": 10,
-       "median": 80177152.0,
-       "min": 79433728.0,
-       "max": 80887808.0,
-       "p25": 79873024.0,
-       "p75": 80320512.0,
-       "mad": 262144.0
+       "median": 86581248.0,
+       "min": 79605760.0,
+       "max": 87441408.0,
+       "p25": 86354944.0,
+       "p75": 86983680.0,
+       "mad": 356352.0
       },
       "setup_s": {
        "n": 2,
-       "median": 0.002383042,
-       "min": 0.002328635,
-       "max": 0.002437449,
-       "p25": 0.0023558385,
-       "p75": 0.0024102455,
-       "mad": 5.440700000000002e-05
+       "median": 0.002399827,
+       "min": 0.002356807,
+       "max": 0.002442847,
+       "p25": 0.002378317,
+       "p75": 0.002421337,
+       "mad": 4.302000000000017e-05
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 3767740.64229805,
-     "other_cpu_cores_max": 1.1554322066673792
+     "rows_per_s": 3741177.13519735,
+     "other_cpu_cores_max": 0.6575815458616524
     },
     "candidate": {
      "status": "environment_mismatch",
      "reasons": [
-      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
      ],
      "adapters": [],
      "contracts": [],
@@ -980,7 +987,7 @@
     "workload": "sort_tail_10k",
     "status": "environment_mismatch",
     "reasons": [
-     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
     ],
     "ratios": null,
     "base": {
@@ -993,84 +1000,84 @@
       "last-five-by-value/1"
      ],
      "engine": {
+      "default_batch_size": 16384,
       "target_partitions": 8,
       "batch_size": 16384,
-      "default_target_partitions": 8,
-      "default_batch_size": 16384
+      "default_target_partitions": 8
      },
      "metrics": {
       "wall_s": {
        "n": 10,
-       "median": 0.009624916,
-       "min": 0.008544403,
-       "max": 0.011305994,
-       "p25": 0.00923408075,
-       "p75": 0.009661573500000001,
-       "mad": 0.00023226749999999928
+       "median": 0.009196402999999999,
+       "min": 0.00803103,
+       "max": 0.010382683,
+       "p25": 0.00876398875,
+       "p75": 0.009959325,
+       "mad": 0.0005861314999999999
       },
       "cpu_s": {
        "n": 10,
-       "median": 0.0106659055,
-       "min": 0.009458222,
-       "max": 0.012554768,
-       "p25": 0.0100650455,
-       "p75": 0.010950076250000001,
-       "mad": 0.0003753600000000008
+       "median": 0.010230267000000001,
+       "min": 0.00877175,
+       "max": 0.011600842,
+       "p25": 0.009721489750000001,
+       "p75": 0.01097548925,
+       "mad": 0.0007397854999999986
       },
       "plan_s": {
        "n": 10,
-       "median": 0.0037541355,
-       "min": 0.003085266,
-       "max": 0.004198234,
-       "p25": 0.0036148540000000002,
-       "p75": 0.00394067725,
-       "mad": 0.00017906300000000014
+       "median": 0.003664163,
+       "min": 0.003070368,
+       "max": 0.004300722,
+       "p25": 0.0033865855,
+       "p75": 0.0039426735,
+       "mad": 0.00031322749999999986
       },
       "execute_s": {
        "n": 10,
-       "median": 0.0056767865,
-       "min": 0.005361863,
-       "max": 0.007387753,
-       "p25": 0.00547058875,
-       "p75": 0.005987309749999999,
-       "mad": 0.0002484219999999999
+       "median": 0.005776552,
+       "min": 0.004927989,
+       "max": 0.006551314,
+       "p25": 0.00525370875,
+       "p75": 0.0059708042499999996,
+       "mad": 0.0002576664999999999
       },
       "first_output_s": {
        "n": 10,
-       "median": 0.009617009,
-       "min": 0.008536287,
-       "max": 0.011296241,
-       "p25": 0.009223553499999999,
-       "p75": 0.009653938249999999,
-       "mad": 0.00023459049999999954
+       "median": 0.009179045,
+       "min": 0.00802409,
+       "max": 0.010372237,
+       "p25": 0.00875600625,
+       "p75": 0.00995240825,
+       "mad": 0.0005862884999999997
       },
       "peak_rss_bytes": {
        "n": 10,
-       "median": 93939712.0,
-       "min": 85098496.0,
-       "max": 97714176.0,
-       "p25": 92763136.0,
-       "p75": 95601664.0,
-       "mad": 1546240.0
+       "median": 96411648.0,
+       "min": 87814144.0,
+       "max": 98082816.0,
+       "p25": 95168512.0,
+       "p75": 97696768.0,
+       "mad": 1445888.0
       },
       "setup_s": {
        "n": 2,
-       "median": 0.0021853560000000003,
-       "min": 0.002156208,
-       "max": 0.002214504,
-       "p25": 0.002170782,
-       "p75": 0.00219993,
-       "mad": 2.914799999999989e-05
+       "median": 0.002376502,
+       "min": 0.002361715,
+       "max": 0.002391289,
+       "p25": 0.0023691084999999997,
+       "p75": 0.0023838955,
+       "mad": 1.4787000000000047e-05
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 1038970.1063365124,
-     "other_cpu_cores_max": 0.95659888483517
+     "rows_per_s": 1087381.6643311523,
+     "other_cpu_cores_max": 0.07658986449691209
     },
     "candidate": {
      "status": "environment_mismatch",
      "reasons": [
-      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
      ],
      "adapters": [],
      "contracts": [],
@@ -1081,7 +1088,7 @@
     "workload": "session_count_10k",
     "status": "environment_mismatch",
     "reasons": [
-     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
     ],
     "ratios": null,
     "base": {
@@ -1094,76 +1101,76 @@
       "session-count/1"
      ],
      "engine": {
-      "default_batch_size": 16384,
-      "batch_size": 16384,
       "target_partitions": 8,
-      "default_target_partitions": 8
+      "batch_size": 16384,
+      "default_target_partitions": 8,
+      "default_batch_size": 16384
      },
      "metrics": {
       "wall_s": {
        "n": 10,
-       "median": 0.0006307535,
-       "min": 0.000555098,
-       "max": 0.000934611,
-       "p25": 0.0005773460000000001,
-       "p75": 0.0007258577499999999,
-       "mad": 7.403400000000006e-05
+       "median": 0.0006676844999999999,
+       "min": 0.000593506,
+       "max": 0.000774435,
+       "p25": 0.0006055555,
+       "p75": 0.00068960925,
+       "mad": 4.8829500000000024e-05
       },
       "cpu_s": {
        "n": 10,
-       "median": 0.0018071530000000001,
-       "min": 0.001477119,
-       "max": 0.00250266,
-       "p25": 0.0016126485000000001,
-       "p75": 0.00219430775,
-       "mad": 0.00025817350000000017
+       "median": 0.002164893,
+       "min": 0.001892087,
+       "max": 0.00225442,
+       "p25": 0.002031827,
+       "p75": 0.00222036075,
+       "mad": 8.483349999999982e-05
       },
       "plan_s": {
        "n": 10,
-       "median": 1.2955000000000001e-06,
-       "min": 1.029e-06,
-       "max": 1.925e-06,
-       "p25": 1.1709999999999999e-06,
-       "p75": 1.5015e-06,
-       "mad": 1.775000000000001e-07
+       "median": 7.82e-07,
+       "min": 6.59e-07,
+       "max": 1.039e-06,
+       "p25": 7.285e-07,
+       "p75": 8.2825e-07,
+       "mad": 5.8000000000000016e-08
       },
       "execute_s": {
        "n": 10,
-       "median": 0.0006290785000000001,
-       "min": 0.000553957,
-       "max": 0.000933084,
-       "p25": 0.00057606575,
-       "p75": 0.0007247002500000001,
-       "mad": 7.356000000000007e-05
+       "median": 0.00066687,
+       "min": 0.000592847,
+       "max": 0.000773757,
+       "p25": 0.00060457675,
+       "p75": 0.0006888312500000001,
+       "mad": 4.881200000000002e-05
       },
       "first_output_s": null,
       "peak_rss_bytes": {
        "n": 10,
-       "median": 80289792.0,
-       "min": 79208448.0,
-       "max": 80420864.0,
-       "p25": 80209920.0,
-       "p75": 80348160.0,
-       "mad": 81920.0
+       "median": 80885760.0,
+       "min": 79323136.0,
+       "max": 80969728.0,
+       "p25": 80791552.0,
+       "p75": 80922624.0,
+       "mad": 61440.0
       },
       "setup_s": {
        "n": 2,
-       "median": 0.0026150135,
-       "min": 0.00223247,
-       "max": 0.002997557,
-       "p25": 0.0024237417499999997,
-       "p75": 0.0028062852500000002,
-       "mad": 0.0003825435000000001
+       "median": 0.002422667,
+       "min": 0.002358697,
+       "max": 0.002486637,
+       "p25": 0.002390682,
+       "p75": 0.002454652,
+       "mad": 6.397e-05
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 15854053.921222791,
-     "other_cpu_cores_max": 3.1446395792614346
+     "rows_per_s": 14977133.661182791,
+     "other_cpu_cores_max": 0.2894734929402088
     },
     "candidate": {
      "status": "environment_mismatch",
      "reasons": [
-      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
      ],
      "adapters": [],
      "contracts": [],
@@ -1175,7 +1182,7 @@
     "status": "environment_mismatch",
     "reasons": [
      "base: pattern-count-in-read-order/1 defines no single answer",
-     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+     "candidate: uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
     ],
     "ratios": null,
     "base": {
@@ -1190,76 +1197,76 @@
       "pattern-count-in-read-order/1"
      ],
      "engine": {
-      "default_target_partitions": 8,
       "batch_size": 16384,
+      "default_target_partitions": 8,
       "target_partitions": 8,
       "default_batch_size": 16384
      },
      "metrics": {
       "wall_s": {
        "n": 10,
-       "median": 0.0016593515,
-       "min": 0.001420806,
-       "max": 0.001840394,
-       "p25": 0.0015935475,
-       "p75": 0.0017401,
-       "mad": 8.003299999999997e-05
+       "median": 0.0017711889999999998,
+       "min": 0.001607012,
+       "max": 0.002074564,
+       "p25": 0.0016580265000000001,
+       "p75": 0.0018864765,
+       "mad": 0.00014428599999999998
       },
       "cpu_s": {
        "n": 10,
-       "median": 0.0015584545,
-       "min": 0.001367311,
-       "max": 0.001636761,
-       "p25": 0.0014984225,
-       "p75": 0.00159762475,
-       "mad": 5.5452e-05
+       "median": 0.0015462605,
+       "min": 0.001438852,
+       "max": 0.001815148,
+       "p25": 0.0014788322499999999,
+       "p75": 0.0016244190000000002,
+       "mad": 7.715900000000004e-05
       },
       "plan_s": {
        "n": 10,
-       "median": 8.665000000000001e-07,
-       "min": 6.9e-07,
-       "max": 1.158e-06,
-       "p25": 7.5175e-07,
-       "p75": 1.0262500000000001e-06,
-       "mad": 1.2250000000000004e-07
+       "median": 9.05e-07,
+       "min": 6.34e-07,
+       "max": 1.181e-06,
+       "p25": 7.755e-07,
+       "p75": 1.1215e-06,
+       "mad": 1.6700000000000005e-07
       },
       "execute_s": {
        "n": 10,
-       "median": 0.0016584935,
-       "min": 0.001419694,
-       "max": 0.001839623,
-       "p25": 0.001592419,
-       "p75": 0.00173933625,
-       "mad": 8.026699999999997e-05
+       "median": 0.0017701330000000001,
+       "min": 0.001606378,
+       "max": 0.002073857,
+       "p25": 0.00165719225,
+       "p75": 0.0018855465,
+       "mad": 0.0001442425
       },
       "first_output_s": null,
       "peak_rss_bytes": {
        "n": 10,
-       "median": 82460672.0,
-       "min": 81608704.0,
-       "max": 82731008.0,
-       "p25": 82394112.0,
-       "p75": 82611200.0,
-       "mad": 141312.0
+       "median": 83427328.0,
+       "min": 82399232.0,
+       "max": 83574784.0,
+       "p25": 83420160.0,
+       "p75": 83456000.0,
+       "mad": 22528.0
       },
       "setup_s": {
        "n": 2,
-       "median": 0.0007542145,
-       "min": 0.00074957,
-       "max": 0.000758859,
-       "p25": 0.00075189225,
-       "p75": 0.00075653675,
-       "mad": 4.644499999999999e-06
+       "median": 0.000731103,
+       "min": 0.000723923,
+       "max": 0.000738283,
+       "p25": 0.0007275129999999999,
+       "p75": 0.000734693,
+       "mad": 7.1799999999999685e-06
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 6026450.694744302,
-     "other_cpu_cores_max": 0.9743629448794936
+     "rows_per_s": 5645924.85612772,
+     "other_cpu_cores_max": 0.2733980833479429
     },
     "candidate": {
      "status": "environment_mismatch",
      "reasons": [
-      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.40ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
+      "uv pip check --python failed (1):\nUsing Python 3.13.18 environment at: envs/de181bf0155d96d8-11ecab28af4b59df-py3.13\nChecked 3 packages in 0.33ms\nFound 1 incompatibility\nThe package `ltseq` requires `pyarrow>=999`, but `26.0.1` is installed"
      ],
      "adapters": [],
      "contracts": [],

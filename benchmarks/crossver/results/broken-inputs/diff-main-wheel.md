@@ -1,10 +1,11 @@
 # foundation v1: `v0.1.0` against `main-wheel`
 
-- Base `v0.1.0` (`tag:v0.1.0`): ltseq 0.1.0, commit `7c268b64e9f0307d2b22257211ba2db4a405fa1f`, wheel `3a7a3b621b49e121`, rustc 1.99.1 (58cf8f9c3 2026-10-13); run `6c8bce74acbc86a0`
-- Candidate `main-wheel` (`wheel:ltseq-0.1.0-cp313-abi3-linux_x86_64.whl`): ltseq 0.1.0, commit `062b84045a8116339e57978762e7bb3aa70601ef`, wheel `105ec1a4781fba0b`, rustc 1.99.1 (58cf8f9c3 2026-10-13); run `6c8bce74acbc86a0`
+- Base `v0.1.0` (`tag:v0.1.0`): ltseq 0.1.0, commit `7c268b64e9f0307d2b22257211ba2db4a405fa1f`, wheel `3a7a3b621b49e121`, rustc 1.99.1 (58cf8f9c3 2026-10-13); run `ab57765a3f1e4685`
+- Candidate `main-wheel` (`wheel:ltseq-0.1.0-cp313-abi3-linux_x86_64.whl`): ltseq 0.1.0, commit `062b84045a8116339e57978762e7bb3aa70601ef`, wheel `105ec1a4781fba0b`, rustc 1.99.1 (58cf8f9c3 2026-10-13); run `ab57765a3f1e4685`
 - Same build: no
 - Interleaved: yes
 - 2 blocks of 5 trials after 2 warm-ups, each block a new process
+- Data `events-10k`: file `e2c8ae1968dfd048`
 - Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz, 8 usable CPUs, Debian GNU/Linux 13 (trixie)
 
 Times are medians with the 25th to 75th percentile. A ratio is candidate over base, below 1 where the
@@ -19,12 +20,12 @@ Layout: target_partitions 4, batch_size 8192.
 
 | Workload | Status | Base wall | Candidate wall | Wall ratio | Block range | CPU ratio | First output ratio | Peak RSS ratio |
 |---|---|---|---|---|---|---|---|---|
-| filter_project_10k | comparable | 1.71 ms (1.67 ms to 1.76 ms) | 1.74 ms (1.64 ms to 1.79 ms) | 1.017 | 0.967 to 1.018 | 1.015 | 1.050 | 0.997 |
-| window_lag_10k | comparable | 2.32 ms (2.28 ms to 2.33 ms) | 2.28 ms (2.23 ms to 2.29 ms) | 0.984 | 0.979 to 0.980 | 0.992 | 0.969 | 0.995 |
-| group_sum_10k | comparable | 2.86 ms (2.78 ms to 2.92 ms) | 2.83 ms (2.69 ms to 2.89 ms) | 0.991 | 0.980 to 1.016 | 1.051 | 0.980 | 0.995 |
-| sort_tail_10k | comparable | 8.44 ms (8.31 ms to 8.90 ms) | 3.34 ms (3.30 ms to 3.47 ms) | 0.396 | 0.396 to 0.397 | 0.383 | 0.396 | 0.917 |
-| session_count_10k | comparable | 0.70 ms (0.68 ms to 0.75 ms) | 0.70 ms (0.64 ms to 0.75 ms) | 0.997 | 0.991 to 1.078 | 1.019 | n/a | 1.003 |
-| pattern_count_10k | comparable | 0.88 ms (0.84 ms to 0.98 ms) | 0.94 ms (0.92 ms to 1.04 ms) | 1.073 | 0.920 to 1.161 | 1.164 | n/a | 0.997 |
+| filter_project_10k | comparable | 1.77 ms (1.67 ms to 1.92 ms) | 1.78 ms (1.67 ms to 1.85 ms) | 1.006 | 0.968 to 0.994 | 0.940 | 0.970 | 0.999 |
+| window_lag_10k | comparable | 2.33 ms (2.27 ms to 2.40 ms) | 2.31 ms (2.27 ms to 2.42 ms) | 0.991 | 0.976 to 0.990 | 0.980 | 0.975 | 1.000 |
+| group_sum_10k | comparable | 2.97 ms (2.82 ms to 3.04 ms) | 3.01 ms (2.85 ms to 3.19 ms) | 1.012 | 1.001 to 1.057 | 1.107 | 1.013 | 0.998 |
+| sort_tail_10k | comparable | 9.06 ms (8.67 ms to 9.28 ms) | 3.71 ms (3.46 ms to 4.07 ms) | 0.410 | 0.389 to 0.441 | 0.414 | 0.409 | 0.909 |
+| session_count_10k | comparable | 0.68 ms (0.67 ms to 0.74 ms) | 0.73 ms (0.71 ms to 0.74 ms) | 1.076 | 1.030 to 1.089 | 0.977 | n/a | 1.001 |
+| pattern_count_10k | comparable | 0.97 ms (0.95 ms to 1.02 ms) | 1.02 ms (1.00 ms to 1.05 ms) | 1.046 | 1.032 to 1.063 | 1.057 | n/a | 0.996 |
 
 ## Defaults
 
@@ -32,12 +33,12 @@ Each build runs its own preferred adapter at its own default layout. Not compara
 
 | Workload | Status | Base wall | Candidate wall | Wall ratio | Block range | CPU ratio | First output ratio | Peak RSS ratio |
 |---|---|---|---|---|---|---|---|---|
-| filter_project_10k | comparable | 1.92 ms (1.84 ms to 2.04 ms) | 1.81 ms (1.71 ms to 1.87 ms) | 0.945 | 0.871 to 0.986 | 0.980 | 0.980 | 0.999 |
-| window_lag_10k | comparable | 2.45 ms (2.24 ms to 3.45 ms) | 2.21 ms (2.13 ms to 2.29 ms) | 0.900 | 0.595 to 0.988 | 0.934 | 0.926 | 0.996 |
-| group_sum_10k | comparable | 2.65 ms (2.40 ms to 2.75 ms) | 2.47 ms (2.40 ms to 2.65 ms) | 0.931 | 0.881 to 1.105 | 0.997 | 0.927 | 0.994 |
-| sort_tail_10k | comparable | 9.62 ms (9.23 ms to 9.66 ms) | 3.68 ms (3.48 ms to 3.90 ms) | 0.382 | 0.360 to 0.414 | 0.418 | 0.382 | 0.907 |
-| session_count_10k | comparable | 0.63 ms (0.58 ms to 0.73 ms) | 0.74 ms (0.67 ms to 0.75 ms) | 1.174 | 1.182 to 1.241 | 1.293 | n/a | 0.997 |
-| pattern_count_10k | changed semantics | unverified | 1.00 ms (0.98 ms to 1.09 ms) | suppressed |  |  |  |  |
+| filter_project_10k | comparable | 1.72 ms (1.70 ms to 1.76 ms) | 1.78 ms (1.71 ms to 1.82 ms) | 1.035 | 0.970 to 1.068 | 1.014 | 1.057 | 0.999 |
+| window_lag_10k | comparable | 2.25 ms (2.19 ms to 2.31 ms) | 2.19 ms (2.14 ms to 2.28 ms) | 0.970 | 0.970 to 0.981 | 1.006 | 0.987 | 1.001 |
+| group_sum_10k | comparable | 2.67 ms (2.59 ms to 2.94 ms) | 2.69 ms (2.49 ms to 2.76 ms) | 1.008 | 0.825 to 1.067 | 0.994 | 1.007 | 1.005 |
+| sort_tail_10k | comparable | 9.20 ms (8.76 ms to 9.96 ms) | 3.39 ms (3.30 ms to 3.46 ms) | 0.368 | 0.329 to 0.393 | 0.396 | 0.368 | 0.891 |
+| session_count_10k | comparable | 0.67 ms (0.61 ms to 0.69 ms) | 0.69 ms (0.64 ms to 0.76 ms) | 1.040 | 0.950 to 1.228 | 1.045 | n/a | 0.999 |
+| pattern_count_10k | changed semantics | unverified | 1.00 ms (0.94 ms to 1.06 ms) | suppressed |  |  |  |  |
 
 - `pattern_count_10k`: the base answers pattern-count-in-read-order/1, the candidate pattern-count-in-declared-order/1
 - `pattern_count_10k`: base: pattern-count-in-read-order/1 defines no single answer
