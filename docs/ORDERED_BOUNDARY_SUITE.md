@@ -47,7 +47,11 @@ A counterexample found in a real kernel goes into `regressions.jsonl`, one scena
 
 #557 adds an adapter to `KERNELS` in `test_kernels.py`, or to `kernels()` in the Rust suite, or both. An adapter lists the kernel's paths and runs a stream on the path a test names. Every check then runs on the path the kernel picks and on each path forced.
 
-A forced run passes only with evidence that the path did the work: the path the dispatcher chose, and for each path the number of rows its own loop decided. The counts must add up to the stream, and another path may have taken no more than each batch's first row and the tail a whole step leaves over. This refuses a kernel that falls back silently and one that copies the requested name into its answer; both give the right starts, so nothing else would show it. The counts must be made inside each loop. A kernel that counts in its dispatcher can still lie, and this interface cannot detect that, so it is something to look at in #557's review.
+A forced run passes only with evidence that the path did the work: the path the dispatcher chose, and for each batch the number of rows each path's own loop decided. A batch's first row is left out, because comparing it across the seam is no vector step. The other rows of each batch must all be counted, and another path may have taken no more of them than whole steps leave over in that batch. Each batch is judged alone: in a sum over the stream, the tails of some batches would hide a whole step that another batch did elsewhere. This refuses a kernel that falls back silently, for the whole stream or for some batches, and one that copies the requested name into its answer; all of them give the right starts, so nothing else would show it.
+
+Steps are counted from a batch's second row. A kernel that instead puts the previous batch's last key into the first lane has other tails, and may be refused although it is honest; it needs that rule changed, in both halves.
+
+The counts must be made inside each loop. A kernel that counts in its dispatcher can still lie, and this interface cannot detect that, so it is something to look at in #557's review.
 
 A path the machine cannot run is reported with its reason by `test_an_unsupported_path_says_why`, and forcing it must fail.
 
@@ -55,20 +59,20 @@ A path the machine cannot run is reported with its reason by `test_an_unsupporte
 
 ## Evidence
 
-Run on 2026-12-24 at commit `2c381a90e68fcda11add39b59ce6074350cf99ff`, on Linux x86-64 with Python 3.13.18 and pyarrow 26.0.1. That commit is on the pull request's branch and a squash merge leaves it behind, so these are the contents it was run with, as `git rev-parse COMMIT:PATH` prints them:
+Run on 2026-12-24 at commit `1dfd8c2ea81d4f184405ded2c544ba34d78d70d6`, on Linux x86-64 with Python 3.13.18 and pyarrow 26.0.1. That commit is on the pull request's branch and a squash merge leaves it behind, so these are the contents it was run with, as `git rev-parse COMMIT:PATH` prints them:
 
 | Path | Object |
 |---|---|
-| `py-ltseq/tests/boundary_kernel` | `5847cdb0f92a73ff202328f5283393cd65fe8d4b` |
-| `py-ltseq/tests/fixtures/ordered_boundary.txt` | `e7d64c38cb6e38a60ddc4e114a1949dbc1b30d13` |
-| `src/ordered_boundary_suite.rs` | `a6d63ec2e7c2de08463deb79917b3f9b1ff5d46f` |
+| `py-ltseq/tests/boundary_kernel` | `129eb802228966081f9a4f83b518c3c5642d8c7f` |
+| `py-ltseq/tests/fixtures/ordered_boundary.txt` | `d7d67dc58bea4d36bc30ba911d6cd261d149f36e` |
+| `src/ordered_boundary_suite.rs` | `ce93a0740922357fc6d3ed956922a84a2a98401c` |
 
 | Command | Seed | Outcome |
 |---|---|---|
-| `LTSEQ_BOUNDARY_SUITE=full pytest py-ltseq/tests/boundary_kernel -n 6 --dist worksteal` | 597 | 727 passed, none skipped |
-| `pytest py-ltseq/tests/boundary_kernel -n 3 --dist worksteal` | 597 | 721 passed, none skipped |
-| the same with `LTSEQ_BOUNDARY_SEED=1 LTSEQ_BOUNDARY_SCENARIOS=5000 -k "generated or invariants"` | 1 | 90 passed |
-| `cargo test`, the whole crate | 597 to 996 | 286 passed, 5 of them this suite's |
+| `LTSEQ_BOUNDARY_SUITE=full pytest py-ltseq/tests/boundary_kernel -n 6 --dist worksteal` | 597 | 783 passed, none skipped |
+| `pytest py-ltseq/tests/boundary_kernel -n 3 --dist worksteal` | 597 | 777 passed, none skipped |
+| the same with `LTSEQ_BOUNDARY_SEED=1 LTSEQ_BOUNDARY_SCENARIOS=5000 -k "generated or invariants"` | 1 | 131 passed |
+| `cargo test`, the whole crate | 597 to 996 | 288 passed, 7 of them this suite's |
 
 Cases the Python checks ran on each path (the default choice, `scalar` forced, `wide` forced):
 
@@ -82,6 +86,6 @@ Cases the Python checks ran on each path (the default choice, `scalar` forced, `
 | generated scenarios against the reference | 300 | 20,000 |
 | generated scenarios against reversal, duplication and composite keys | 57 | 3,745 |
 
-The recorded check rejected each of the 31 Python faults on every path the fault breaks (58 combinations). For the 30 that a single stream can show, the generator also found a counterexample by itself and reduced it to at most three rows, or ten where a whole eight-lane step is needed. The 16 Rust faults were rejected too.
+The recorded check rejected each of the 31 Python faults on every path the fault breaks (58 combinations). For the 30 that a single stream can show, the generator also found a counterexample by itself and reduced it to at most three rows, or ten where a whole eight-lane step is needed. The 18 Rust faults were rejected too, four of them dishonest only about the path.
 
 **Not shown.** No production kernel and no SIMD path has been run, and nothing here was run on macOS or ARM. The `wide` path is a model of a vector kernel in Python integers: it shows that the checks notice lost lanes and leaked padding, not that a given instruction set is handled correctly. The independent review #597 asks for belongs on the pull request that adds the suite; this page does not stand in for it.
