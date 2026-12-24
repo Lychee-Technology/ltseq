@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .compare import EQUIVALENT, VALID, identity, side, subject_of
+from .compare import EQUIVALENT, VALID, check_run, identity, side, subject_of
 from .subjects import InvalidInput, write_json
 
 
@@ -45,6 +45,7 @@ def history(root: Path, name: str) -> list[dict[str, Any]]:
 def save(root: Path, name: str, run_path: Path, label: str, *, reason: str, replace: bool) -> dict[str, Any]:
     """Make a subject of a run the current baseline of ``name``."""
     run, digest = read_run(run_path)
+    check_run(run)
     subject = subject_of(run, label)
     if EQUIVALENT not in run["plan"]["lanes"]:
         raise InvalidInput("a baseline needs the equivalent-contract lane")

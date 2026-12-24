@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import dataclasses
 import hashlib
 import json
 import subprocess
@@ -27,9 +28,23 @@ BENCHMARKS = Path(__file__).resolve().parents[2] / "benchmarks"
 if str(BENCHMARKS) not in sys.path:
     sys.path.insert(0, str(BENCHMARKS))
 
-from crossver import api, baselines, cli, compare, content, faults, runner, stats, subjects, worker  # noqa: E402
+from crossver import (  # noqa: E402
+    api,
+    baselines,
+    catalog,
+    cli,
+    compare,
+    content,
+    faults,
+    reference,
+    runner,
+    stats,
+    subjects,
+    worker,
+)
 
 SUITE = runner.load_suite("foundation")
+PUBLIC = runner.load_suite("public")
 SMALL = [w for w in SUITE.workloads if w.dataset == "events-10k"]
 
 
@@ -266,10 +281,35 @@ def test_the_dataset_has_its_frozen_rows(small_input):
     assert content.digest(small_input[1]) == dataset.content_sha256
 
 
-@pytest.mark.parametrize("workload, adapter", [pytest.param(w, a, id=f"{w.name}-{a.name}") for w in SMALL for a in w.adapters])
-def test_every_adapter_answers_its_contract(small_input, tmp_path, workload, adapter):
-    """A PR that changes an API this suite calls fails here, not in the next measurement."""
-    path, table = small_input
+@pytest.fixture(scope="module")
+def taxi_input(tmp_path_factory):
+    """Rows with the columns the public suite reads. The real ones are downloaded, so no test uses them."""
+    path = tmp_path_factory.mktemp("crossver") / "taxi.parquet"
+    zones = [1] * 700 + [4] * 5 + [7] * 1295
+    table = pa.table(
+        {
+            "PULocationID": pa.array(zones, pa.int64()),
+            "trip_distance": [(i * 37 % 200) / 10 for i in range(2000)],
+            "total_amount": [(i * 7919 % 9000) / 100 for i in range(2000)],
+        }
+    )
+    pq.write_table(table, path, row_group_size=512)
+    return path, table
+
+
+SMALL_PUBLIC = [w for w in PUBLIC.workloads if w.name.endswith("_small")]
+ADAPTERS = [
+    pytest.param(source, w, a, id=f"{w.name}-{a.name}")
+    for source, chosen in (("small_input", SMALL), ("taxi_input", SMALL_PUBLIC))
+    for w in chosen
+    for a in w.adapters
+]
+
+
+@pytest.mark.parametrize("source, workload, adapter", ADAPTERS)
+def test_every_adapter_answers_its_contract(request, tmp_path, source, workload, adapter):
+    """A PR that changes an API these suites call fails here, not in the next measurement."""
+    path, table = request.getfixturevalue(source)
     if worker.choose_adapter(ltseq, api.Workload(**{**vars(workload), "adapters": (adapter,)}), None)[0] is None:
         pytest.skip("this build does not support the adapter, by design of its probe")
     request = {"dataset": str(path), "warmups": 1, "trials": 2, "export": str(tmp_path / "out.arrow")}
@@ -281,11 +321,15 @@ def test_every_adapter_answers_its_contract(small_input, tmp_path, workload, ada
     assert all(len(values) == 2 for values in answer["samples"].values())
     for plan, execute, wall in zip(*(answer["samples"][k] for k in ("plan_s", "execute_s", "wall_s")), strict=True):
         assert plan + execute == pytest.approx(wall)
-    with pa.memory_map(request["export"]) as source:
-        actual = pa.ipc.open_file(source).read_all()
-    expected = workload.expected[adapter.contract](table)
-    assert expected.num_rows
-    assert content.difference(actual, expected, ordered=workload.ordered, float_rel_tol=workload.float_rel_tol) is None
+    assert sorted(t for r in answer["results"] for t in r["trials"]) == [0, 1]
+    assert workload.expected[adapter.contract](table).num_rows
+    results = [
+        {"workload": workload.name, "contract": adapter.contract, "path": worker.export_path(request["export"], i)}
+        for i in range(len(answer["results"]))
+    ]
+    suite = PUBLIC if workload in PUBLIC.workloads else SUITE
+    judged = reference.validate(suite, {"results": results, "datasets": {workload.dataset: str(path)}})
+    assert judged["verdicts"] == [["valid", None]] * len(results)
 
 
 def test_the_two_lanes_choose_different_adapters():
@@ -314,6 +358,215 @@ def test_suites_that_could_be_misread_are_refused():
         api.check_suite(api.Suite("s", 1, SUITE.datasets, (good, good)))
     with pytest.raises(api.SuiteError, match="interface"):
         api.check_suite(api.Suite("s", 1, SUITE.datasets, (good,), interface=0))
+
+
+# --- The dataset catalog ------------------------------------------------------
+
+REAL_MANIFESTS = Path(__file__).parent / "fixtures" / "dataset_catalog"
+SOURCE, PREPARED = b"upstream bytes", b"UPSTREAM BYTES"
+# Stands for the catalog's own tool: the same command line, cache layout, JSON
+# report and exit statuses. It "downloads" from a file beside it.
+TOOL = """
+import argparse, json, pathlib, sys
+p = argparse.ArgumentParser()
+p.add_argument("command", choices=["materialize"])
+p.add_argument("dataset")
+for name in ("snapshot", "profile", "catalog-root", "cache-dir", "expected-manifest-digest"):
+    p.add_argument("--" + name, required=True)
+p.add_argument("--json", action="store_true", required=True)
+p.add_argument("--offline", action="store_true")
+a = p.parse_args()
+root, cache = pathlib.Path(a.catalog_root), pathlib.Path(a.cache_dir)
+manifest = json.loads((root / "manifests/snapshots" / a.snapshot / (a.dataset + ".json")).read_text())
+(source,) = manifest["sources"]
+raw = cache / "raw" / source["sha256"][:2] / source["sha256"] / source["filename"]
+if not raw.exists():
+    if a.offline:
+        print(json.dumps({"status": "missing_data", "reason_code": "CACHE_MISSING_OFFLINE", "message": "no source"}))
+        sys.exit(2)
+    raw.parent.mkdir(parents=True)
+    raw.write_bytes((root / "upstream").read_bytes())
+for name, variant in manifest["profiles"][a.profile]["variants"].items():
+    out = cache / "prepared" / a.snapshot / a.dataset / a.expected_manifest_digest[:16] / a.profile / name
+    out.mkdir(parents=True)
+    (out / variant["filename"]).write_bytes(raw.read_bytes().upper())
+print(json.dumps({"status": "ok", "timing_seconds": {"fetch": 0.5}}))
+"""
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def commit_catalog(repo, manifest, *, index_digest=None):
+    """Commit a catalog of one dataset and return its pin."""
+    root, git = repo
+    digest = catalog.canonical_digest(manifest)
+    entry = {"dataset_id": "d", "manifest_file": "d.json", "manifest_digest": index_digest or digest}
+    files = {
+        "manifests/snapshots/v1/d.json": json.dumps(manifest, indent=2),
+        "manifests/snapshots/v1/snapshot.json": json.dumps({"snapshot_id": "v1", "datasets": [entry]}),
+        "src/ltseq_datasets/__init__.py": "",
+        "src/ltseq_datasets/cli.py": TOOL,
+        "upstream": SOURCE.decode(),
+    }
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    git("add", "-A")
+    git("commit", "-q", "-m", "catalog")
+    return api.CatalogDataset("t", str(root), git("rev-parse", "HEAD"), "v1", "d", "small", "ordered", digest)
+
+
+@pytest.fixture
+def manifest():
+    """The real manifest's shape, about files small enough to make here."""
+    value = json.loads((REAL_MANIFESTS / "manifests/snapshots/v0.1.0/nyc_tlc_yellow_2023.json").read_text())
+    value.update(snapshot_id="v1", dataset_id="d")
+    value["sources"][0].update(sha256=sha(SOURCE), size_bytes=len(SOURCE))
+    for variant in value["profiles"]["small"]["variants"].values():
+        variant["file_sha256"] = sha(PREPARED)
+    return value
+
+
+@pytest.fixture
+def prepare(tmp_path, monkeypatch):
+    """``catalog.prepare`` with a store and cache of its own, and no environment to install."""
+    execute = catalog.run
+
+    def run(command, **options):
+        if command[0] != "uv":
+            return execute(command, **options)
+        python = Path(options["env"]["UV_PROJECT_ENVIRONMENT"]) / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        return ""
+
+    monkeypatch.setattr(catalog, "run", run)
+    store = subjects.Store(tmp_path / "store")
+
+    def prepare(dataset, *, offline=False, clone=None, cache=tmp_path / "cache"):
+        return catalog.prepare(store, dataset, clone=clone, cache=cache, offline=offline)
+
+    return prepare
+
+
+def only(root, pattern):
+    (found,) = (p for p in root.rglob(pattern) if p.is_file())
+    return found
+
+
+def test_the_public_suite_pins_the_catalogs_real_manifest(repo):
+    """The fixture is a copy of the manifest at the pinned commit; the digest the suite pins says so."""
+    root, git = repo
+    subprocess.run(["cp", "-r", REAL_MANIFESTS / "manifests", root], check=True)
+    git("add", "-A")
+    git("commit", "-q", "-m", "copy")
+    for pinned in PUBLIC.datasets:
+        dataset = dataclasses.replace(pinned, commit=git("rev-parse", "HEAD"))
+        described = catalog.describe(dataset, catalog.read_manifest(root, dataset))
+        assert described["rows"] == {"small": 100_000, "large": 3_066_766}[dataset.profile]
+        assert described["sources"][0]["sha256"].startswith("32df6f67578fa86c")
+        assert described["catalog"]["snapshot"] == "v0.1.0"
+        assert len(described["sha256"]) == 64
+        assert ["PULocationID", "int64"] in described["schema"]
+
+
+def test_a_catalog_dataset_is_prepared_once_and_then_read_offline(repo, manifest, prepare, tmp_path, monkeypatch):
+    dataset = commit_catalog(repo, manifest)
+    path, described, how = prepare(dataset)
+    assert path.read_bytes() == PREPARED
+    # What a run records: version, profile, source digest, prepared digest and the pin.
+    assert described["catalog"]["commit"] == dataset.commit
+    assert described["catalog"]["manifest_digest"] == dataset.manifest_digest
+    assert (described["catalog"]["snapshot"], described["catalog"]["profile"]) == ("v1", "small")
+    assert (described["sources"][0]["sha256"], described["sha256"]) == (sha(SOURCE), sha(PREPARED))
+    assert (how["from_prepared_cache"], how["tool_timing_s"]) == (False, {"fetch": 0.5})
+
+    # Now neither the catalog, its tool nor the network is there.
+    repo[0].rename(tmp_path / "gone")
+    monkeypatch.setattr(catalog, "tool", None)
+    again, same, how = prepare(dataset, offline=True)
+    assert (again, same) == (path, described)
+    assert (how["from_prepared_cache"], how["sources_checked"]) == (True, ["yellow_tripdata_2023_01"])
+    # A cache without the upstream file still has a verified prepared one.
+    only(tmp_path / "cache" / "raw", "*").unlink()
+    assert prepare(dataset, offline=True)[2]["sources_checked"] == []
+
+
+def test_offline_use_names_what_is_missing(repo, manifest, prepare):
+    dataset = commit_catalog(repo, manifest)
+    with pytest.raises(subjects.InvalidInput, match="lacks the catalog commit .* --catalog"):
+        prepare(dataset, offline=True)
+    # A clone gives the commit without a network, but not the data.
+    with pytest.raises(subjects.InvalidInput, match="CACHE_MISSING_OFFLINE: no source"):
+        prepare(dataset, offline=True, clone=repo[0])
+
+
+def test_a_mismatched_catalog_is_refused(repo, manifest, prepare, tmp_path):
+    dataset = commit_catalog(repo, manifest)
+    refused = {
+        "does not give the catalog commit": {"commit": "0" * 40},
+        "the suite pins 0000": {"manifest_digest": "0" * 64},
+        "cannot be read": {"snapshot": "v2"},
+        "does not exist at": {"dataset": "e"},
+        "no profile tiny": {"profile": "tiny"},
+        "with a variant shuffled": {"variant": "shuffled"},
+    }
+    for message, change in refused.items():
+        with pytest.raises(subjects.InvalidInput, match=message):
+            prepare(dataclasses.replace(dataset, **change))
+    # Another manifest under the pinned digest, at a commit that is there.
+    manifest["profiles"]["small"]["variants"]["ordered"]["row_count"] += 1
+    edited = commit_catalog(repo, manifest)
+    with pytest.raises(subjects.InvalidInput, match="has the manifest digest"):
+        prepare(dataclasses.replace(dataset, commit=edited.commit))
+    manifest["title"] = "x"
+    with pytest.raises(subjects.InvalidInput, match="its index says ffff"):
+        prepare(commit_catalog(repo, manifest, index_digest="f" * 64))
+    assert not (tmp_path / "cache").exists()
+
+
+@pytest.mark.parametrize("offline", [False, True])
+@pytest.mark.parametrize("kind, what", [("raw", "the source yellow_tripdata"), ("prepared/*/*/*/small/ordered", "the prepared file")])
+def test_a_changed_cached_file_is_refused_and_kept(repo, manifest, prepare, tmp_path, kind, what, offline):
+    dataset = commit_catalog(repo, manifest)
+    prepare(dataset)
+    (directory,) = (tmp_path / "cache").glob(kind)
+    changed = only(directory, "*")
+    changed.write_bytes(b"other bytes")
+    with pytest.raises(subjects.InvalidInput, match=f"{what}.* in the cache has the digest {sha(b'other bytes')}"):
+        prepare(dataset, offline=offline)
+    assert changed.read_bytes() == b"other bytes"
+
+
+def test_a_tool_whose_output_is_not_the_manifests_is_refused(repo, manifest, prepare):
+    manifest["profiles"]["small"]["variants"]["ordered"]["file_sha256"] = "0" * 64
+    with pytest.raises(subjects.InvalidInput, match="the prepared file in the cache"):
+        prepare(commit_catalog(repo, manifest))
+
+
+def test_a_suite_pins_a_commit_and_not_a_name():
+    for change in ({"commit": "v0.1.0"}, {"commit": "dbf96da"}, {"manifest_digest": "abf03211"}):
+        dataset = dataclasses.replace(PUBLIC.datasets[0], **change)
+        with pytest.raises(api.SuiteError, match="full commit SHA"):
+            api.check_suite(dataclasses.replace(PUBLIC, datasets=(dataset, *PUBLIC.datasets[1:])))
+
+
+def test_nothing_is_measured_when_the_catalog_is_refused(repo, manifest, prepare, tmp_path, monkeypatch):
+    """The whole run, up to the refusal: no process of a build may start before the data is verified."""
+    dataset = commit_catalog(repo, manifest)
+    path, _, _ = prepare(dataset)
+    path.write_bytes(b"other bytes")
+    workload = dataclasses.replace(SMALL_PUBLIC[0], dataset=dataset.id)
+    monkeypatch.setattr(runner, "load_suite", lambda name: api.Suite("s", 1, (dataset,), (workload,)))
+    monkeypatch.setattr(runner, "environment", lambda store, wheel: Path("python"))
+    monkeypatch.setattr(runner.Session, "call", lambda *args: pytest.fail("a process was started"))
+    plan = {"lanes": ["equivalent"], "workloads": [workload.name], "blocks": 1, "warmups": 1, "trials": 1}
+    options = runner.DataOptions(cache=tmp_path / "cache", offline=True)
+    subject = {"label": "a", "wheel_sha256": "0" * 64}
+    with pytest.raises(subjects.InvalidInput, match="the prepared file"):
+        runner.execute("public", [subject], plan, subjects.Store(tmp_path / "store"), tmp_path, 9, print, options)
 
 
 # --- Content ------------------------------------------------------------------
@@ -357,7 +610,7 @@ ENGINE = {"target_partitions": 4, "batch_size": 8192, "default_target_partitions
 
 
 def observation(subject, lane, block, wall, **overrides):
-    samples = {name: [wall, wall * 1.1] for name in (*compare.METRICS, "rows")}
+    samples = {name: [wall, wall * 1.1] for name in compare.METRICS} | {"rows": [5, 5]}
     return {
         "block": block,
         "position": 0,
@@ -370,6 +623,7 @@ def observation(subject, lane, block, wall, **overrides):
         "engine": dict(ENGINE),
         "setup_s": 0.001,
         "samples": samples,
+        "results": [{"sha256": "e" * 64, "trials": [0, 1], "status": "valid"}],
         "other_cpu_cores": 0.0,
         **overrides,
     }
@@ -416,11 +670,18 @@ def diff_of(run, other=None):
     return compare.compare(run, "old", other or run, "new", ("r", "s" if other else "r"))
 
 
+def settle(o, **overrides):
+    """Change one observation; a status is that of its trials' results too."""
+    o.update(overrides)
+    if "status" in overrides:
+        o["results"] = [{**r, "status": overrides["status"]} for r in o["results"]]
+
+
 def edit(run, label, **overrides):
     """Change the observations of one subject in both lanes."""
     for o in run["observations"]:
         if o["subject"] == label:
-            o.update(overrides)
+            settle(o, **overrides)
 
 
 def test_a_valid_pair_has_ratios(run):
@@ -441,7 +702,7 @@ def test_a_valid_pair_has_ratios(run):
 def test_an_invalid_side_suppresses_every_ratio(run, status, label):
     # One bad block is enough: the others ran the same build.
     bad = next(o for o in run["observations"] if o["subject"] == label and o["lane"] == "equivalent")
-    bad.update(status=status, reason="why")
+    settle(bad, status=status, reason="why")
     (row,) = diff_of(run)["lanes"]["equivalent"]
     assert (row["status"], row["ratios"]) == (status, None)
     assert "why" in row["reasons"][0]
@@ -501,6 +762,19 @@ def test_runs_of_different_environments_have_no_ratio(run, change, reason):
         assert any(r.startswith(reason) for r in row["reasons"])
 
 
+def test_a_diff_names_the_catalogs_data(run):
+    dataset = PUBLIC.datasets[0]
+    pin = {k: v for k, v in dataclasses.asdict(dataset).items() if k != "id"}
+    sources = [{"source_id": "january", "sha256": "5" * 64}]
+    run["suite"]["datasets"]["d"].update(catalog=pin, sources=sources)
+    diff = diff_of(run)
+    assert diff["datasets"]["d"] == {"sha256": "1" * 64, "catalog": pin, "sources": {"january": "5" * 64}}
+    text = compare.render(diff)
+    for part in (dataset.commit[:12], dataset.manifest_digest[:16], "small/original", "v0.1.0", "1" * 16, "5" * 16):
+        assert part in text
+    assert compare.flatten(run)["records"][0]["dataset_provenance"] == diff["datasets"]["d"]
+
+
 def test_data_no_compared_workload_read_is_no_mismatch(run):
     other = copy.deepcopy(run)
     other["suite"]["datasets"]["unread"] = {"sha256": "4" * 64, "rows": 1}
@@ -520,7 +794,7 @@ def test_the_export_gives_a_reason_for_every_missing_metric(run):
         o["samples"]["first_output_s"] = [None, None]
     bad = [o for o in run["observations"] if o["subject"] == "new"]
     for o in bad:
-        o.update(status="wrong_result", reason="bad")
+        settle(o, status="wrong_result", reason="bad")
     records = compare.flatten(run)["records"]
     assert len(records) == 4
     for record in records:
@@ -543,6 +817,153 @@ def test_no_subject_always_runs_first():
 
 
 # --- Saved artifacts ----------------------------------------------------------
+
+
+def one_observation(run, label="old", lane="equivalent", block=0):
+    return next(o for o in run["observations"] if (o["subject"], o["lane"], o["block"]) == (label, lane, block))
+
+
+def drop_sample(o):
+    o["samples"]["wall_s"].pop()
+
+
+BAD_RECORDS = {
+    "unfinished": (lambda r, o: o.update(status="measured"), "ended as 'measured'"),
+    "unknown-status": (lambda r, o: o.update(status="fine"), "ended as 'fine'"),
+    "no-status": (lambda r, o: o.pop("status"), "ended as None"),
+    "own-label": (lambda r, o: o.update(status="invalid_record"), "ended as 'invalid_record'"),
+    "missing-block": (lambda r, o: r["observations"].remove(o), "block 0 was not observed"),
+    "duplicate-block": (lambda r, o: r["observations"].append(copy.deepcopy(o)), "block 0 was observed 2 times"),
+    "block-twice-for-another": (lambda r, o: o.update(block=1), "block 0 was not observed"),
+    "extra-block": (lambda r, o: r["observations"].append({**o, "block": 2}), "block 2 is not in the plan"),
+    "no-samples": (lambda r, o: o.pop("samples"), "has no samples"),
+    "no-metric": (lambda r, o: o["samples"].pop("cpu_s"), "2 samples of cpu_s"),
+    "short-samples": (lambda r, o: drop_sample(o), "2 samples of wall_s"),
+    "null-sample": (lambda r, o: o["samples"].update(wall_s=[0.1, None]), "wall_s that is no measurement"),
+    "nan-sample": (lambda r, o: o["samples"].update(cpu_s=[0.1, float("nan")]), "cpu_s that is no measurement"),
+    "text-sample": (lambda r, o: o["samples"].update(peak_rss_bytes=["1", 2]), "peak_rss_bytes that is no"),
+    "no-setup": (lambda r, o: o.pop("setup_s"), "has no setup time"),
+    "no-contract": (lambda r, o: o.update(contract=None), "does not name its adapter and contract"),
+    "no-results": (lambda r, o: o.pop("results"), "what its trials returned"),
+    "unjudged-trial": (lambda r, o: o["results"][0].update(trials=[0]), "one judged result for each trial"),
+    "trial-judged-twice": (lambda r, o: o["results"][0].update(trials=[1, 1]), "one judged result for each trial"),
+    "wrong-trial": (lambda r, o: o["results"][0].update(status="wrong_result"), "not every result"),
+    "pending-subject": (lambda r, o: r["subjects"]["old"].update(status="pending"), "status is 'pending'"),
+}
+
+
+@pytest.mark.parametrize("change, reason", BAD_RECORDS.values(), ids=BAD_RECORDS)
+def test_a_record_that_is_not_whole_gives_no_ratio_metric_or_baseline(run, tmp_path, change, reason):
+    change(run, one_observation(run))
+    diff = diff_of(run)
+    row = diff["lanes"]["equivalent"][0]
+    assert (row["status"], row["ratios"]) == ("invalid_record", None)
+    assert any(reason in r for r in row["reasons"])
+    assert "suppressed" in compare.render(diff)
+    record = next(r for r in compare.flatten(run)["records"] if (r["subject"], r["lane"]) == ("old", "equivalent"))
+    assert record["status"] == "invalid_record"
+    assert all(value is None for value in record["metrics"].values())
+    with pytest.raises(subjects.InvalidInput, match="invalid_record"):
+        baselines.save(tmp_path, "main", saved(run, tmp_path / "1.json"), "old", reason="x", replace=False)
+    # The other build's record is whole.
+    baselines.save(tmp_path, "main", saved(run, tmp_path / "1.json"), "new", reason="x", replace=False)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda r: r["plan"].update(blocks=0),
+        lambda r: r["plan"].pop("trials"),
+        lambda r: r["plan"].update(lanes=["fastest"]),
+        lambda r: r["plan"].update(workloads=["w", "unknown"]),
+        lambda r: r.pop("observations"),
+        lambda r: r["observations"][0].update(subject="another"),
+        lambda r: r["observations"][0].update(workload="another"),
+        lambda r: r["observations"][0].pop("lane"),
+    ],
+    ids=["no-blocks", "no-trials", "lane", "workload", "no-observations", "stray-subject", "stray-workload", "no-lane"],
+)
+def test_a_run_that_contradicts_its_plan_is_refused(run, tmp_path, change):
+    change(run)
+    path = str(saved(run, tmp_path / "run.json"))
+    assert cli.main(["compare", path, "--base", "old", "--candidate", "new"]) == 2
+    assert cli.main(["export", path]) == 2
+    assert cli.main(["run", "--like", path, "--out", str(tmp_path / "again")]) == 2
+    save = ["baseline", "save", "main", path, "--subject", "old", "--reason", "x", "--root", str(tmp_path / "root")]
+    assert cli.main(save) == 2
+    assert not (tmp_path / "root").exists()
+
+
+class InProcess:
+    """A session whose reference runs here. The staging of a run is the committed runs' to show."""
+
+    def __init__(self, suite):
+        self.suite = suite
+
+    def call(self, python, script, request):
+        assert (script, request["action"]) == ("reference.py", "validate")
+        return reference.validate(self.suite, request)
+
+
+def measured_sums(small_input, tmp_path, wrong_trials):
+    """``group_sum`` over five trials whose sums are off in ``wrong_trials``, judged as a run judges them."""
+    workload = SUITE.workload("group_sum_10k")
+    path, table = small_input
+    right = workload.expected[workload.contract](table)
+    calls = iter(range(-1, 5))  # The first is the warm-up.
+
+    def plan(state):
+        trial = next(calls)
+        # A new last digit each time, as another order of the additions gives.
+        amount = [v * (1 + trial * 1e-13) for v in right["amount"].to_pylist()]
+        total = [v + (trial in wrong_trials) for v in right["total"].to_pylist()]
+        return right.set_column(1, "total", pa.array(total)).set_column(3, "amount", pa.array(amount))
+
+    adapter = api.Adapter("fake", workload.contract, lambda ltseq, path: None, plan)
+    export = str(tmp_path / "out")
+    request = {"dataset": str(path), "warmups": 1, "trials": 5, "export": export}
+    o = {"workload": workload.name, "contract": workload.contract, "adapter": "fake", "export": export}
+    o |= worker.measure(ltseq, workload, adapter, request)
+    assert o["status"] == "measured"
+    assert len(o["results"]) == 5
+    runner.validate(InProcess(SUITE), Path(), {workload.dataset: path}, [o])
+    return o
+
+
+def test_sums_within_the_tolerance_are_valid_in_every_trial(small_input, tmp_path):
+    o = measured_sums(small_input, tmp_path, wrong_trials=())
+    assert (o["status"], [r["status"] for r in o["results"]]) == ("valid", ["valid"] * 5)
+
+
+@pytest.mark.parametrize("wrong", [(0, 1, 2, 3), (2,), (4,)])
+def test_one_wrong_trial_suppresses_the_ratio_and_the_baseline(run, small_input, tmp_path, wrong):
+    """Only the last result of such a workload used to be judged, so four wrong trials gave a ratio."""
+    o = measured_sums(small_input, tmp_path, wrong)
+    assert o["status"] == "wrong_result"
+    assert [i for i, r in enumerate(o["results"]) if r["status"] == "wrong_result"] == list(wrong)
+    assert f"trials {wrong[0] + 1}: column total" in o["reason"]
+
+    run["plan"].update(trials=5, blocks=1, lanes=["equivalent"])
+    run["observations"] = [
+        {**observation(label, "equivalent", 0, 0.1), **{k: v for k, v in source.items() if k != "workload"}}
+        for label, source in (("old", measured_sums(small_input, tmp_path, ())), ("new", o))
+    ]
+    (row,) = diff_of(run)["lanes"]["equivalent"]
+    assert (row["status"], row["ratios"], row["base"]["status"]) == ("wrong_result", None, "valid")
+    path = saved(run, tmp_path / "1.json")
+    with pytest.raises(subjects.InvalidInput, match="not a baseline"):
+        baselines.save(tmp_path, "main", path, "new", reason="x", replace=False)
+    baselines.save(tmp_path, "main", path, "old", reason="x", replace=False)
+
+
+def test_equal_results_are_exported_once(small_input, tmp_path):
+    table = small_input[1].select(["id", "value"])
+    workload = SUITE.workload("filter_project_10k")
+    adapter = api.Adapter("fake", workload.contract, lambda ltseq, path: None, lambda state: table)
+    request = {"dataset": "", "warmups": 1, "trials": 3, "export": str(tmp_path / "out")}
+    (result,) = worker.measure(ltseq, workload, adapter, request)["results"]
+    assert result["trials"] == [0, 1, 2]
+    assert [p.name for p in tmp_path.iterdir()] == ["out.0"]
 
 
 def saved(run, path):

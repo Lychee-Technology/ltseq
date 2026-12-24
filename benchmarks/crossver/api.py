@@ -8,6 +8,8 @@ out of the checkout, and loads it in two kinds of process:
 - the reference, in an environment without LTSeq, runs ``Dataset.generate``
   and ``Workload.expected``.
 
+The controller reads the declarations and runs none of these functions.
+
 So a suite module imports only the standard library at its top level, reaches
 LTSeq through the ``ltseq`` module its adapters are given, and imports numpy
 and pyarrow inside its functions.
@@ -15,6 +17,7 @@ and pyarrow inside its functions.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -48,6 +51,28 @@ class Dataset:
     sha256: str
     content_sha256: str
     generate: Callable[[Dataset], Any]
+
+
+@dataclass(frozen=True)
+class CatalogDataset:
+    """One prepared file of the independent dataset catalog (``ltseq-benchmark-datasets``).
+
+    ``commit`` pins the catalog's manifests and preparation tool, and
+    ``manifest_digest`` the canonical content of the dataset's manifest. The
+    manifest states the digests of the upstream sources and of the prepared
+    file, its rows, schema and layout, so nothing of it is repeated here; a run
+    records what it says. ``snapshot`` is the dataset's version. ``variant``
+    is one of the profile's row orders, such as ``original`` or ``ordered``.
+    """
+
+    id: str
+    repository: str
+    commit: str
+    snapshot: str
+    dataset: str
+    profile: str
+    variant: str
+    manifest_digest: str
 
 
 @dataclass(frozen=True)
@@ -104,11 +129,11 @@ class Workload:
 class Suite:
     id: str
     version: int
-    datasets: tuple[Dataset, ...]
+    datasets: tuple[Dataset | CatalogDataset, ...]
     workloads: tuple[Workload, ...]
     interface: int = INTERFACE_VERSION
 
-    def dataset(self, dataset_id: str) -> Dataset:
+    def dataset(self, dataset_id: str) -> Dataset | CatalogDataset:
         return next(d for d in self.datasets if d.id == dataset_id)
 
     def workload(self, name: str) -> Workload:
@@ -129,6 +154,12 @@ def check_suite(suite: Suite) -> None:
     ):
         if len(set(names)) != len(names):
             raise SuiteError(f"suite {suite.id} repeats a {kind} name")
+    for dataset in suite.datasets:
+        # A branch or a tag can move, and a short digest can be met by another manifest.
+        if isinstance(dataset, CatalogDataset) and not (
+            re.fullmatch("[0-9a-f]{40}", dataset.commit) and re.fullmatch("[0-9a-f]{64}", dataset.manifest_digest)
+        ):
+            raise SuiteError(f"{dataset.id} must pin the catalog by a full commit SHA and manifest digest")
     datasets = {d.id for d in suite.datasets}
     for workload in suite.workloads:
         contracts = {a.contract for a in workload.adapters}
@@ -145,30 +176,33 @@ def check_suite(suite: Suite) -> None:
                 raise SuiteError(f"{workload.name}/{adapter.name} has the unknown terminal {adapter.terminal}")
 
 
-def describe(suite: Suite) -> dict[str, Any]:
-    """The suite's declarations as JSON, recorded in every run."""
+def describe_generated(dataset: Dataset) -> dict[str, Any]:
+    """A generated dataset as JSON. ``catalog.describe`` is its counterpart for the catalog's."""
+    return {
+        "origin": "generated",
+        "generator_version": dataset.generator_version,
+        "seed": dataset.seed,
+        "rows": dataset.rows,
+        "schema": [list(column) for column in dataset.schema],
+        "physical_layout": {
+            "format": "parquet",
+            "files": 1,
+            "row_group_rows": dataset.row_group_rows,
+            "compression": dataset.compression,
+            "writer": dataset.writer,
+        },
+        "sha256": dataset.sha256,
+        "content_sha256": dataset.content_sha256,
+    }
+
+
+def describe(suite: Suite, datasets: Mapping[str, dict[str, Any]]) -> dict[str, Any]:
+    """The suite's declarations and the verified descriptions of the data used, recorded in every run."""
     return {
         "id": suite.id,
         "version": suite.version,
         "interface": suite.interface,
-        "datasets": {
-            d.id: {
-                "generator_version": d.generator_version,
-                "seed": d.seed,
-                "rows": d.rows,
-                "schema": [list(column) for column in d.schema],
-                "physical_layout": {
-                    "format": "parquet",
-                    "files": 1,
-                    "row_group_rows": d.row_group_rows,
-                    "compression": d.compression,
-                    "writer": d.writer,
-                },
-                "sha256": d.sha256,
-                "content_sha256": d.content_sha256,
-            }
-            for d in suite.datasets
-        },
+        "datasets": dict(datasets),
         "workloads": {
             w.name: {
                 "dataset": w.dataset,

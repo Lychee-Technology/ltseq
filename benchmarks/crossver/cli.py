@@ -44,6 +44,11 @@ def default_store() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache") / "ltseq-bench"
 
 
+def default_dataset_cache() -> Path:
+    """The default of the catalog's own command, so that both use one download."""
+    return Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache") / "ltseq-benchmark-datasets"
+
+
 def parse_cpus(text: str) -> list[int]:
     """``0-3,6`` as a list of CPU numbers."""
     cpus: set[int] = set()
@@ -83,8 +88,7 @@ def run(args: argparse.Namespace) -> int:
     texts = args.subject or []
     if args.like:
         before, _ = baselines.read_run(args.like)
-        for label in before.get("subjects", {}):
-            compare.subject_of(before, label)
+        compare.check_run(before)
         suite, plan = before["suite"]["id"], before["plan"]
         texts = [
             f"{label}=commit:{s['commit']}" if s["commit"] else f"{label}=wheel-sha256:{s['wheel_sha256']}"
@@ -99,7 +103,8 @@ def run(args: argparse.Namespace) -> int:
     labels = [s["label"] for s in resolved]
     if not labels or len(set(labels)) != len(labels):
         raise subjects.InvalidInput("give at least one --subject, each with a label of its own")
-    result = runner.execute(suite, resolved, plan, store, args.repo, args.timeout, log)
+    data = runner.DataOptions(args.catalog, args.dataset_cache, args.offline)
+    result = runner.execute(suite, resolved, plan, store, args.repo, args.timeout, log, data)
     runner.save(result, out)
     log(f"run: {out}")
     saved, digest = baselines.read_run(out)
@@ -142,8 +147,6 @@ def baseline(args: argparse.Namespace) -> int:
 
 def export(args: argparse.Namespace) -> int:
     saved, digest = baselines.read_run(args.run)
-    for label in saved.get("subjects", {}) or [""]:
-        compare.subject_of(saved, label)
     print(json.dumps({**compare.flatten(saved), "run_sha256": digest}, indent=1))
     return 0
 
@@ -179,6 +182,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--target-partitions", type=positive, default=4, help="of the equivalent lane")
     p.add_argument("--batch-size", type=positive, default=8192, help="of the equivalent lane")
     p.add_argument("--cpus", type=parse_cpus, help="CPUs measured processes may use, such as 0-3 (Linux)")
+    p.add_argument("--catalog", type=Path, metavar="CLONE", help="take the pinned catalog commit from this clone, not the network")
+    p.add_argument("--dataset-cache", type=Path, default=default_dataset_cache(), help="the dataset catalog's cache")
+    p.add_argument("--offline", action="store_true", help="fetch no catalog commit, source file or preparation tool")
     p.add_argument("--timeout", type=float, default=600, help="seconds one process may take")
     p.add_argument("--out", type=Path, required=True, help="a directory without a run.json")
     p.set_defaults(action_of=run)

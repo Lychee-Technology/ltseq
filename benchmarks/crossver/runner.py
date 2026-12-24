@@ -12,12 +12,14 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import api, host
-from .compare import EQUIVALENT, RUN_SCHEMA
+from . import api, catalog, host
+from .compare import EQUIVALENT, RUN_SCHEMA, VALID
 from .subjects import REQUIREMENTS, EnvironmentMismatch, InvalidInput, Store, environment, sha256_file, write_json
+from .worker import export_path
 
 HERE = Path(__file__).resolve().parent
 # What the worker and the reference load. Their digest is part of the suite's
@@ -106,7 +108,7 @@ class Session:
         shutil.rmtree(self.directory, ignore_errors=True)
 
 
-def prepare_dataset(session: Session, reference: Path, dataset: api.Dataset) -> Path:
+def generate(session: Session, reference: Path, dataset: api.Dataset) -> Path:
     """The dataset's file, regenerated if the store lacks it and refused unless its digests are the suite's."""
     path = session.store.root / "datasets" / f"{dataset.id}-{dataset.sha256[:16]}.parquet"
     if path.exists():
@@ -127,10 +129,19 @@ def prepare_dataset(session: Session, reference: Path, dataset: api.Dataset) -> 
 
 
 def validate(session: Session, reference: Path, files: dict[str, Path], pending: list[dict[str, Any]]) -> None:
-    """Replace the status ``measured`` of each pending observation by the reference's verdict."""
+    """Replace the status ``measured`` of each pending observation by the reference's verdicts.
+
+    Every distinct result of its timed trials is judged. One wrong trial makes
+    the observation wrong, since its samples are summarized together.
+    """
     if not pending:
         return
-    results = [{"workload": o["workload"], "contract": o["contract"], "path": o["export"]} for o in pending]
+    judged = [(o, result) for o in pending for result in o["results"]]
+    results = [
+        {"workload": o["workload"], "contract": o["contract"], "path": export_path(o["export"], index)}
+        for o in pending
+        for index in range(len(o["results"]))
+    ]
     answer = session.call(
         reference,
         "reference.py",
@@ -138,10 +149,45 @@ def validate(session: Session, reference: Path, files: dict[str, Path], pending:
     )
     if "verdicts" not in answer:
         raise InvalidInput(f"the reference failed: {answer['reason']}")
-    for observation, (status, reason) in zip(pending, answer["verdicts"], strict=True):
-        observation["status"] = status
+    for (_, result), (status, reason) in zip(judged, answer["verdicts"], strict=True):
+        result["status"] = status
         if reason:
-            observation["reason"] = reason
+            result["reason"] = reason
+    for observation in pending:
+        verdicts = observation["results"]
+        worst = next((r for s in ("wrong_result", "unverified") for r in verdicts if r["status"] == s), None)
+        observation["status"] = worst["status"] if worst else VALID
+        if worst:
+            which = f"trials {', '.join(str(t + 1) for t in worst['trials'])}: " if len(verdicts) > 1 else ""
+            observation["reason"] = which + worst["reason"]
+
+
+@dataclass(frozen=True)
+class DataOptions:
+    """Where catalog datasets come from. Generated ones need none of it."""
+
+    clone: Path | None = None
+    cache: Path = Path("~/.cache/ltseq-benchmark-datasets")
+    offline: bool = False
+
+
+def prepare(
+    session: Session, reference: Path, suite: api.Suite, used: set[str], options: DataOptions, log: Callable[[str], None]
+) -> tuple[dict[str, Path], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """The verified file, the description and the preparation record of each dataset used."""
+    files, descriptions, preparation = {}, {}, {}
+    for dataset in suite.datasets:
+        if dataset.id not in used:
+            continue
+        if isinstance(dataset, api.CatalogDataset):
+            log(f"preparing {dataset.id} from the dataset catalog")
+            files[dataset.id], descriptions[dataset.id], preparation[dataset.id] = catalog.prepare(
+                session.store, dataset, clone=options.clone, cache=options.cache, offline=options.offline
+            )
+        else:
+            files[dataset.id] = generate(session, reference, dataset)
+            descriptions[dataset.id] = api.describe_generated(dataset)
+    return files, descriptions, preparation
 
 
 def execute(
@@ -152,6 +198,7 @@ def execute(
     repo: Path,
     timeout: float,
     log: Callable[[str], None],
+    data: DataOptions = DataOptions(),
 ) -> dict[str, Any]:
     """Run the plan and return the run, ready to be saved."""
     suite = load_suite(suite_name)
@@ -159,7 +206,7 @@ def execute(
     try:
         reference = environment(store, None)
         used = {suite.workload(name).dataset for name in plan["workloads"]}
-        files = {d.id: prepare_dataset(session, reference, d) for d in suite.datasets if d.id in used}
+        files, descriptions, preparation = prepare(session, reference, suite, used, data, log)
         pythons: dict[str, Path] = {}
         for subject in subjects:
             subject["status"], subject["reason"] = "ready", None
@@ -204,16 +251,15 @@ def execute(
             observations.append({**where, **answer, "export": str(export)})
         validate(session, reference, files, [o for o in observations if o["status"] == "measured"])
         for dataset_id, path in files.items():
-            if sha256_file(path) != suite.dataset(dataset_id).sha256:
+            if sha256_file(path) != descriptions[dataset_id]["sha256"]:
                 raise InvalidInput(f"{dataset_id} changed during the run")
         for observation in observations:
             del observation["export"]
-        described = api.describe(suite)
-        described["datasets"] = {k: v for k, v in described["datasets"].items() if k in used}
         run = {
             "schema": RUN_SCHEMA,
             "started": started.isoformat(timespec="seconds"),
-            "suite": {**described, "sha256": session.suite_sha256},
+            "suite": {**api.describe(suite, descriptions), "sha256": session.suite_sha256},
+            "preparation": preparation,
             "requirements_sha256": sha256_file(REQUIREMENTS),
             "controller": {"python": sys.version.split()[0]},
             "host": host.describe(plan["cpus"]),

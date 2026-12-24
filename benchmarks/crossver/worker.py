@@ -193,8 +193,22 @@ def run_once(adapter: Any, state: Any, pa: Any) -> tuple[Any, dict[str, float | 
     }
 
 
+def export_path(prefix: str, index: int) -> str:
+    """Where a process leaves the ``index``-th distinct result of its trials."""
+    return f"{prefix}.{index}"
+
+
+def write_result(result: Any, path: str, pa: Any) -> None:
+    with pa.OSFile(path, "wb") as sink, pa.ipc.new_file(sink, result.schema) as writer:
+        writer.write_table(result)
+
+
 def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) -> dict[str, Any]:
-    """Warm up, run the timed trials and export the last trial's own result."""
+    """Warm up, run the timed trials and export every distinct result they returned.
+
+    ``results`` says which trials returned which result, by content digest, so
+    that the reference judges what each timed trial returned and not a sample.
+    """
     import pyarrow as pa
 
     from crossver import content
@@ -206,8 +220,7 @@ def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) ->
         run_once(adapter, state, pa)
 
     samples: dict[str, list[Any]] = {}
-    digests = []
-    result = None
+    results: list[dict[str, Any]] = []
     was_reset = False
     wall, busy, own = time.perf_counter(), busy_jiffies(), time.process_time()
     for index in range(request["trials"]):
@@ -221,29 +234,29 @@ def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) ->
         sample["rows"] = result.num_rows
         for name, value in sample.items():
             samples.setdefault(name, []).append(value)
-        # Outside the timed region. A float that depends on addition order has no stable digest.
-        if workload.float_rel_tol is None:
-            digests.append(content.digest(result, ordered=workload.ordered))
+        # Outside the timed region. A float that depends on addition order can
+        # give each trial a digest of its own; each is then exported and judged.
+        digest = content.digest(result, ordered=workload.ordered)
+        seen = next((r for r in results if r["sha256"] == digest), None)
+        if seen is None:
+            seen = {"sha256": digest, "trials": []}
+            write_result(result, export_path(request["export"], len(results)), pa)
+            results.append(seen)
+        seen["trials"].append(index)
     others = None
     if busy is not None and (now := busy_jiffies()) is not None:
         ticks = (now - busy) / os.sysconf("SC_CLK_TCK")
         others = max(ticks - (time.process_time() - own), 0.0) / (time.perf_counter() - wall)
 
-    response: dict[str, Any] = {
+    return {
         "status": "measured",
         "setup_s": setup_s,
         "samples": samples,
+        "results": results,
         "peak_rss_method": "VmHWM reset before each trial" if was_reset else "ru_maxrss after the first trial",
         "threads": status_field("Threads"),
         "other_cpu_cores": others,
     }
-    if adapter.contract in workload.expected and (len(set(digests)) > 1 or len(set(samples["rows"])) > 1):
-        return {**response, "status": "wrong_result", "reason": "the trials of one process returned different results"}
-    response["digest"] = digests[0] if digests else None
-    assert result is not None
-    with pa.OSFile(request["export"], "wb") as sink, pa.ipc.new_file(sink, result.schema) as writer:
-        writer.write_table(result)
-    return response
 
 
 def choose_adapter(ltseq: Any, workload: Any, contract: str | None) -> tuple[Any, str]:
