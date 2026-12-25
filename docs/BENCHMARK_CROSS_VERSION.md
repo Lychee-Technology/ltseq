@@ -38,7 +38,9 @@ A subject is `LABEL=commit:REV`, `tag:NAME`, `wheel:PATH` or
   built with the published wheels' flags. The build record holds the
   compiler, release profile, cargo configuration and command. Variables that
   change a build, such as `RUSTFLAGS`, are removed. A dirty working tree is
-  not an input: commit first. Each build starts from an empty cargo target
+  not an input: commit first. Each build extracts the commit again, so files
+  left by an earlier attempt are not an input either; a finished build is
+  reused as its wheel. Each build also starts from an empty cargo target
   directory. A shared one would save minutes, but cargo then took one
   revision's extension for another's while this harness was being written.
 - A wheel's members are checked against its `RECORD`. A wheel does not say

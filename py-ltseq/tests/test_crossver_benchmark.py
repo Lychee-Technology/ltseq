@@ -195,6 +195,63 @@ def test_no_two_builds_share_a_target_directory(repo, tmp_path, monkeypatch):
     assert len(set(targets)) == len(targets) == 2  # The third is the first's, from its record.
 
 
+def test_every_build_compiles_the_commits_own_sources(repo, tmp_path, monkeypatch):
+    """A retry, or a rebuild with a new compiler, took the earlier attempt's sources as they had become."""
+    root, git = repo
+    committed = {"Cargo.toml": "[profile.release]\n", "src/lib.rs": "// committed\n"}
+    (root / "src").mkdir()
+    for name, text in committed.items():
+        (root / name).write_text(text)
+    git("add", ".")
+    git("commit", "-q", "-m", "three")
+    store = subjects.Store(tmp_path / "store")
+    compiled = []
+    compiler = "one"
+    execute = subjects.run
+
+    def sources(directory):
+        return {str(p.relative_to(directory)): p.read_text() for p in directory.rglob("*") if p.is_file()}
+
+    def change(directory):
+        (directory / "src").mkdir(parents=True, exist_ok=True)
+        (directory / "Cargo.toml").write_text("[profile.release]\nopt-level = 0\n")
+        (directory / "src" / "lib.rs").write_text("// changed\n")
+        (directory / "build.rs").write_text("// added\n")
+
+    def run(command, **options):
+        if command[0] == "git" or command[0] == "tar":
+            return execute(command, **options)
+        if "maturin" in command:
+            compiled.append(sources(options["cwd"]))
+            change(options["cwd"])
+            if len(compiled) == 1:
+                raise subjects.InvalidInput("the first attempt fails")
+            out = Path(command[-1])
+            out.mkdir(parents=True)
+            make_wheel(out / WHEEL)
+        return compiler
+
+    monkeypatch.setattr(subjects, "run", run)
+    # Where the harness once kept a commit's sources for the next build.
+    change(store.root / "src" / git("rev-parse", "HEAD"))
+
+    def resolve():
+        return subjects.resolve(store, root, "a=commit:HEAD", lambda message: None)
+
+    with pytest.raises(subjects.InvalidInput, match="the first attempt fails"):
+        resolve()
+    retried = resolve()
+    assert resolve() == retried
+    assert len(compiled) == 2  # A completed build is reused.
+    compiler = "two"
+    rebuilt = resolve()
+    assert compiled == [committed] * 3
+    assert rebuilt["build"]["rustc"] == "two"
+    for subject in (retried, rebuilt):
+        assert subject["commit"] == git("rev-parse", "HEAD")
+        assert subject["build"]["release_profile"] == {}
+
+
 def test_cargo_configuration_keeps_flags_and_drops_the_rest(tmp_path, monkeypatch):
     monkeypatch.setenv("CARGO_HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()

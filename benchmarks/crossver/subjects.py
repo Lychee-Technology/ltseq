@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 import uuid
 import zipfile
@@ -203,16 +204,21 @@ def cargo_configuration(source: Path) -> dict[str, Any]:
 
 def build(store: Store, repo: Path, resolved: dict[str, Any], log: Any) -> dict[str, Any]:
     """The build record of a commit's release wheel, building it unless the store has it."""
-    source = store.root / "src" / resolved["commit"]
-    if not (source / "Cargo.toml").exists():
-        partial = source.with_name(source.name + ".partial")
-        shutil.rmtree(partial, ignore_errors=True)
-        partial.mkdir(parents=True)
-        archive = store.root / "src" / f"{resolved['commit']}.tar"
+    sources = store.root / "src"
+    sources.mkdir(exist_ok=True)
+    # Never kept for the next build: the record states the commit, and files
+    # that stayed in the store may have changed since they were extracted.
+    with tempfile.TemporaryDirectory(prefix=f"{resolved['commit'][:12]}-", dir=sources) as directory:
+        source = Path(directory, "source")
+        source.mkdir()
+        archive = Path(directory, "source.tar")
         run(["git", "-C", repo, "archive", "--format=tar", "-o", archive, resolved["commit"]])
-        run(["tar", "-xf", archive, "-C", partial])
-        archive.unlink()
-        partial.replace(source)
+        run(["tar", "-xf", archive, "-C", source])
+        return build_export(store, source, resolved, log)
+
+
+def build_export(store: Store, source: Path, resolved: dict[str, Any], log: Any) -> dict[str, Any]:
+    """``build`` for the commit's sources, just extracted to ``source``."""
     environment = {k: v for k, v in os.environ.items() if not BUILD_VARIABLES.search(k)}
     interpreter = run(["uv", "python", "find", "--no-project", PYTHON], cwd=store.root)
     recipe = {
