@@ -36,6 +36,7 @@ from crossver import (  # noqa: E402
     compare,
     content,
     faults,
+    record,
     reference,
     runner,
     stats,
@@ -318,6 +319,11 @@ def test_every_adapter_answers_its_contract(request, tmp_path, source, workload,
     with context:
         answer = worker.measure(ltseq, workload, adapter, request)
     assert answer["status"] == "measured"
+    # What the worker writes is what the definition of a run asks for, so neither can change alone.
+    place = {"block": 0, "position": 0, "lane": "defaults", "workload": workload.name, "subject": "a", "status": "valid"}
+    ran = {"adapter": adapter.name, "contract": adapter.contract, "engine": worker.layout(ltseq, None)[1]}
+    verdicts = [{**r, "status": "valid"} for r in answer["results"]]
+    assert list(record.OBSERVATION["valid"]({**answer, **place, **ran, "results": verdicts}, "")) == []
     assert all(len(values) == 2 for values in answer["samples"].values())
     for plan, execute, wall in zip(*(answer["samples"][k] for k in ("plan_s", "execute_s", "wall_s")), strict=True):
         assert plan + execute == pytest.approx(wall)
@@ -648,15 +654,30 @@ DEFAULT_ENGINE = {**ENGINE, "target_partitions": 8}
 DECLARED = {
     "dataset": "d",
     "contract": "c/1",
-    "adapters": [{"name": n, "contract": c} for n, c in (("a", "c/1"), ("b", "c/1"), ("a", "c/0"))],
+    "ordered": True,
+    "float_rel_tol": None,
+    "adapters": [
+        {"name": n, "contract": c, "terminal": "stream", "requires": []} for n, c in (("a", "c/1"), ("b", "c/1"), ("a", "c/0"))
+    ],
+}
+FILE = {
+    "origin": "generated",
+    "generator_version": 1,
+    "seed": 1,
+    "rows": 1000,
+    "schema": [["id", "int64"]],
+    "physical_layout": {"format": "parquet", "files": 1, "row_group_rows": 100, "compression": "snappy", "writer": "w"},
+    "sha256": "1" * 64,
+    "content_sha256": "2" * 64,
 }
 
 
 def observation(subject, lane, block, wall, **overrides):
-    samples = {name: [wall, wall * 1.1] for name in compare.METRICS} | {"rows": [5, 5]}
+    samples = {name: [wall, wall * 1.1] for name in record.METRICS}
+    samples |= {"plan_s": [0.0, 0.0], "peak_rss_bytes": [9, 9], "rss_before_bytes": [8, 8], "rows": [5, 5]}
     return {
         "block": block,
-        "position": 0,
+        "position": record.order(["old", "new"], block).index(subject) if subject in ("old", "new") else 0,
         "lane": lane,
         "workload": "w",
         "subject": subject,
@@ -667,28 +688,80 @@ def observation(subject, lane, block, wall, **overrides):
         "setup_s": 0.001,
         "samples": samples,
         "results": [{"sha256": "e" * 64, "trials": [0, 1], "status": "valid"}],
+        "peak_rss_method": record.RESET,
+        "threads": 4,
         "other_cpu_cores": 0.0,
         **overrides,
     }
 
 
+def make_subject(label, digest):
+    """A wheel from elsewhere: nothing is known of its commit or its build."""
+    return {
+        "label": label,
+        "requested": {"kind": "wheel", "value": "x.whl"},
+        "commit": None,
+        "tag_object": None,
+        "version": "1",
+        "wheel": "x.whl",
+        "wheel_sha256": digest * 64,
+        "wheel_tags": ["any"],
+        "wheel_generator": "maturin",
+        "extension": "ltseq/ltseq_core.abi3.so",
+        "extension_sha256": digest * 64,
+        "build": None,
+        "build_note": "not built here",
+        "status": "ready",
+        "reason": None,
+        "interpreter": {"python": "3.13.0", "implementation": "CPython", "dependencies": {"pyarrow": "26.0.1"}},
+    }
+
+
+def build_here(subject, kind="commit"):
+    """Make it a revision this harness built."""
+    build = {
+        "commit": "c" * 40,
+        "tree": "d" * 40,
+        **dict.fromkeys(("rustc", "cargo", "maturin", "command"), "stated"),
+        "release_profile": {},
+        "rustflags": None,
+        "cargo_configuration": {},
+        "wheel_sha256": subject["wheel_sha256"],
+    }
+    tag = "f" * 40 if kind == "tag" else None
+    subject.update(requested={"kind": kind, "value": "v1"}, commit="c" * 40, tag_object=tag, build=build, build_note=None)
+
+
 @pytest.fixture
 def run():
     """A saved run of `old` and `new`, the latter twice as fast."""
-    interpreter = {"python": "3.13.0", "implementation": "CPython", "dependencies": {"pyarrow": "26.0.1"}}
-    subject = {"requested": {"kind": "wheel", "value": "x.whl"}, "version": "1", "commit": None, "status": "ready"}
     return {
-        "schema": compare.RUN_SCHEMA,
+        "schema": record.RUN_SCHEMA,
+        "started": "2026-12-24T20:48:14+00:00",
         "suite": {
             "id": "s",
             "version": 1,
+            "interface": api.INTERFACE_VERSION,
             "sha256": "0" * 64,
-            "datasets": {"d": {"sha256": "1" * 64, "rows": 1000}},
+            "datasets": {"d": copy.deepcopy(FILE)},
             "workloads": {"w": copy.deepcopy(DECLARED)},
         },
-        "host": {"cpu_model": "cpu", "usable_cpus": [0, 1], "os": "os", "kernel": "k"},
+        "preparation": {},
+        "requirements_sha256": "3" * 64,
+        "controller": {"python": "3.13.0"},
+        "host": {
+            "cpu_model": "cpu",
+            "cpu_flags": ["avx"],
+            "machine": "x86_64",
+            "logical_cpus": 2,
+            "usable_cpus": [0, 1],
+            "cpu_governor": "none exposed",
+            "memory_bytes": 1,
+            "os": "os",
+            "kernel": "k",
+        },
         "plan": {
-            "lanes": list(compare.LANES),
+            "lanes": list(record.LANES),
             "workloads": ["w"],
             "blocks": 2,
             "warmups": 1,
@@ -696,28 +769,34 @@ def run():
             "pin": {"target_partitions": 4, "batch_size": 8192},
             "cpus": None,
         },
-        "subjects": {
-            label: {**subject, "label": label, "wheel_sha256": digest * 64, "interpreter": copy.deepcopy(interpreter)}
-            for label, digest in (("old", "a"), ("new", "b"))
-        },
+        "subjects": {label: make_subject(label, digest) for label, digest in (("old", "a"), ("new", "b"))},
         "observations": [
             observation(label, lane, block, wall)
             for label, wall in (("old", 0.2), ("new", 0.1))
-            for lane in compare.LANES
+            for lane in record.LANES
             for block in range(2)
         ],
     }
 
 
-def diff_of(run, other=None):
-    return compare.compare(run, "old", other or run, "new", ("r", "s" if other else "r"))
+def read(run):
+    """The run as every command gets it: from the bytes of a file."""
+    return record.Run(json.dumps(run).encode())
+
+
+def diff_of(run, other=None, base="old", candidate="new"):
+    return compare.compare(read(run), base, read(other or run), candidate)
 
 
 def settle(o, **overrides):
-    """Change one observation; a status is that of its trials' results too."""
+    """Give one observation the shape of another outcome, that of its trials' results included."""
+    status = overrides.get("status")
+    if status in record.JUDGED and status != "valid":
+        o["results"] = [{**r, "status": status, "reason": overrides["reason"]} for r in o["results"]]
+    elif status is not None:
+        for name in set(o) - set(record.PLACE):
+            del o[name]
     o.update(overrides)
-    if "status" in overrides:
-        o["results"] = [{**r, "status": overrides["status"]} for r in o["results"]]
 
 
 def edit(run, label, **overrides):
@@ -729,7 +808,7 @@ def edit(run, label, **overrides):
 
 def test_a_valid_pair_has_ratios(run):
     diff = diff_of(run)
-    for lane in compare.LANES:
+    for lane in record.LANES:
         (row,) = diff["lanes"][lane]
         assert row["status"] == "comparable"
         assert row["ratios"]["wall_s"] == pytest.approx(0.5)
@@ -820,33 +899,47 @@ def test_runs_of_different_environments_have_no_ratio(run, change, reason):
     change(other)
     diff = diff_of(run, other)
     assert diff["interleaved"] is False
-    for lane in compare.LANES:
+    for lane in record.LANES:
         (row,) = diff["lanes"][lane]
         assert (row["status"], row["ratios"]) == ("environment_mismatch", None)
         assert any(r.startswith(reason) for r in row["reasons"])
 
 
-def test_a_diff_names_the_catalogs_data(run):
+def use_catalog(run):
+    """Take the run's data from the catalog; its pin."""
     dataset = PUBLIC.datasets[0]
     pin = {k: v for k, v in dataclasses.asdict(dataset).items() if k != "id"}
-    sources = [{"source_id": "january", "sha256": "5" * 64}]
-    run["suite"]["datasets"]["d"].update(catalog=pin, sources=sources)
+    described = {k: v for k, v in FILE.items() if k not in ("generator_version", "seed", "content_sha256")}
+    described |= {"origin": "catalog", "catalog": pin, "category": "public", "ordering": {"mode": "source"}}
+    source = {"source_id": "january", "revision": "1", "size_bytes": 1, "sha256": "5" * 64}
+    run["suite"]["datasets"]["d"] = {**described, "sources": [source], "row_order_digest": "6" * 64}
+    how = {"offline": True, "from_prepared_cache": True, "obtained": None, "sources_checked": ["january"]}
+    run["preparation"]["d"] = {**how, "tool_timing_s": None, "total_s": 0.1}
+    return dataset, pin
+
+
+def test_a_diff_names_the_catalogs_data(run):
+    dataset, pin = use_catalog(run)
     diff = diff_of(run)
     assert diff["datasets"]["d"] == {"sha256": "1" * 64, "catalog": pin, "sources": {"january": "5" * 64}}
     text = compare.render(diff)
     for part in (dataset.commit[:12], dataset.manifest_digest[:16], "small/original", "v0.1.0", "1" * 16, "5" * 16):
         assert part in text
-    assert compare.flatten(run)["records"][0]["dataset_provenance"] == diff["datasets"]["d"]
+    assert compare.flatten(read(run))["records"][0]["dataset_provenance"] == diff["datasets"]["d"]
 
 
 def test_data_no_compared_workload_read_is_no_mismatch(run):
     other = copy.deepcopy(run)
-    other["suite"]["datasets"]["unread"] = {"sha256": "4" * 64, "rows": 1}
-    assert diff_of(run, other)["lanes"]["equivalent"][0]["status"] == "comparable"
+    other["suite"]["datasets"]["unread"] = {**FILE, "sha256": "4" * 64}
+    other["suite"]["workloads"]["v"] = {**DECLARED, "dataset": "unread"}
+    other["plan"]["workloads"].append("v")
+    other["observations"] += [{**o, "workload": "v"} for o in other["observations"]]
+    assert [row["status"] for row in diff_of(run, other)["lanes"]["equivalent"]] == ["comparable"]
 
 
 def test_a_build_that_could_not_be_installed_is_a_mismatch(run):
     run["subjects"]["new"].update(status="environment_mismatch", reason="needs pyarrow>=999")
+    del run["subjects"]["new"]["interpreter"]
     run["observations"] = [o for o in run["observations"] if o["subject"] == "old"]
     (row,) = diff_of(run)["lanes"]["equivalent"]
     assert row["status"] == "environment_mismatch"
@@ -854,15 +947,17 @@ def test_a_build_that_could_not_be_installed_is_a_mismatch(run):
 
 
 def test_the_export_gives_a_reason_for_every_missing_metric(run):
+    for adapter in run["suite"]["workloads"]["w"]["adapters"]:
+        adapter["terminal"] = "scalar"
     for o in run["observations"]:
-        o["samples"]["first_output_s"] = [None, None]
+        o["samples"].update(first_output_s=[None, None], rows=[1, 1])
     bad = [o for o in run["observations"] if o["subject"] == "new"]
     for o in bad:
         settle(o, status="wrong_result", reason="bad")
-    records = compare.flatten(run)["records"]
+    records = compare.flatten(read(run))["records"]
     assert len(records) == 4
-    for record in records:
-        assert set(record["missing"]) == {name for name, value in record["metrics"].items() if value is None}
+    for flat in records:
+        assert set(flat["missing"]) == {name for name, value in flat["metrics"].items() if value is None}
     assert records[0]["metrics"]["wall_s"] == pytest.approx(0.21)
     assert records[-1]["metrics"]["wall_s"] is None
 
@@ -894,34 +989,54 @@ def drop_sample(o):
 BAD_RECORDS = {
     "unfinished": (lambda r, o: o.update(status="measured"), "ended as 'measured'"),
     "unknown-status": (lambda r, o: o.update(status="fine"), "ended as 'fine'"),
+    "unhashable-status": (lambda r, o: o.update(status=["valid"]), "ended as ['valid']"),
     "no-status": (lambda r, o: o.pop("status"), "ended as None"),
     "own-label": (lambda r, o: o.update(status="invalid_record"), "ended as 'invalid_record'"),
     "missing-block": (lambda r, o: r["observations"].remove(o), "block 0 was not observed"),
     "duplicate-block": (lambda r, o: r["observations"].append(copy.deepcopy(o)), "block 0 was observed 2 times"),
     "block-twice-for-another": (lambda r, o: o.update(block=1), "block 0 was not observed"),
     "extra-block": (lambda r, o: r["observations"].append({**o, "block": 2}), "block 2 is not in the plan"),
-    "no-samples": (lambda r, o: o.pop("samples"), "has no samples"),
-    "no-metric": (lambda r, o: o["samples"].pop("cpu_s"), "2 samples of cpu_s"),
+    "true-block": (lambda r, o: one_observation(r, block=1).update(block=True), "block True is not in the plan"),
+    "no-samples": (lambda r, o: o.pop("samples"), "samples is missing"),
+    "no-metric": (lambda r, o: o["samples"].pop("cpu_s"), "samples.cpu_s is missing"),
     "short-samples": (lambda r, o: drop_sample(o), "2 samples of wall_s"),
-    "null-sample": (lambda r, o: o["samples"].update(wall_s=[0.1, None]), "wall_s that is no measurement"),
-    "nan-sample": (lambda r, o: o["samples"].update(cpu_s=[0.1, float("nan")]), "cpu_s that is no measurement"),
-    "text-sample": (lambda r, o: o["samples"].update(peak_rss_bytes=["1", 2]), "peak_rss_bytes that is no"),
-    "no-setup": (lambda r, o: o.pop("setup_s"), "has no setup time"),
-    "no-contract": (lambda r, o: o.update(contract=None), "does not name its adapter and contract"),
-    "no-results": (lambda r, o: o.pop("results"), "what its trials returned"),
+    "null-sample": (lambda r, o: o["samples"].update(wall_s=[0.1, None]), "samples.wall_s[1] is None"),
+    "nan-sample": (lambda r, o: o["samples"].update(cpu_s=[0.1, float("nan")]), "samples.cpu_s[1] is nan"),
+    "text-sample": (lambda r, o: o["samples"].update(peak_rss_bytes=["1", 2]), "samples.peak_rss_bytes[0] is '1'"),
+    "huge-sample": (lambda r, o: o["samples"].update(cpu_s=[0.1, 10**400]), "samples.cpu_s[1] is 1000"),
+    "parts-of-another-time": (lambda r, o: o["samples"].update(execute_s=[9, 9]), "s in its parts"),
+    "no-first-output": (lambda r, o: o["samples"].update(first_output_s=[None, None]), "has the first output None"),
+    "late-first-output": (lambda r, o: o["samples"].update(first_output_s=[9, 9]), "after its end"),
+    "no-peak": (lambda r, o: o["samples"].update(peak_rss_bytes=[9, None]), "no peak memory in trial 1"),
+    "rows-of-another-result": (lambda r, o: o["samples"].update(rows=[5, 6]), "two numbers of rows"),
+    "no-setup": (lambda r, o: o.pop("setup_s"), "setup_s is missing"),
+    "no-contract": (lambda r, o: o.update(contract=None), "contract is None"),
+    "no-results": (lambda r, o: o.pop("results"), "results is missing"),
     "unjudged-trial": (lambda r, o: o["results"][0].update(trials=[0]), "one judged result for each trial"),
     "trial-judged-twice": (lambda r, o: o["results"][0].update(trials=[1, 1]), "one judged result for each trial"),
-    "wrong-trial": (lambda r, o: o["results"][0].update(status="wrong_result"), "not every result"),
-    "pending-subject": (lambda r, o: r["subjects"]["old"].update(status="pending"), "status is 'pending'"),
+    "wrong-trial": (lambda r, o: o["results"][0].update(status="wrong_result", reason="x"), "is valid, but the results"),
+    "two-verdicts": (
+        lambda r, o: o.update(results=[{**o["results"][0], "trials": [t]} for t in (0, 1)]),
+        "two verdicts on one result",
+    ),
+    "no-reason": (lambda r, o: (settle(o, status="execution_failure", reason="x"), o.pop("reason")), "reason is missing"),
+    "unsupported-at-the-pin": (lambda r, o: unsupport(o), "could run a at the layout asked for"),
+    "other-position": (lambda r, o: o.update(position=1), "ran in position 1"),
+    "unknown-field": (lambda r, o: o.update(spills=1), "spills is not a field of a run"),
 }
+
+
+def unsupport(o):
+    kept = {name: o[name] for name in ("adapter", "contract", "engine")}
+    settle(o, status="unsupported", reason="cannot pin", **kept)
 
 
 # One process that did not ask what the plan and the suite declare, whichever block it is.
 BAD_QUESTIONS = {
-    "no-engine": (lambda o: o.pop("engine"), "does not record its engine layout"),
+    "no-engine": (lambda o: o.pop("engine"), "engine is missing"),
     "null-engine": (lambda o: o.update(engine=None), "does not record its engine layout"),
-    "text-engine": (lambda o: o.update(engine="4"), "does not record its engine layout"),
-    "no-partitions": (lambda o: o["engine"].pop("target_partitions"), "does not record its engine layout"),
+    "text-engine": (lambda o: o.update(engine="4"), "engine is '4', not an object"),
+    "no-partitions": (lambda o: o["engine"].pop("target_partitions"), "engine.target_partitions is missing"),
     "other-partitions": (lambda o: o["engine"].update(target_partitions=77), "not at the plan's pinned"),
     "other-batch": (lambda o: o["engine"].update(batch_size=1024), "not at the plan's pinned"),
     "other-default": (lambda o: o["engine"].update(default_batch_size=1), "differ in adapter or engine"),
@@ -929,7 +1044,7 @@ BAD_QUESTIONS = {
     "undeclared-contract": (lambda o: o.update(contract="c/9"), "ran a for c/9, which the suite does not"),
     "undeclared-adapter": (lambda o: o.update(adapter="z"), "ran z for c/1, which the suite does not"),
     "other-adapter": (lambda o: o.update(adapter="b"), "differ in adapter or engine"),
-    "no-support": (lambda o: o.update(status="unsupported"), "differ in support"),
+    "no-support": (lambda o: settle(o, status="unsupported", reason="no api"), "differ in support"),
 }
 
 
@@ -955,9 +1070,9 @@ def test_a_record_that_is_not_whole_gives_no_ratio_metric_or_baseline(run, tmp_p
     assert (row["status"], row["ratios"]) == ("invalid_record", None)
     assert any(reason in r for r in row["reasons"])
     assert "suppressed" in compare.render(diff)
-    record = next(r for r in compare.flatten(run)["records"] if (r["subject"], r["lane"]) == ("old", "equivalent"))
-    assert record["status"] == "invalid_record"
-    assert all(value is None for value in record["metrics"].values())
+    flat = next(r for r in compare.flatten(read(run))["records"] if (r["subject"], r["lane"]) == ("old", "equivalent"))
+    assert flat["status"] == "invalid_record"
+    assert all(value is None for value in flat["metrics"].values())
     with pytest.raises(subjects.InvalidInput, match="invalid_record"):
         baselines.save(tmp_path, "main", saved(run, tmp_path / "1.json"), "old", reason="x", replace=False)
     # The other build's record is whole.
@@ -976,7 +1091,7 @@ def test_every_process_of_a_build_off_the_pin_is_no_side(run):
     "change, reason",
     [
         (lambda o: o["engine"].update(target_partitions=4), "not at the build's default"),
-        (lambda o: o["engine"].pop("default_batch_size"), "does not record its engine layout"),
+        (lambda o: o["engine"].pop("default_batch_size"), "engine.default_batch_size is missing"),
         (lambda o: o.update(engine=None), "differ in adapter or engine"),
         (lambda o: o.update(adapter="b"), "differ in adapter or engine"),
         (lambda o: o.update(contract="c/9"), "which the suite does not declare"),
@@ -1008,23 +1123,308 @@ def test_the_defaults_lane_holds_every_process_to_one_default(run, change, reaso
         lambda r: r["plan"].update(workloads=["w", "unknown"]),
         lambda r: r.pop("observations"),
         lambda r: r["observations"][0].update(subject="another"),
-        lambda r: r["observations"][0].update(workload="another"),
-        lambda r: r["observations"][0].pop("lane"),
+        lambda r: r["observations"][0].pop("subject"),
+        lambda r: r["observations"].append("text"),
+        lambda r: r["plan"].update(lanes=["equivalent"] * 2),
+        lambda r: r["plan"].update(cpus=[1]),
+        lambda r: r["plan"].update(blocks=True),
+        lambda r: r["suite"].update(interface=0),
+        lambda r: r["suite"]["datasets"].update(unread=copy.deepcopy(FILE)),
+        lambda r: r["suite"]["datasets"]["d"].update(origin="copied"),
+        lambda r: r["preparation"].update(d={}),
+        lambda r: r["host"].update(memory_bytes=float("inf")),
+        lambda r: r.update(started="yesterday"),
+        lambda r: r.update(note="added"),
     ],
     ids=[
         "no-pin", "empty-pin", "part-of-a-pin", "null-pin", "no-contract", "stray-contract", "no-adapters",
-        "no-blocks", "no-trials", "lane", "workload", "no-observations", "stray-subject", "stray-workload", "no-lane",
+        "no-blocks", "no-trials", "lane", "workload", "no-observations", "stray-subject", "no-subject", "no-object",
+        "lane-twice", "other-cpus", "true-blocks", "interface", "unread-data", "origin", "preparation", "infinite", "started", "unknown",
     ],
 )
 def test_a_run_that_contradicts_its_plan_is_refused(run, tmp_path, change):
     change(run)
-    path = str(saved(run, tmp_path / "run.json"))
+    assert_no_command_reads(run, tmp_path)
+
+
+def assert_no_command_reads(run, tmp_path):
+    path, root = str(saved(run, tmp_path / "run.json")), tmp_path / "root"
     assert cli.main(["compare", path, "--base", "old", "--candidate", "new"]) == 2
     assert cli.main(["export", path]) == 2
     assert cli.main(["run", "--like", path, "--out", str(tmp_path / "again")]) == 2
-    save = ["baseline", "save", "main", path, "--subject", "old", "--reason", "x", "--root", str(tmp_path / "root")]
-    assert cli.main(save) == 2
-    assert not (tmp_path / "root").exists()
+    assert cli.main(["baseline", "save", "main", path, "--subject", "old", "--reason", "x", "--root", str(root)]) == 2
+    assert not root.exists()
+
+
+# The kinds of subject, each as a change to a wheel from elsewhere.
+KINDS = {
+    "wheel": lambda s: None,
+    "wheel-sha256": lambda s: s.update(requested={"kind": "wheel-sha256", "value": s["wheel_sha256"]}),
+    "commit": build_here,
+    "tag": lambda s: build_here(s, "tag"),
+    "known-wheel": lambda s: (requested := s["requested"], build_here(s), s.update(requested=requested)),
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("measured", [True, False])
+def test_no_command_reads_a_subject_that_lacks_part_of_its_identity(run, tmp_path, kind, measured):
+    """Each field in turn, of every kind of subject, whether it was measured or could not be installed."""
+    subject = run["subjects"]["old"]
+    KINDS[kind](subject)
+    if not measured:
+        subject.update(status="environment_mismatch", reason="why")
+        del subject["interpreter"]
+        run["observations"] = [o for o in run["observations"] if o["subject"] != "old"]
+    whole = compare.identity(read(run).subject("old"))
+    assert whole["commit"] == (None if kind.startswith("wheel") else "c" * 40)
+    for name in list(subject):
+        kept = subject.pop(name)
+        assert_no_command_reads(run, tmp_path)
+        values = [{"malformed": 1}]
+        # A wheel need not say these. Everything else that is known has to be.
+        values += [None] if kept is not None and name not in ("wheel_tags", "wheel_generator") else []
+        for value in values:
+            subject[name] = value
+            assert_no_command_reads(run, tmp_path)
+        subject[name] = kept
+    read(run)
+
+
+def test_runs_without_build_identities_are_not_one_build(run, tmp_path):
+    """Two absent digests used to be equal, which made two revisions the same build."""
+    for subject in run["subjects"].values():
+        for name in ("wheel_sha256", "extension_sha256", "version", "commit"):
+            del subject[name]
+    assert_no_command_reads(run, tmp_path)
+
+
+CONTRADICTIONS = {
+    "another-label": lambda s: s.update(label="new"),
+    "another-commit": lambda s: s.update(commit="9" * 40),
+    "another-wheel-built": lambda s: s["build"].update(wheel_sha256="9" * 64),
+    "no-build": lambda s: s.update(build=None),
+    "note-on-a-build": lambda s: s.update(build_note="not built here"),
+    "tag-of-a-commit": lambda s: s.update(tag_object="f" * 40),
+    "commit-of-a-wheel": lambda s: s.update(make_subject("old", "a"), commit="c" * 40),
+    "wheel-without-a-note": lambda s: s.update(make_subject("old", "a"), build_note=None),
+    "another-file-asked-for": lambda s: s.update(make_subject("old", "a"), wheel="y.whl"),
+    "another-digest-asked-for": lambda s: s.update(
+        make_subject("old", "a"), requested={"kind": "wheel-sha256", "value": "9" * 64}
+    ),
+    "short-digest": lambda s: s.update(make_subject("old", "a"), wheel_sha256="a" * 63),
+    "one-digest-of-two-wheels": lambda s: s.update(make_subject("old", "b"), extension_sha256="a" * 64),
+    "unknown-kind": lambda s: s["requested"].update(kind="branch"),
+    "unhashable-kind": lambda s: s["requested"].update(kind=[]),
+    "unfinished": lambda s: s.update(status="pending"),
+    "ready-with-a-reason": lambda s: s.update(reason="why"),
+    "not-installed-but-ran": lambda s: s.update(status="environment_mismatch", reason="why"),
+}
+
+
+@pytest.mark.parametrize("change", CONTRADICTIONS.values(), ids=CONTRADICTIONS)
+def test_a_subject_that_contradicts_itself_is_refused(run, tmp_path, change):
+    build_here(run["subjects"]["old"])
+    read(run)
+    change(run["subjects"]["old"])
+    assert_no_command_reads(run, tmp_path)
+
+
+def test_a_wheel_of_unknown_commit_is_compared_by_its_digest(run):
+    diff = diff_of(run)
+    assert (diff["base"]["commit"], diff["same_build"]) == (None, False)
+    assert diff["lanes"]["equivalent"][0]["status"] == "comparable"
+    run["subjects"]["new"] = make_subject("new", "a")
+    assert diff_of(run)["same_build"] is True
+    # Another run that says something else about the same wheel.
+    other = copy.deepcopy(run)
+    for subject in other["subjects"].values():
+        subject["version"] = "2"
+    with pytest.raises(record.IncompatibleRun, match="disagree about what the wheel"):
+        diff_of(run, other)
+
+
+def test_what_neither_run_could_record_is_not_equal(run):
+    run["host"]["cpu_model"] = None
+    assert diff_of(run)["lanes"]["equivalent"][0]["status"] == "comparable"  # One run, one host.
+    other = {**run, "started": "2026-12-25T00:00:00+00:00"}
+    row = diff_of(run, other)["lanes"]["equivalent"][0]
+    assert (row["status"], row["ratios"]) == ("environment_mismatch", None)
+    assert row["reasons"] == ["host.cpu_model is not recorded for both"]
+
+
+def test_a_build_whose_every_process_died_is_a_failure_and_no_mismatch(run):
+    edit(run, "new", status="execution_failure", reason="the process ended with -11: ")
+    del run["subjects"]["new"]["interpreter"]
+    assert diff_of(run)["lanes"]["equivalent"][0]["status"] == "execution_failure"
+
+
+def test_only_checked_runs_are_taken(run):
+    whole = read(run)
+    for use in (
+        lambda: compare.compare(run, "old", whole, "new"),
+        lambda: compare.compare(whole, "old", run, "new"),
+        lambda: compare.flatten(run),
+        lambda: compare.side(run, "old", "equivalent", "w"),
+    ):
+        with pytest.raises(AttributeError):
+            use()
+    twice = json.dumps(run).replace('"version": "1"', '"version": "0", "version": "1"', 1)
+    for data in (b"", b"[]", b"{}", b"\xff", twice.encode()):
+        with pytest.raises(record.IncompatibleRun):
+            record.Run(data)
+
+
+# --- One subject's defects are its own ---
+
+
+def spoil_every_block(run):
+    edit(run, "third", samples={})
+
+
+THIRDS = {
+    "no-samples": lambda r: one_observation(r, "third").pop("samples"),
+    "no-wall": lambda r: one_observation(r, "third")["samples"].pop("wall_s"),
+    "every-block": spoil_every_block,
+    "not-observed": lambda r: r["observations"].remove(one_observation(r, "third")),
+    "no-status": lambda r: one_observation(r, "third").pop("status"),
+    "text-block": lambda r: one_observation(r, "third").update(block=["x"]),
+    "off-the-pin": lambda r: one_observation(r, "third")["engine"].update(batch_size=1),
+    "no-lane": lambda r: one_observation(r, "third").pop("lane"),
+    "stray-workload": lambda r: one_observation(r, "third").update(workload="another"),
+}
+
+
+@pytest.fixture
+def three(run):
+    """The run with a third subject between the measurements of the other two."""
+    run["subjects"]["third"] = make_subject("third", "c")
+    run["observations"] += [observation("third", lane, block, 0.4) for lane in record.LANES for block in range(2)]
+    for o in run["observations"]:
+        o["position"] = record.order(list(run["subjects"]), o["block"]).index(o["subject"])
+    return run
+
+
+@pytest.mark.parametrize("change", THIRDS.values(), ids=THIRDS)
+def test_a_third_subjects_defect_is_not_the_pairs(three, tmp_path, change):
+    before = diff_of(three)
+    assert before["lanes"]["equivalent"][0]["block_wall_ratios"]["n"] == 2
+    change(three)
+    after = diff_of(three)
+    for diff in (before, after):
+        for name in ("base", "candidate"):
+            del diff[name]["run_sha256"]
+    assert after == before
+    for base, candidate in (("old", "third"), ("third", "new")):
+        diff = diff_of(three, base=base, candidate=candidate)
+        row = diff["lanes"]["equivalent"][0]
+        assert (row["status"], row["ratios"], "block_wall_ratios" in row) == ("invalid_record", None, False)
+        assert "suppressed" in compare.render(diff)
+    states = {(r["subject"], r["status"]) for r in compare.flatten(read(three))["records"] if r["lane"] == "equivalent"}
+    assert states == {("old", "valid"), ("new", "valid"), ("third", "invalid_record")}
+    path = saved(three, tmp_path / "1.json")
+    baselines.save(tmp_path, "main", path, "old", reason="x", replace=False)
+    with pytest.raises(subjects.InvalidInput, match="invalid_record"):
+        baselines.save(tmp_path, "main", path, "third", reason="x", replace=True)
+
+
+def test_an_observation_nobody_can_place_spoils_its_whole_subject(three):
+    three["observations"].append({**one_observation(three, "third"), "workload": "another"})
+    lanes = diff_of(three, candidate="third")["lanes"]
+    assert [lanes[lane][0]["status"] for lane in record.LANES] == ["invalid_record"] * 2
+
+
+def test_the_committed_pair_survives_a_damaged_repetition():
+    run = json.loads((BENCHMARKS / "crossver" / "results" / "revisions" / "run.json").read_text())
+    before = diff_of(run, base="v0.1.0", candidate="main")["lanes"]
+    o = next(o for o in run["observations"] if (o["subject"], o["lane"]) == ("v0.1.0-again", "equivalent"))
+    assert o["workload"] == "filter_project"
+    del o["samples"]
+    assert diff_of(run, base="v0.1.0", candidate="main")["lanes"] == before
+    row = diff_of(run, base="v0.1.0", candidate="v0.1.0-again")["lanes"]["equivalent"][0]
+    assert (row["workload"], row["status"], row["ratios"]) == ("filter_project", "invalid_record", None)
+
+
+# --- The harness's own output ---
+
+
+@pytest.fixture
+def execute(run, tmp_path, monkeypatch):
+    """``runner.execute`` on two wheels, with stand-ins for the environments, the data and the processes.
+
+    ``answer`` may change what each measured process says.
+    """
+    data = tmp_path / "data"
+    data.write_bytes(b"rows")
+    described = {**FILE, "sha256": subjects.sha256_file(data)}
+    workload = dataclasses.replace(SMALL[0], dataset="d", ordered=True)
+    suite = dataclasses.replace(SUITE, workloads=(workload,))
+    ran = {"adapter": workload.adapters[0].name, "contract": workload.contract}
+    calls = []
+
+    def start(answer=lambda response: None, frame=lambda subject: None):
+        def call(self, python, script, request):
+            calls.append(script)
+            if script == "reference.py":
+                return {"verdicts": [["valid", None]] * len(request["results"])}
+            made = observation("a", "equivalent" if request["pin"] else "defaults", 0, 0.1, status="measured", **ran)
+            made["results"] = [{"sha256": "e" * 64, "trials": [0, 1]}]
+            made["interpreter"] = {"python": "3.13.0", "implementation": "CPython", "dependencies": {"numpy": "1"}}
+            response = {k: v for k, v in made.items() if k not in record.PLACE or k == "status"}
+            answer(response)
+            return response
+
+        monkeypatch.setattr(runner, "load_suite", lambda name: suite)
+        monkeypatch.setattr(runner, "environment", lambda store, wheel: Path("python"))
+        monkeypatch.setattr(runner, "prepare", lambda *args: ({"d": data}, {"d": described}, {}))
+        monkeypatch.setattr(runner.Session, "call", call)
+        measured = [{**make_subject(label, digest), "files": {}} for label, digest in (("a", "a"), ("b", "b"))]
+        for subject in measured:
+            del subject["interpreter"]
+            frame(subject)
+        plan = {**run["plan"], "workloads": [workload.name]}
+        store = subjects.Store(tmp_path / "store")
+        return runner.execute("foundation", measured, plan, store, tmp_path / "repo", 9, lambda message: None)
+
+    return start, calls, tmp_path / "store" / "refused"
+
+
+def test_the_harness_makes_a_run_it_can_read(execute, tmp_path):
+    start, _, refused = execute
+    made = start()
+    runner.save(made, tmp_path / "run.json")
+    assert baselines.read_run(tmp_path / "run.json").sha256 == made.sha256
+    assert compare.compare(made, "a", made, "b")["lanes"]["equivalent"][0]["status"] == "comparable"
+    assert not refused.exists()
+
+
+@pytest.mark.parametrize("name", [n for n in record.MEASURED if n not in record.PLACE])
+def test_a_field_the_worker_stops_writing_fails_the_run(execute, name):
+    start, calls, _ = execute
+    with pytest.raises(record.IncompatibleRun, match=f"{name} is missing"):
+        start(answer=lambda response: response.pop(name))
+    assert calls == ["worker.py"]  # The first process is enough.
+
+
+def test_a_build_that_contradicts_itself_is_kept_but_is_no_run(execute):
+    start, calls, refused = execute
+    with pytest.raises(record.IncompatibleRun, match="differ in adapter or engine.*its record is"):
+        start(answer=lambda response: response["engine"].update(default_batch_size=len(calls)))
+    (kept,) = refused.iterdir()
+    assert len(json.loads(kept.read_text())["observations"]) == 8
+
+
+def test_a_field_the_worker_starts_writing_needs_a_definition(execute):
+    with pytest.raises(record.IncompatibleRun, match="spills is not a field"):
+        execute[0](answer=lambda response: response.update(spills=0))
+
+
+def test_an_incomplete_identity_fails_before_anything_is_measured(execute):
+    start, calls, refused = execute
+    with pytest.raises(record.IncompatibleRun, match="subjects.a.extension_sha256 is missing"):
+        start(frame=lambda subject: subject.pop("extension_sha256"))
+    assert calls == []
+    assert not refused.exists()
 
 
 class InProcess:
@@ -1078,9 +1478,10 @@ def test_one_wrong_trial_suppresses_the_ratio_and_the_baseline(run, small_input,
 
     run["plan"].update(trials=5, blocks=1, lanes=["equivalent"])
     contract = SUITE.workload("group_sum_10k").contract
-    run["suite"]["workloads"]["w"].update(contract=contract, adapters=[{"name": "fake", "contract": contract}])
+    adapter = {"name": "fake", "contract": contract, "terminal": "stream", "requires": []}
+    run["suite"]["workloads"]["w"].update(contract=contract, adapters=[adapter])
     run["observations"] = [
-        {**observation(label, "equivalent", 0, 0.1), **{k: v for k, v in source.items() if k != "workload"}}
+        {**observation(label, "equivalent", 0, 0.1), **{k: v for k, v in source.items() if k not in ("workload", "export")}}
         for label, source in (("old", measured_sums(small_input, tmp_path, ())), ("new", o))
     ]
     (row,) = diff_of(run)["lanes"]["equivalent"]
@@ -1111,10 +1512,11 @@ def test_a_baseline_is_replaced_and_never_edited(run, tmp_path):
     baselines.save(root, "main", first, "old", reason="first", replace=False)
     with pytest.raises(subjects.InvalidInput, match="--replace"):
         baselines.save(root, "main", first, "new", reason="again", replace=False)
-    run["started"] = "later"
+    run["started"] = later = "2027-01-01T00:00:00+00:00"
     second = baselines.save(root, "main", saved(run, tmp_path / "2.json"), "new", reason="release", replace=True)
-    loaded, digest, label = baselines.load(root, "main")
-    assert (loaded["started"], digest, label) == ("later", second["run_sha256"], "new")
+    loaded, label = baselines.load(root, "main")
+    digest = loaded.sha256
+    assert (loaded["started"], digest, label) == (later, second["run_sha256"], "new")
     entries = baselines.history(root, "main")
     assert [e["reason"] for e in entries] == ["first", "release"]
     assert (root / "main" / f"{entries[0]['run_sha256']}.json").read_bytes() == first.read_bytes()
@@ -1138,7 +1540,7 @@ def test_a_diff_is_reproduced_from_its_runs(run, tmp_path, capsys):
     assert cli.main([*command, "--out", str(tmp_path / "diff")]) == 0
     assert (tmp_path / "diff.md").read_text() in capsys.readouterr().out
     assert cli.main([*command, "--check", str(tmp_path / "diff.json")]) == 0
-    path.write_text(json.dumps({**run, "started": "edited"}))
+    path.write_text(json.dumps({**run, "started": "2027-01-01T00:00:00+00:00"}))
     assert cli.main([*command, "--check", str(tmp_path / "diff.json")]) == 1
 
 
@@ -1153,60 +1555,99 @@ def test_unusable_inputs_exit_2(run, tmp_path):
 RESULTS = sorted((BENCHMARKS / "crossver" / "results").glob("*/run.json"))
 
 
-# What a process records and no status depends on. A field that is not here has to be checked.
-INFORMATIVE = {
-    ("position",),
-    ("peak_rss_method",),
-    ("threads",),
-    ("other_cpu_cores",),
-    ("samples", "rss_before_bytes"),
+# One workload of each committed run by what became of it, so that every form of a record is here.
+EXAMPLES = [
+    ("revisions", "pattern_count_10k"),  # tags and a commit; one result unverified
+    ("public-data", "zone_totals_small"),  # the catalog's data; several results of one process
+    ("broken-inputs", "filter_project_10k"),  # wheels, one not installed; a wrong result
+    ("broken-inputs", "group_sum_10k"),  # a failure
+    ("broken-inputs", "session_count_10k"),  # an unsupported workload
+]
+# Objects in which cargo or the catalog decides what else there is, and those whose names are data.
+OPEN = (".build.release_profile.", ".build.cargo_configuration.", ".ordering.", ".physical_layout.")
+NAMED = (".dependencies.", ".tool_timing_s.")
+# What a failed process did not get to say, and a build that was never measured.
+MAY_LACK = {"observations.*.traceback", "observations.*.engine", "subjects.*"}
+MAY_BE_NULL = {
+    "subjects.*.wheel_tags",
+    "subjects.*.wheel_generator",
+    "suite.workloads.*.float_rel_tol",
+    *(f"host.{name}" for name in ("cpu_model", "cpu_flags", "logical_cpus", "usable_cpus", "cpu_governor")),
+    *(f"preparation.*.{name}" for name in ("obtained", "tool_timing_s")),
+    "observations.*.engine",  # in the defaults lane
+    "observations.*.threads",
+    "observations.*.other_cpu_cores",
+    "observations.*.samples.rss_before_bytes.*",
 }
 
 
-def fields(value, path=()):
-    """The path of every field of an observation, those of nested records included."""
-    for key, inner in value.items() if isinstance(value, dict) else enumerate(value):
-        if isinstance(value, dict):
-            yield (*path, key)
-        if isinstance(inner, dict) or isinstance(inner, list) and inner and isinstance(inner[0], dict):
-            yield from fields(inner, (*path, key))
+def example(name, workload):
+    """A committed run cut to one workload and one block."""
+    run = json.loads((BENCHMARKS / "crossver" / "results" / name / "run.json").read_text())
+    run["plan"].update(workloads=[workload], blocks=1)
+    declared = run["suite"]["workloads"][workload]
+    run["suite"]["workloads"] = {workload: declared}
+    for part in (run["suite"]["datasets"], run["preparation"]):
+        for other in part.keys() - {declared["dataset"]}:
+            del part[other]
+    run["observations"] = [o for o in run["observations"] if (o["workload"], o["block"]) == (workload, 0)]
+    return run
 
 
-def accepted(run, o):
-    """Whether a run is read and the side the observation belonged to is valid."""
+def places(value, path=()):
+    """Every place of a record: ``(container, key, path)``, with the names that are data as ``*``."""
+    named = path[-1:] in (("subjects",), ("workloads",), ("datasets",), ("preparation",))
+    for key in list(value) if isinstance(value, dict) else range(len(value)):
+        where = (*path, "*" if named or isinstance(value, list) else key)
+        yield value, key, ".".join(where)
+        if isinstance(value[key], (dict, list)):
+            yield from places(value[key], where)
+
+
+def is_whole(run):
     try:
-        compare.check_run(run)
-    except compare.IncompatibleRun:
+        read(run).require_whole()
+    except record.IncompatibleRun:
         return False
-    return compare.side(run, o["subject"], o["lane"], o["workload"])["status"] == "valid"
+    return True
 
 
-def with_only(run, o):
-    """The run without the observations of other sides, and the place of ``o`` in it."""
-    key = [o[k] for k in ("subject", "lane", "workload")]
-    kept = [p for p in run["observations"] if [p[k] for k in ("subject", "lane", "workload")] == key]
-    return {**run, "observations": kept}, next(i for i, p in enumerate(kept) if p is o)
+def defined(paths, *elsewhere):
+    """Those of the paths that this harness defines."""
+    ours = {f".physical_layout.{name}" for name in record.PHYSICAL_LAYOUT} | {".ordering.mode"}
+    return {p for p in paths if p.endswith(tuple(ours)) or not any(part in p for part in elsewhere)}
 
 
-@pytest.mark.parametrize("lane", compare.LANES)
-def test_every_recorded_field_is_checked_or_said_to_be_informative(lane):
-    """Fields come from a real record, so one the worker adds later fails here until it is classified."""
-    run = json.loads((BENCHMARKS / "crossver" / "results" / "revisions" / "run.json").read_text())
-    last = run["plan"]["blocks"] - 1
-    o = next(o for o in run["observations"] if (o["lane"], o["block"], o["status"]) == (lane, last, "valid"))
-    small, index = with_only(run, o)
-    assert accepted(small, o)
-    ignored = set()
-    for path in fields(o):
-        broken = copy.deepcopy(o)
-        inner = broken
-        for key in path[:-1]:
-            inner = inner[key]
-        del inner[path[-1]]
-        observations = [*small["observations"][:index], broken, *small["observations"][index + 1 :]]
-        if accepted({**small, "observations": observations}, o):
-            ignored.add(path)
-    assert ignored == INFORMATIVE
+@pytest.mark.parametrize("name, workload", EXAMPLES, ids=lambda v: v)
+def test_every_field_of_a_real_record_is_required_and_has_a_type(name, workload):
+    """Fields come from real records, not from a list, so one added anywhere is checked here without being named."""
+    run = example(name, workload)
+    assert is_whole(run)
+    lacking, malformed, null = set(), set(), set()
+    seen = {}
+    for container, key, path in places(run):
+        # Each kind of place a few times: subjects and observations differ in form, samples do not.
+        if seen.setdefault(path, 0) >= 8:
+            continue
+        seen[path] += 1
+        kept = container[key]
+        if isinstance(container, dict):
+            names = list(container.items())
+            del container[key]
+            lacking |= {path} if is_whole(run) else set()
+            container.clear()
+            container.update(names)
+        container[key] = {"malformed": []}
+        malformed |= {path} if is_whole(run) else set()
+        if kept is not None:
+            container[key] = None
+            null |= {path} if is_whole(run) else set()
+        container[key] = kept
+    assert is_whole(run)
+    assert defined(lacking, *OPEN, *NAMED) <= MAY_LACK
+    # A path that ends in an open object accepts any object there.
+    assert {p for p in defined(malformed, *OPEN) if f".{p}.".endswith(OPEN) is False} == set()
+    assert defined(null, *OPEN) <= MAY_BE_NULL
 
 
 @pytest.mark.parametrize("path", RESULTS, ids=lambda p: p.parent.name)
@@ -1214,19 +1655,25 @@ def test_no_committed_process_can_leave_the_pin_or_the_contract(path):
     run = json.loads(path.read_text())
     judged = [o for o in run["observations"] if (o["lane"], o["status"]) == ("equivalent", "valid")]
     assert judged
-    for o in judged:
-        small, index = with_only(run, o)
-        if not accepted(small, o):
-            continue  # Another block of it failed.
-        for change in (
-            {"engine": None},
-            {"engine": {**o["engine"], "target_partitions": 77}},
-            {"engine": {**o["engine"], "batch_size": 77}},
-            {"contract": "another/1"},
-            {"adapter": "another"},
-        ):
-            observations = [*small["observations"][:index], {**o, **change}, *small["observations"][index + 1 :]]
-            assert not accepted({**small, "observations": observations}, o), (o["block"], o["workload"], change)
+    changes = (
+        lambda o: {"engine": None},
+        lambda o: {"engine": {**o["engine"], "target_partitions": 77}},
+        lambda o: {"engine": {**o["engine"], "batch_size": 77}},
+        lambda o: {"contract": "another/1"},
+        lambda o: {"adapter": "another"},
+    )
+    for change in changes:
+        # All at once: each process is one side's, and every side has to notice.
+        broken = {id(o): {**o, **change(o)} for o in judged}
+        read_back = read({**run, "observations": [broken.get(id(o), o) for o in run["observations"]]})
+        for o in judged:
+            defects = read_back.defects(o["subject"], o["lane"], o["workload"])
+            assert any(d.startswith(f"block {o['block']} ") for d in defects), (o["block"], o["workload"])
+
+
+@pytest.mark.parametrize("path", RESULTS, ids=lambda p: p.parent.name)
+def test_the_committed_runs_are_whole(path):
+    record.Run(path.read_bytes()).require_whole()
 
 
 @pytest.mark.parametrize("path", RESULTS, ids=lambda p: p.parent.name)

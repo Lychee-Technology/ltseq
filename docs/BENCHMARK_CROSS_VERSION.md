@@ -198,11 +198,9 @@ figures across them.
 | `wrong_result` | The result of at least one trial differs from the independent answer | no |
 | `execution_failure` | The process raised, crashed or ran out of time | no |
 | `environment_mismatch` | A build could not be installed or was not the one imported, or two runs differ in host, dependencies, data, suite, warm-ups, trials or the layout they pin | no |
-| `invalid_record` | The saved run is not whole for this workload: a block is missing, repeated or not in the plan, a process has no final outcome, or a judged one lacks samples or a verdict for a trial. Or a judged process did not run what was asked: its adapter or contract is not one the suite declares for the workload and lane, its engine layout is missing or is not the plan's pin (the build's own default in the defaults lane), or it differs from the other processes of its build, which includes one that found the workload unsupported | no |
+| `invalid_record` | What the run holds of this build for this workload is not whole; see [What a saved run must hold](#what-a-saved-run-must-hold) | no |
 
-Every judged process is held to the plan and the suite on its own, before
-anything is summarized. `compare`, `export` and `baseline save` share that one
-check. A build that cannot report its layout can only be in the defaults lane.
+A build that cannot report its layout can only be in the defaults lane.
 
 One bad process is enough to suppress a workload's ratios. A difference in
 compiler is not a mismatch, since it belongs to the build; the report shows
@@ -210,9 +208,52 @@ each side's.
 
 An input that names no usable build (an unknown revision, a damaged wheel) or
 data that is not the pinned data stops the command with exit status 2 before
-anything is measured. So does a saved run of another schema version, or one
-whose observations do not belong to its plan, or that lacks the pinned layout or
-the declared contracts they are checked against.
+anything is measured. So does a saved run that is not whole.
+
+## What a saved run must hold
+
+`crossver/record.py` defines the whole of `run.json` in one place: every field of
+the suite, data, host, plan, subjects and observations, its type, and when it may
+be `null`. `compare`, `export`, `baseline`, a stored baseline and `run --like` all
+read a run through it, once, and there is no way to give them an unchecked one. A
+field without a definition is refused too, so one that is added has to be defined.
+
+What a subject must record depends on how it was asked for and on whether it
+could be installed. Every one has its version and the digests of its wheel and
+extension. A revision has its commit and build record, which must agree with
+them. A wheel from elsewhere has `null` for both, with a note. A subject whose
+processes answered has its interpreter and dependencies.
+
+There are two outcomes:
+
+- **The run is refused**, with exit status 2, if anything but its observations is
+  missing, malformed or contradicts the rest, or if an observation is of no
+  subject in the run.
+- **One subject's observations are not whole.** Only what uses them is an
+  `invalid_record`; the other subjects still compare. This is so when a block is
+  missing, repeated or not in the plan, when a process has no final outcome or
+  lacks a field of the outcome it has, and when its samples, results and verdicts
+  do not fit each other. It is also so when a process did not run what was asked:
+  its adapter or contract is not one the suite declares for the workload and
+  lane, its engine layout is not the plan's pin (the build's own default in the
+  defaults lane), or it differs from the other processes of its build. An
+  observation that names no lane or workload of the plan spoils its whole subject.
+
+A value that is `null` in both of two runs is not taken as equal: if neither could
+find out its CPU model, they are not known to share one, and the comparison is an
+`environment_mismatch`. "Same build" means that both wheels have the same digest.
+
+`run` holds its own output to the same definition: the suite, data, host, plan and
+subjects before the first measured process, each process as it ends, and the
+whole at the end. So a field the harness stops writing fails in the run that
+drops it. A record that fails only at the end, such as that of a build whose
+processes contradict each other, is kept under `refused` in the store and is not
+a run.
+
+**The limit of this.** An accepted run is complete, well formed and consistent with
+its own plan and suite. It is not protected against someone who edits it into a
+different run that is also complete and consistent: `run.json` is neither signed
+nor sealed. Only a saved baseline is checked against the digest it was saved with.
 
 ## Baselines
 

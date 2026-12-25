@@ -9,26 +9,22 @@ and leaves the old run in place.
 from __future__ import annotations
 
 import datetime
-import hashlib
 import json
 import re
 from pathlib import Path
 from typing import Any
 
-from .compare import EQUIVALENT, VALID, check_run, identity, side, subject_of
+from .compare import identity, side
+from .record import EQUIVALENT, VALID, Run
 from .subjects import InvalidInput, write_json
 
 
-def read_run(path: Path) -> tuple[dict[str, Any], str]:
-    """A run and the digest of its file."""
+def read_run(path: Path) -> Run:
+    """The run in a file, checked."""
     try:
-        data = path.read_bytes()
-        run = json.loads(data)
-    except (OSError, ValueError) as error:
+        return Run(path.read_bytes())
+    except OSError as error:
         raise InvalidInput(f"{path} is not a readable run: {error}") from error
-    if not isinstance(run, dict):
-        raise InvalidInput(f"{path} is not a run")
-    return run, hashlib.sha256(data).hexdigest()
 
 
 def _directory(root: Path, name: str) -> Path:
@@ -44,9 +40,8 @@ def history(root: Path, name: str) -> list[dict[str, Any]]:
 
 def save(root: Path, name: str, run_path: Path, label: str, *, reason: str, replace: bool) -> dict[str, Any]:
     """Make a subject of a run the current baseline of ``name``."""
-    run, digest = read_run(run_path)
-    check_run(run)
-    subject = subject_of(run, label)
+    run = read_run(run_path)
+    subject = run.subject(label)
     if EQUIVALENT not in run["plan"]["lanes"]:
         raise InvalidInput("a baseline needs the equivalent-contract lane")
     for workload in run["plan"]["workloads"]:
@@ -56,13 +51,13 @@ def save(root: Path, name: str, run_path: Path, label: str, *, reason: str, repl
     entries = history(root, name)
     if entries and not replace:
         raise InvalidInput(f"the baseline {name} exists; pass --replace with a reason to supersede it")
-    kept = _directory(root, name) / f"{digest}.json"
+    kept = _directory(root, name) / f"{run.sha256}.json"
     if not kept.exists():
         kept.parent.mkdir(parents=True, exist_ok=True)
-        kept.write_bytes(run_path.read_bytes())
+        kept.write_bytes(run.data)
         kept.chmod(0o444)
     entry = {
-        "run_sha256": digest,
+        "run_sha256": run.sha256,
         "subject": label,
         "build": identity(subject),
         "reason": reason,
@@ -72,13 +67,13 @@ def save(root: Path, name: str, run_path: Path, label: str, *, reason: str, repl
     return entry
 
 
-def load(root: Path, name: str) -> tuple[dict[str, Any], str, str]:
-    """The current run of a baseline, its digest and its subject, refusing an edited file."""
+def load(root: Path, name: str) -> tuple[Run, str]:
+    """The current run of a baseline and its subject, refusing an edited file."""
     entries = history(root, name)
     if not entries:
         raise InvalidInput(f"there is no baseline {name} under {root}")
     current = entries[-1]
-    run, digest = read_run(_directory(root, name) / f"{current['run_sha256']}.json")
-    if digest != current["run_sha256"]:
-        raise InvalidInput(f"the baseline {name} was edited: its run is {digest}, not {current['run_sha256']}")
-    return run, digest, current["subject"]
+    run = read_run(_directory(root, name) / f"{current['run_sha256']}.json")
+    if run.sha256 != current["run_sha256"]:
+        raise InvalidInput(f"the baseline {name} was edited: its run is {run.sha256}, not {current['run_sha256']}")
+    return run, current["subject"]

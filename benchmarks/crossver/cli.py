@@ -29,9 +29,9 @@ if __package__ in (None, ""):
     here = str(Path(__file__).resolve().parent)
     sys.path[:] = [entry for entry in sys.path if entry != here]
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from crossver import baselines, compare, runner, subjects
+    from crossver import baselines, compare, record, runner, subjects
 else:
-    from . import baselines, compare, runner, subjects
+    from . import baselines, compare, record, runner, subjects
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -73,7 +73,7 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
     if args.cpus and not hasattr(os, "sched_setaffinity"):
         raise subjects.InvalidInput("--cpus needs CPU affinity, which this platform lacks")
     return {
-        "lanes": args.lane or list(compare.LANES),
+        "lanes": list(dict.fromkeys(args.lane or record.LANES)),
         "workloads": names,
         "blocks": args.blocks,
         "warmups": args.warmups,
@@ -87,8 +87,7 @@ def run(args: argparse.Namespace) -> int:
     store = subjects.Store(args.store)
     texts = args.subject or []
     if args.like:
-        before, _ = baselines.read_run(args.like)
-        compare.check_run(before)
+        before = baselines.read_run(args.like)
         suite, plan = before["suite"]["id"], before["plan"]
         texts = [
             f"{label}=commit:{s['commit']}" if s["commit"] else f"{label}=wheel-sha256:{s['wheel_sha256']}"
@@ -107,24 +106,23 @@ def run(args: argparse.Namespace) -> int:
     result = runner.execute(suite, resolved, plan, store, args.repo, args.timeout, log, data)
     runner.save(result, out)
     log(f"run: {out}")
-    saved, digest = baselines.read_run(out)
     for candidate in labels[1:]:
-        diff = compare.compare(saved, labels[0], saved, candidate, (digest, digest))
+        diff = compare.compare(result, labels[0], result, candidate)
         write_diff(diff, args.out / f"diff-{candidate}")
         print(compare.render(diff))
     return 0
 
 
 def compare_runs(args: argparse.Namespace) -> int:
-    candidate_run, candidate_digest = baselines.read_run(args.run)
+    candidate_run = baselines.read_run(args.run)
     if args.baseline:
-        base_run, base_digest, base = baselines.load(args.root or args.store / "baselines", args.baseline)
+        base_run, base = baselines.load(args.root or args.store / "baselines", args.baseline)
     elif args.base:
-        base_run, base_digest = baselines.read_run(args.base_run or args.run)
+        base_run = baselines.read_run(args.base_run) if args.base_run else candidate_run
         base = args.base
     else:
         raise subjects.InvalidInput("name the base with --base or --baseline")
-    diff = compare.compare(base_run, base, candidate_run, args.candidate, (base_digest, candidate_digest))
+    diff = compare.compare(base_run, base, candidate_run, args.candidate)
     if args.check:
         same = json.loads(args.check.read_text()) == diff
         print(f"{args.check} {'is' if same else 'is NOT'} what these runs give")
@@ -146,8 +144,7 @@ def baseline(args: argparse.Namespace) -> int:
 
 
 def export(args: argparse.Namespace) -> int:
-    saved, digest = baselines.read_run(args.run)
-    print(json.dumps({**compare.flatten(saved), "run_sha256": digest}, indent=1))
+    print(json.dumps(compare.flatten(baselines.read_run(args.run)), indent=1))
     return 0
 
 
@@ -175,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     given.add_argument("--subject", action="append", metavar="LABEL=KIND:VALUE", help="commit:, tag:, wheel: or wheel-sha256:")
     given.add_argument("--like", type=Path, metavar="RUN", help="measure a saved run's builds again with its plan")
     p.add_argument("--workload", action="append", metavar="GLOB")
-    p.add_argument("--lane", action="append", choices=compare.LANES)
+    p.add_argument("--lane", action="append", choices=record.LANES)
     p.add_argument("--blocks", type=positive, default=4, help="repetitions of the whole schedule")
     p.add_argument("--warmups", type=positive, default=2, help="untimed executions in each process")
     p.add_argument("--trials", type=positive, default=5, help="timed executions in each process")
@@ -226,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
     args.store = args.store.expanduser()
     try:
         return args.action_of(args)
-    except (subjects.InvalidInput, compare.IncompatibleRun) as error:
+    except (subjects.InvalidInput, record.IncompatibleRun) as error:
         log(f"error: {error}")
         return 2
 

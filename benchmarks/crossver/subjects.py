@@ -94,6 +94,8 @@ def read_wheel(path: Path) -> dict[str, Any]:
         raise InvalidInput(f"{path.name} is not a readable wheel: {error}") from error
     if metadata["Name"] != "ltseq":
         raise InvalidInput(f"{path.name} is the distribution {metadata['Name']}, not ltseq")
+    if not metadata["Version"]:
+        raise InvalidInput(f"{path.name} states no version")
     for name, digest in digests.items():
         if name == f"{info}/RECORD":
             continue

@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from . import api, catalog, host
-from .compare import EQUIVALENT, RUN_SCHEMA, VALID
-from .subjects import REQUIREMENTS, EnvironmentMismatch, InvalidInput, Store, environment, sha256_file, write_json
+from .record import EQUIVALENT, RUN_SCHEMA, VALID, IncompatibleRun, Run, check_answer, check_frame, order
+from .subjects import REQUIREMENTS, EnvironmentMismatch, InvalidInput, Store, environment, sha256_file
 from .worker import export_path
 
 HERE = Path(__file__).resolve().parent
@@ -45,12 +45,6 @@ def stage(name: str, directory: Path) -> str:
         target.write_bytes(data)
         digest.update(f"{relative}\0{len(data)}\0".encode() + data)
     return digest.hexdigest()
-
-
-def order(labels: list[str], block: int) -> list[str]:
-    """The subjects rotated by one place each block, so that none is always first."""
-    shift = block % len(labels)
-    return labels[shift:] + labels[:shift]
 
 
 def schedule(plan: dict[str, Any], labels: list[str]) -> Iterator[tuple[int, str, str, int, str]]:
@@ -199,8 +193,12 @@ def execute(
     timeout: float,
     log: Callable[[str], None],
     data: DataOptions = DataOptions(),
-) -> dict[str, Any]:
-    """Run the plan and return the run, ready to be saved."""
+) -> Run:
+    """Run the plan and return the run, ready to be saved.
+
+    Everything known before the first measured process is checked before it,
+    each process when it ends, and the whole once the results are judged.
+    """
     suite = load_suite(suite_name)
     session = Session(suite_name, store, repo, timeout)
     try:
@@ -218,8 +216,26 @@ def execute(
 
         by_label = {s["label"]: s for s in subjects}
         observations: list[dict[str, Any]] = []
-        block_done = -1
+
+        def record() -> dict[str, Any]:
+            run = {
+                "schema": RUN_SCHEMA,
+                "started": started.isoformat(timespec="seconds"),
+                "suite": {**api.describe(suite, descriptions), "sha256": session.suite_sha256},
+                "preparation": preparation,
+                "requirements_sha256": sha256_file(REQUIREMENTS),
+                "controller": {"python": sys.version.split()[0]},
+                "host": host.describe(plan["cpus"]),
+                "plan": plan,
+                "subjects": {s["label"]: {k: v for k, v in s.items() if k != "files"} for s in subjects},
+                "observations": observations,
+            }
+            # Paths can be anywhere a message or a cargo configuration is.
+            return json.loads(session.scrub(json.dumps(run)))
+
         started = datetime.datetime.now(datetime.UTC)
+        check_frame(record())
+        block_done = -1
         for block, name, lane, position, label in schedule(plan, list(by_label)):
             if block != block_done:
                 log(f"block {block + 1} of {plan['blocks']}")
@@ -248,6 +264,7 @@ def execute(
             if interpreter is not None:
                 subject["interpreter"] = interpreter
             where = {"block": block, "position": position, "lane": lane, "workload": name, "subject": label}
+            check_answer({**where, **answer})  # Now, and not after hours of measuring.
             observations.append({**where, **answer, "export": str(export)})
         validate(session, reference, files, [o for o in observations if o["status"] == "measured"])
         for dataset_id, path in files.items():
@@ -255,25 +272,34 @@ def execute(
                 raise InvalidInput(f"{dataset_id} changed during the run")
         for observation in observations:
             del observation["export"]
-        run = {
-            "schema": RUN_SCHEMA,
-            "started": started.isoformat(timespec="seconds"),
-            "suite": {**api.describe(suite, descriptions), "sha256": session.suite_sha256},
-            "preparation": preparation,
-            "requirements_sha256": sha256_file(REQUIREMENTS),
-            "controller": {"python": sys.version.split()[0]},
-            "host": host.describe(plan["cpus"]),
-            "plan": plan,
-            "subjects": {s["label"]: {k: v for k, v in s.items() if k != "files"} for s in subjects},
-            "observations": observations,
-        }
-        # Paths can be anywhere a message or a cargo configuration is.
-        return json.loads(session.scrub(json.dumps(run)))
+        return finish(record(), store)
     finally:
         session.close()
 
 
-def save(run: dict[str, Any], path: Path) -> None:
+def finish(record: dict[str, Any], store: Store) -> Run:
+    """The harness's own output as a run, held to what every reader holds it to.
+
+    A record that is not whole here is a defect of the harness, or a build whose
+    processes contradict each other. It is kept for whoever looks into it, but
+    not as a run.
+    """
+    data = (json.dumps(record) + "\n").encode()
+    try:
+        run = Run(data)
+        run.require_whole()
+    except IncompatibleRun as error:
+        kept = store.root / "refused" / f"{hashlib.sha256(data).hexdigest()}.json"
+        kept.parent.mkdir(exist_ok=True)
+        kept.write_bytes(data)
+        raise IncompatibleRun(f"{error}. It was measured but is no run; its record is {kept}") from error
+    return run
+
+
+def save(run: Run, path: Path) -> None:
     if path.exists():
         raise InvalidInput(f"{path} exists; a run is never overwritten")
-    write_json(path, run, indent=None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f"{path.name}.partial")
+    partial.write_bytes(run.data)
+    partial.replace(path)
