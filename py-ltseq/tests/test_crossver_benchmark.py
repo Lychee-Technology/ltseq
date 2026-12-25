@@ -740,7 +740,7 @@ def test_a_valid_pair_has_ratios(run):
     assert "0.500" in text
 
 
-@pytest.mark.parametrize("status", ["execution_failure", "wrong_result", "unsupported", "unverified"])
+@pytest.mark.parametrize("status", ["execution_failure", "wrong_result", "unverified"])
 @pytest.mark.parametrize("label", ["old", "new"])
 def test_an_invalid_side_suppresses_every_ratio(run, status, label):
     # One bad block is enough: the others ran the same build.
@@ -750,6 +750,13 @@ def test_an_invalid_side_suppresses_every_ratio(run, status, label):
     assert (row["status"], row["ratios"]) == (status, None)
     assert "why" in row["reasons"][0]
     assert "suppressed" in compare.render(diff_of(run))
+
+
+def test_a_build_without_the_api_is_unsupported_and_still_a_baseline(run, tmp_path):
+    edit(run, "new", status="unsupported", reason="no api")
+    (row,) = diff_of(run)["lanes"]["equivalent"]
+    assert (row["status"], row["ratios"], row["reasons"]) == ("unsupported", None, ["candidate: no api"])
+    baselines.save(tmp_path, "main", saved(run, tmp_path / "run.json"), "new", reason="x", replace=False)
 
 
 def test_the_worst_problem_names_the_row(run):
@@ -922,6 +929,7 @@ BAD_QUESTIONS = {
     "undeclared-contract": (lambda o: o.update(contract="c/9"), "ran a for c/9, which the suite does not"),
     "undeclared-adapter": (lambda o: o.update(adapter="z"), "ran z for c/1, which the suite does not"),
     "other-adapter": (lambda o: o.update(adapter="b"), "differ in adapter or engine"),
+    "no-support": (lambda o: o.update(status="unsupported"), "differ in support"),
 }
 
 

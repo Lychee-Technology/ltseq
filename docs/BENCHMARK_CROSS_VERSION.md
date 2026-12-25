@@ -198,7 +198,7 @@ figures across them.
 | `wrong_result` | The result of at least one trial differs from the independent answer | no |
 | `execution_failure` | The process raised, crashed or ran out of time | no |
 | `environment_mismatch` | A build could not be installed or was not the one imported, or two runs differ in host, dependencies, data, suite, warm-ups, trials or the layout they pin | no |
-| `invalid_record` | The saved run is not whole for this workload: a block is missing, repeated or not in the plan, a process has no final outcome, or a judged one lacks samples or a verdict for a trial. Or a judged process did not run what was asked: its adapter or contract is not one the suite declares for the workload and lane, its engine layout is missing or is not the plan's pin (the build's own default in the defaults lane), or it differs from the other processes of its build | no |
+| `invalid_record` | The saved run is not whole for this workload: a block is missing, repeated or not in the plan, a process has no final outcome, or a judged one lacks samples or a verdict for a trial. Or a judged process did not run what was asked: its adapter or contract is not one the suite declares for the workload and lane, its engine layout is missing or is not the plan's pin (the build's own default in the defaults lane), or it differs from the other processes of its build, which includes one that found the workload unsupported | no |
 
 Every judged process is held to the plan and the suite on its own, before
 anything is summarized. `compare`, `export` and `baseline save` share that one

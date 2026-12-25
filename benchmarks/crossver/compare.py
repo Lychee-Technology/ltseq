@@ -189,6 +189,8 @@ def record_problems(run: dict[str, Any], label: str, observations: list[dict[str
     ran = _distinct([o.get("adapter"), o.get("engine")] for o in observations if o.get("status") in SUMMARIZED)
     if len(ran) > 1:
         found.append(f"its processes differ in adapter or engine: {' against '.join(f'{a} at {e}' for a, e in ran)}")
+    if ran and (without := [o.get("block") for o in observations if o.get("status") == "unsupported"]):
+        found.append(f"its processes differ in support: a result was judged, but not in blocks {without}")
     return found
 
 
