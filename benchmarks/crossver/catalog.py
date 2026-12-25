@@ -8,10 +8,13 @@ Everything else follows from those two and is checked in this order:
    catalog's own snapshot index states.
 2. A prepared file already in the cache is used only if its bytes have the
    digest the manifest states. Nothing else is needed, so this works offline.
-3. Without one, the pinned commit's own tool makes it, in the environment that
-   commit locks (the file's bytes depend on the pyarrow that writes them), and
-   the result is checked in the same way.
-4. Upstream source files in the cache must have the manifest's digests too.
+3. Without one, the pinned commit's own tool downloads the released file or
+   makes it from the upstream files, in the environment that commit locks (the
+   bytes depend on the program that writes them), and the result is checked in
+   the same way.
+4. Upstream source files in the cache must have the manifest's digests too. They
+   need not be there: a downloaded release leaves none, and then only the
+   manifest vouches for them.
 
 A mismatch stops the command before anything is measured. Nothing is repaired
 or replaced. The cache has the layout of the catalog's manifest contract
@@ -142,19 +145,36 @@ def tool(store: Store, repository: Path, commit: str, offline: bool) -> tuple[Pa
     return root / "bin" / "python", source
 
 
+def read_report(output: str) -> dict[str, Any]:
+    """The JSON object that ends the tool's output, or an empty one.
+
+    The tool of snapshot v0.1.0 lets DuckDB draw its progress bar on the same
+    stream before the report, once a query takes a few seconds.
+    """
+    start = output.find("{")
+    while start >= 0:
+        try:
+            return json.loads(output[start:])
+        except ValueError:
+            start = output.find("{", start + 1)
+    return {}
+
+
 def materialize(python: Path, source: Path, cache: Path, dataset: CatalogDataset, offline: bool) -> dict[str, Any]:
-    """Have the catalog's tool fetch and prepare the profile; its report."""
+    """Have the catalog's tool download or prepare the profile; its report."""
     command = [python, "-m", "ltseq_datasets.cli", "materialize", dataset.dataset, "--json"]
     command += ["--snapshot", dataset.snapshot, "--profile", dataset.profile, "--catalog-root", source]
     command += ["--expected-manifest-digest", dataset.manifest_digest, "--cache-dir", cache]
     command += ["--offline"] if offline else []
     environment = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
     environment |= {"PYTHONPATH": str(source / "src"), "PYTHONSAFEPATH": "1", "PYTHONDONTWRITEBYTECODE": "1"}
-    done = subprocess.run(command, capture_output=True, text=True, check=False, env=environment)
-    try:
-        report = json.loads(done.stdout)
-    except ValueError:
-        report = {}
+    done = subprocess.run(
+        command, capture_output=True, encoding="utf-8", errors="replace", check=False, env=environment
+    )
+    report = read_report(done.stdout)
+    if not report:
+        output = (done.stderr.strip() or done.stdout.strip())[-2000:]
+        raise InvalidInput(f"{dataset.id}: the catalog's tool ended with {done.returncode} and no report: {output}")
     if done.returncode or report.get("status") != "ok":
         reason = report.get("message") or done.stderr.strip()[-2000:]
         raise InvalidInput(f"{dataset.id}: the catalog's tool refused: {report.get('reason_code')}: {reason}")
@@ -177,7 +197,8 @@ def describe(dataset: CatalogDataset, manifest: dict[str, Any]) -> dict[str, Any
             **manifest["physical_layout"],
             "files": 1,
             "row_group_rows": profile["row_group_size"],
-            "writer": f"pyarrow {manifest['tool_versions']['pyarrow']}",
+            # The manifest names the tools, not which of them wrote the file.
+            "writer": ", ".join(f"{tool} {version}" for tool, version in sorted(manifest["tool_versions"].items())),
         },
         "sha256": variant["file_sha256"],
         "row_order_digest": variant["row_order_digest"],
@@ -215,7 +236,9 @@ def prepare(
     return path, description, {
         "offline": offline,
         "from_prepared_cache": replayed,
-        # The prepared file's digest stands for the sources where the cache no longer has them.
+        # How the tool got the file: "release_asset", "rebuilt_from_source" or "mixed".
+        "obtained": report.get("materialization_mode"),
+        # The upstream files whose bytes were checked here. For any other, the manifest's word is all there is.
         "sources_checked": checked,
         "tool_timing_s": report.get("timing_seconds"),
         "total_s": time.perf_counter() - started,

@@ -352,8 +352,8 @@ def _data(name: str, d: dict[str, Any]) -> str:
     if c := d["catalog"]:
         sources = ", ".join(f"`{digest[:16]}`" for digest in d["sources"].values())
         text += (
-            f", {c['dataset']} {c['snapshot']}, {c['profile']}/{c['variant']}, from sources {sources}; "
-            f"catalog commit `{c['commit'][:12]}`, manifest `{c['manifest_digest'][:16]}`"
+            f", {c['dataset']} {c['snapshot']}, {c['profile']}/{c['variant']}; "
+            f"catalog commit `{c['commit'][:12]}`, manifest `{c['manifest_digest'][:16]}`, which states the sources {sources}"
         )
     return text
 

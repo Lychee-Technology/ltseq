@@ -12,7 +12,7 @@
     "terms_url": "https://www.nyc.gov/home/terms-of-use.page",
     "attribution": "Data provided by the New York City Taxi and Limousine Commission (TLC), collected by authorized TPEP technology providers.",
     "disclaimer": "The trip data was not created by the TLC, and TLC makes no representations as to the accuracy of these data.",
-    "redistribution_allowed": false,
+    "redistribution_allowed": true,
     "access_mode": "anonymous_https",
     "retrieved_at": "2026-12-24T20:18:00Z"
   },
@@ -33,17 +33,17 @@
     {
       "name": "VendorID",
       "arrow_type": "int64",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "tpep_pickup_datetime",
       "arrow_type": "timestamp[us]",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "tpep_dropoff_datetime",
       "arrow_type": "timestamp[us]",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "passenger_count",
@@ -53,7 +53,7 @@
     {
       "name": "trip_distance",
       "arrow_type": "double",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "RatecodeID",
@@ -68,52 +68,52 @@
     {
       "name": "PULocationID",
       "arrow_type": "int64",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "DOLocationID",
       "arrow_type": "int64",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "payment_type",
       "arrow_type": "int64",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "fare_amount",
       "arrow_type": "double",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "extra",
       "arrow_type": "double",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "mta_tax",
       "arrow_type": "double",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "tip_amount",
       "arrow_type": "double",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "tolls_amount",
       "arrow_type": "double",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "improvement_surcharge",
       "arrow_type": "double",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "total_amount",
       "arrow_type": "double",
-      "nullable": true
+      "nullable": false
     },
     {
       "name": "congestion_surcharge",
@@ -156,10 +156,10 @@
           },
           "row_count": 100000,
           "row_groups": 7,
-          "size_bytes": 2088205,
-          "file_sha256": "b407ac8d44e9fcb705dfe1b8969b0f6fb67f14873955debc87fbbe52f101d384",
-          "row_order_digest": "96778d938162d52602b4ee3696164be01333858f1af4a87c0f619076a797a347",
-          "row_multiset_digest": "e0f9f56fe21eb4d4606b43110f7e0bde7a79b6414f1b6675f6ff65a2e92e6cab",
+          "size_bytes": 1841197,
+          "file_sha256": "9243c3ef7ae2e94e65019887a6403cee074c6e448007303032d90dfd4fafdf87",
+          "row_order_digest": "079f6b1c7011d6b735ea57a29fcb08995b83163c855f40de35deceff31834aee",
+          "row_multiset_digest": "188d1d1772097065e83e9653edbe7cea1a4a34387656c9b2430916015d79fa3f",
           "boundary_stats": {
             "key_column": "PULocationID",
             "row_count": 100000,
@@ -169,7 +169,8 @@
             "avg_run_length": 1.034543,
             "max_run_length": 5,
             "boundary_density": 0.96661
-          }
+          },
+          "release_asset_url": "https://github.com/Lychee-Technology/ltseq-benchmark-datasets/releases/download/v0.1.0/nyc_tlc_yellow_2023_01_small_original.parquet"
         },
         "ordered": {
           "filename": "nyc_tlc_yellow_2023_01_small_ordered.parquet",
@@ -210,10 +211,10 @@
           },
           "row_count": 100000,
           "row_groups": 7,
-          "size_bytes": 2123799,
-          "file_sha256": "badef3ba4ed8e53a3b836a790d1c906996aaf05c3d0a516bf0da082eec269b67",
-          "row_order_digest": "ce75d7cf3deb1bb42b7450bd115861c67f529c4fcabad32bcd01991dd361b3d2",
-          "row_multiset_digest": "e0f9f56fe21eb4d4606b43110f7e0bde7a79b6414f1b6675f6ff65a2e92e6cab",
+          "size_bytes": 1831864,
+          "file_sha256": "7f6999028124406fb6c8669d8394847b41d5fdcafd3fb5911c8a4fee39493df0",
+          "row_order_digest": "b26122b4f5386c4f79e7642607c6f321397a802ab746c57fcb3d4b6d0c06aedc",
+          "row_multiset_digest": "188d1d1772097065e83e9653edbe7cea1a4a34387656c9b2430916015d79fa3f",
           "boundary_stats": {
             "key_column": "PULocationID",
             "row_count": 100000,
@@ -223,9 +224,12 @@
             "avg_run_length": 454.545455,
             "max_run_length": 5225,
             "boundary_density": 0.0022
-          }
+          },
+          "release_asset_url": "https://github.com/Lychee-Technology/ltseq-benchmark-datasets/releases/download/v0.1.0/nyc_tlc_yellow_2023_01_small_ordered.parquet"
         }
-      }
+      },
+      "tier": "D",
+      "distribution": "release_asset"
     },
     "large": {
       "description": "Full Jan 2023 Yellow Taxi month (3,066,766 rows).",
@@ -246,10 +250,10 @@
           },
           "row_count": 3066766,
           "row_groups": 47,
-          "size_bytes": 50239072,
-          "file_sha256": "21cf82c1333805c88333605ab2be0569ff61f4bab2c2be8062acc11f567228a8",
-          "row_order_digest": "33f4de33ae6693a62a7fad045a4bdb872bbd44bd18606c2d37bba98fa8de2d6a",
-          "row_multiset_digest": "b7e8364caf92a5f4e45ab7e001631aa4609ef0c4639bb8b1dd1bd89a31157a6f",
+          "size_bytes": 51088609,
+          "file_sha256": "88d6d0d7a1491ac82463e5256d2f118985fb91d4633d4f96a2ea0987b6b3fad1",
+          "row_order_digest": "42ff0d0d6fcfe63d0b082f325318d5c8d4dedb03f9ee5009f2cb9f2944a9f4ea",
+          "row_multiset_digest": "635f66e1465a8e07ee54595f3b13fa3a33d719116b4248873f4073232a11e274",
           "boundary_stats": {
             "key_column": "PULocationID",
             "row_count": 3066766,
@@ -259,7 +263,8 @@
             "avg_run_length": 1.072043,
             "max_run_length": 18,
             "boundary_density": 0.9327982637
-          }
+          },
+          "release_asset_url": "https://github.com/Lychee-Technology/ltseq-benchmark-datasets/releases/download/v0.1.0/nyc_tlc_yellow_2023_01_large_original.parquet"
         },
         "ordered": {
           "filename": "nyc_tlc_yellow_2023_01_large_ordered.parquet",
@@ -300,10 +305,10 @@
           },
           "row_count": 3066766,
           "row_groups": 47,
-          "size_bytes": 57318433,
-          "file_sha256": "e0c2aa3737f75023bc5b8bb20bede7b141839b409eed6784466a2e025f446619",
-          "row_order_digest": "a7ebf56887484b3dc8ce2b8f2d96af1f65824e2d5d6612820bc71da3471302e6",
-          "row_multiset_digest": "b7e8364caf92a5f4e45ab7e001631aa4609ef0c4639bb8b1dd1bd89a31157a6f",
+          "size_bytes": 41164103,
+          "file_sha256": "3a6baba762a1d20e32bc4093a4c4af5bde779410d9c04e6159b66b94d2e1208a",
+          "row_order_digest": "fd4bd37fc74ebcb497cc29c86f2d10da87c1173a6d24455d30ba37ce56032d8f",
+          "row_multiset_digest": "635f66e1465a8e07ee54595f3b13fa3a33d719116b4248873f4073232a11e274",
           "boundary_stats": {
             "key_column": "PULocationID",
             "row_count": 3066766,
@@ -313,14 +318,17 @@
             "avg_run_length": 11932.941634,
             "max_run_length": 160030,
             "boundary_density": 8.38016e-05
-          }
+          },
+          "release_asset_url": "https://github.com/Lychee-Technology/ltseq-benchmark-datasets/releases/download/v0.1.0/nyc_tlc_yellow_2023_01_large_ordered.parquet"
         }
-      }
+      },
+      "tier": "D",
+      "distribution": "release_asset"
     }
   },
   "tool_versions": {
     "catalog_package": "0.1.0",
     "python": "3.13.18",
-    "pyarrow": "27.0.0"
+    "duckdb": "2.0.1"
   }
 }

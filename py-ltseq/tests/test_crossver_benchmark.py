@@ -364,10 +364,15 @@ def test_suites_that_could_be_misread_are_refused():
 
 REAL_MANIFESTS = Path(__file__).parent / "fixtures" / "dataset_catalog"
 SOURCE, PREPARED = b"upstream bytes", b"UPSTREAM BYTES"
-# Stands for the catalog's own tool: the same command line, cache layout, JSON
-# report and exit statuses. It "downloads" from a file beside it.
+# What snapshot v0.1.0's tool prints before its report when a query takes seconds.
+PROGRESS = "\n 48% \u2595\u2588\u2588\u258f (~2 seconds remaining)    \n100% \u2595\u2588\u2588\u2588\u258f (00:00:04.20 elapsed)     \n"
+# Stands for the catalog's own tool: the same command line, cache layout, output
+# and exit statuses. It "downloads" from the files beside it: the prepared one if
+# the catalog has released it, and else the upstream one.
 TOOL = """
 import argparse, json, pathlib, sys
+sys.stdout.reconfigure(encoding="utf-8")
+print(PROGRESS)
 p = argparse.ArgumentParser()
 p.add_argument("command", choices=["materialize"])
 p.add_argument("dataset")
@@ -380,7 +385,8 @@ root, cache = pathlib.Path(a.catalog_root), pathlib.Path(a.cache_dir)
 manifest = json.loads((root / "manifests/snapshots" / a.snapshot / (a.dataset + ".json")).read_text())
 (source,) = manifest["sources"]
 raw = cache / "raw" / source["sha256"][:2] / source["sha256"] / source["filename"]
-if not raw.exists():
+released = root / "released"
+if not raw.exists() and not (released.exists() and not a.offline):
     if a.offline:
         print(json.dumps({"status": "missing_data", "reason_code": "CACHE_MISSING_OFFLINE", "message": "no source"}))
         sys.exit(2)
@@ -389,16 +395,17 @@ if not raw.exists():
 for name, variant in manifest["profiles"][a.profile]["variants"].items():
     out = cache / "prepared" / a.snapshot / a.dataset / a.expected_manifest_digest[:16] / a.profile / name
     out.mkdir(parents=True)
-    (out / variant["filename"]).write_bytes(raw.read_bytes().upper())
-print(json.dumps({"status": "ok", "timing_seconds": {"fetch": 0.5}}))
-"""
+    (out / variant["filename"]).write_bytes(released.read_bytes() if released.exists() else raw.read_bytes().upper())
+mode = "release_asset" if released.exists() else "rebuilt_from_source"
+print(json.dumps({"status": "ok", "materialization_mode": mode, "timing_seconds": {"fetch": 0.5}}, indent=2))
+""".replace("PROGRESS", ascii(PROGRESS))
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def commit_catalog(repo, manifest, *, index_digest=None):
+def commit_catalog(repo, manifest, *, index_digest=None, **more):
     """Commit a catalog of one dataset and return its pin."""
     root, git = repo
     digest = catalog.canonical_digest(manifest)
@@ -409,6 +416,7 @@ def commit_catalog(repo, manifest, *, index_digest=None):
         "src/ltseq_datasets/__init__.py": "",
         "src/ltseq_datasets/cli.py": TOOL,
         "upstream": SOURCE.decode(),
+        **more,
     }
     for name, text in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -470,6 +478,7 @@ def test_the_public_suite_pins_the_catalogs_real_manifest(repo):
         assert described["catalog"]["snapshot"] == "v0.1.0"
         assert len(described["sha256"]) == 64
         assert ["PULocationID", "int64"] in described["schema"]
+        assert described["physical_layout"]["writer"] == "catalog_package 0.1.0, duckdb 2.0.1, python 3.13.18"
 
 
 def test_a_catalog_dataset_is_prepared_once_and_then_read_offline(repo, manifest, prepare, tmp_path, monkeypatch):
@@ -482,6 +491,7 @@ def test_a_catalog_dataset_is_prepared_once_and_then_read_offline(repo, manifest
     assert (described["catalog"]["snapshot"], described["catalog"]["profile"]) == ("v1", "small")
     assert (described["sources"][0]["sha256"], described["sha256"]) == (sha(SOURCE), sha(PREPARED))
     assert (how["from_prepared_cache"], how["tool_timing_s"]) == (False, {"fetch": 0.5})
+    assert (how["obtained"], how["sources_checked"]) == ("rebuilt_from_source", ["yellow_tripdata_2023_01"])
 
     # Now neither the catalog, its tool nor the network is there.
     repo[0].rename(tmp_path / "gone")
@@ -489,9 +499,36 @@ def test_a_catalog_dataset_is_prepared_once_and_then_read_offline(repo, manifest
     again, same, how = prepare(dataset, offline=True)
     assert (again, same) == (path, described)
     assert (how["from_prepared_cache"], how["sources_checked"]) == (True, ["yellow_tripdata_2023_01"])
+    assert how["obtained"] is None
     # A cache without the upstream file still has a verified prepared one.
     only(tmp_path / "cache" / "raw", "*").unlink()
     assert prepare(dataset, offline=True)[2]["sources_checked"] == []
+
+
+def test_a_released_file_is_checked_and_its_sources_are_not_claimed(repo, manifest, prepare, tmp_path):
+    path, _, how = prepare(commit_catalog(repo, manifest, released=PREPARED.decode()))
+    assert path.read_bytes() == PREPARED
+    assert (how["obtained"], how["sources_checked"]) == ("release_asset", [])
+    assert not (tmp_path / "cache" / "raw").exists()
+
+
+def test_a_released_file_of_other_bytes_is_refused(repo, manifest, prepare):
+    with pytest.raises(subjects.InvalidInput, match="the prepared file in the cache"):
+        prepare(commit_catalog(repo, manifest, released="other bytes"))
+
+
+@pytest.mark.parametrize("before", ["", PROGRESS, "{progress} {\n"])
+def test_the_tools_report_is_found_after_its_progress_bar(before):
+    report = {"status": "ok", "variants": {"ordered": {"boundary_stats": {}}}}
+    for indent in (None, 2):
+        assert catalog.read_report(before + json.dumps(report, indent=indent) + "\n") == report
+    assert catalog.read_report(before) == {}
+
+
+def test_a_tool_that_dies_without_a_report_is_refused(repo, manifest, prepare):
+    dataset = commit_catalog(repo, manifest, **{"src/ltseq_datasets/cli.py": "print('{', flush=True)\nraise SystemExit(7)\n"})
+    with pytest.raises(subjects.InvalidInput, match="ended with 7 and no report"):
+        prepare(dataset)
 
 
 def test_offline_use_names_what_is_missing(repo, manifest, prepare):
@@ -547,7 +584,7 @@ def test_a_tool_whose_output_is_not_the_manifests_is_refused(repo, manifest, pre
 
 
 def test_a_suite_pins_a_commit_and_not_a_name():
-    for change in ({"commit": "v0.1.0"}, {"commit": "dbf96da"}, {"manifest_digest": "abf03211"}):
+    for change in ({"commit": "v0.1.0"}, {"commit": "9aaaeba"}, {"manifest_digest": "b94e09c8"}):
         dataset = dataclasses.replace(PUBLIC.datasets[0], **change)
         with pytest.raises(api.SuiteError, match="full commit SHA"):
             api.check_suite(dataclasses.replace(PUBLIC, datasets=(dataset, *PUBLIC.datasets[1:])))

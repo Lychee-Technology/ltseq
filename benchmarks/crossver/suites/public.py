@@ -20,12 +20,12 @@ def taxi(profile: str, variant: str) -> CatalogDataset:
     return CatalogDataset(
         id=f"taxi-{profile}-{variant}",
         repository="https://github.com/Lychee-Technology/ltseq-benchmark-datasets.git",
-        commit="dbf96da95ef1b040a42f047a4c7f2851de717cb6",
+        commit="9aaaeba4717dbabde67416efc0062de1c9bd22b1",
         snapshot="v0.1.0",
         dataset="nyc_tlc_yellow_2023",
         profile=profile,
         variant=variant,
-        manifest_digest="abf03211273ba2f4442128bfe25683c275a222c96241bfe227af281a83bc900b",
+        manifest_digest="b94e09c8dc2f6593a427ab02d783fc472a6b6c173fa3f93182123f8e96913786",
     )
 
 
