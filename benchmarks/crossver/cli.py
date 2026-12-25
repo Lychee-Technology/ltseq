@@ -60,9 +60,24 @@ def parse_cpus(text: str) -> list[int]:
     return sorted(cpus)
 
 
+def new_diff_files(stem: Path) -> tuple[Path, Path]:
+    """The two files of a diff, neither of which may exist.
+
+    Any existing file is refused, not only this command's inputs: it can be a
+    run or a saved baseline under any name, path or link, and nothing else
+    holds a run's observations.
+    """
+    files = stem.with_name(stem.name + ".json"), stem.with_name(stem.name + ".md")
+    for path in files:
+        if os.path.lexists(path):
+            raise subjects.InvalidInput(f"{path} exists; a diff never overwrites a file")
+    return files
+
+
 def write_diff(diff: dict[str, Any], stem: Path) -> None:
-    subjects.write_json(stem.with_name(stem.name + ".json"), diff)
-    stem.with_name(stem.name + ".md").write_text(compare.render(diff))
+    as_json, as_markdown = new_diff_files(stem)
+    subjects.write_json(as_json, diff)
+    as_markdown.write_text(compare.render(diff))
 
 
 def make_plan(args: argparse.Namespace) -> dict[str, Any]:
@@ -102,6 +117,8 @@ def run(args: argparse.Namespace) -> int:
     labels = [s["label"] for s in resolved]
     if not labels or len(set(labels)) != len(labels):
         raise subjects.InvalidInput("give at least one --subject, each with a label of its own")
+    for candidate in labels[1:]:
+        new_diff_files(args.out / f"diff-{candidate}")  # Before the measurement, not after it.
     data = runner.DataOptions(args.catalog, args.dataset_cache, args.offline)
     result = runner.execute(suite, resolved, plan, store, args.repo, args.timeout, log, data)
     runner.save(result, out)
@@ -183,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dataset-cache", type=Path, default=default_dataset_cache(), help="the dataset catalog's cache")
     p.add_argument("--offline", action="store_true", help="fetch no catalog commit, source file or preparation tool")
     p.add_argument("--timeout", type=float, default=600, help="seconds one process may take")
-    p.add_argument("--out", type=Path, required=True, help="a directory without a run.json")
+    p.add_argument("--out", type=Path, required=True, help="a directory without a run.json or these diffs")
     p.set_defaults(action_of=run)
 
     p = commands.add_parser("compare", help="diff two subjects of saved runs")
@@ -193,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--base-run", type=Path)
     p.add_argument("--baseline", help="a saved baseline")
     p.add_argument("--root", type=Path, help="where baselines are (default: in the store)")
-    p.add_argument("--out", type=Path, help="write OUT.json and OUT.md")
+    p.add_argument("--out", type=Path, help="write OUT.json and OUT.md, neither of which may exist")
     p.add_argument("--check", type=Path, metavar="DIFF", help="check that DIFF is what these runs give")
     p.set_defaults(action_of=compare_runs)
 

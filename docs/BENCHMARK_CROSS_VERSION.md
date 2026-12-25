@@ -313,6 +313,10 @@ python benchmarks/crossver/cli.py compare DIR/run.json --base old --candidate ne
 python benchmarks/crossver/cli.py run --like DIR/run.json --out DIR2
 ```
 
+`run` and `compare --out OUT` never overwrite a file. If `run.json`, a diff's
+JSON or its Markdown is already there, they exit 2 and write nothing: the file
+could be the run the diff is computed from. Delete an old diff to write it again.
+
 `--like` rebuilds a commit where the store lacks it, and needs the store that
 holds the wheel for a build given as a wheel. A rebuilt wheel can differ in
 its bytes; its digest says so.

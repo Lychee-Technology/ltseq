@@ -1741,6 +1741,65 @@ def test_a_diff_is_reproduced_from_its_runs(run, tmp_path, capsys):
     assert cli.main([*command, "--check", str(tmp_path / "diff.json")]) == 1
 
 
+@pytest.mark.parametrize("spelling", ["plain", "dots", "relative", "symlinked directory", "symlink", "hard link"])
+@pytest.mark.parametrize("role", ["run", "base run", "baseline", "another run"])
+def test_a_diff_never_overwrites_a_saved_run(run, tmp_path, monkeypatch, capsys, role, spelling):
+    """Whether or not the comparison reads that run, and however its path is written."""
+    root, directory = tmp_path / "baselines", tmp_path / "runs"
+    directory.mkdir()
+    candidate, target = saved(run, tmp_path / "candidate.json"), saved(run, directory / "run.json")
+    base = ["--base", "old"]
+    if role == "run":
+        candidate = target
+    elif role == "base run":
+        base += ["--base-run", str(target)]
+    elif role == "baseline":
+        baselines.save(root, "main", target, "old", reason="first", replace=False)
+        (target,) = (p for p in (root / "main").glob("*.json") if p.read_bytes() == target.read_bytes())
+        base = ["--baseline", "main", "--root", str(root)]
+    out = target.with_suffix("")
+    if spelling == "dots":
+        out = target.parent / ".." / target.parent.name / target.stem
+    elif spelling == "relative":
+        monkeypatch.chdir(target.parent)
+        out = Path(target.stem)
+    elif spelling == "symlinked directory":
+        (tmp_path / "link").symlink_to(target.parent)
+        out = tmp_path / "link" / target.stem
+    elif spelling == "symlink":
+        out = tmp_path / "link"
+        (tmp_path / "link.json").symlink_to(target)
+    elif spelling == "hard link":
+        out = tmp_path / "link"
+        (tmp_path / "link.json").hardlink_to(target)
+    before = target.read_bytes()
+    files = sorted(tmp_path.rglob("*"))
+    assert cli.main(["compare", str(candidate), *base, "--candidate", "new", "--out", str(out)]) == 2
+    assert "exists; a diff never overwrites a file" in capsys.readouterr().err
+    assert target.read_bytes() == before
+    assert sorted(tmp_path.rglob("*")) == files
+
+
+@pytest.mark.parametrize("dangling", [False, True], ids=["file", "dangling link"])
+def test_a_diff_is_not_half_written_when_its_markdown_exists(run, tmp_path, dangling):
+    path, markdown = saved(run, tmp_path / "run.json"), tmp_path / "diff.md"
+    markdown.symlink_to(tmp_path / "elsewhere") if dangling else markdown.write_text("notes")
+    command = ["compare", str(path), "--base", "old", "--candidate", "new", "--out", str(tmp_path / "diff")]
+    assert cli.main(command) == 2
+    assert not (tmp_path / "diff.json").exists() and not (tmp_path / "elsewhere").exists()
+    assert dangling or markdown.read_text() == "notes"
+
+
+def test_a_run_refuses_an_existing_diff_before_it_measures(tmp_path, monkeypatch):
+    monkeypatch.setattr(subjects, "resolve", lambda store, repo, text, log: {"label": text.partition("=")[0]})
+    monkeypatch.setattr(cli.runner, "execute", lambda *a, **k: pytest.fail("measured"))
+    kept = tmp_path / "diff-new.json"
+    kept.write_text("a saved run")
+    command = ["run", "--subject", "old=tag:a", "--subject", "new=tag:b", "--out", str(tmp_path)]
+    assert cli.main(["--store", str(tmp_path / "store"), *command]) == 2
+    assert kept.read_text() == "a saved run" and not (tmp_path / "run.json").exists()
+
+
 def test_unusable_inputs_exit_2(run, tmp_path):
     path = saved({**run, "schema": "ltseq-crossver-run/0"}, tmp_path / "run.json")
     assert cli.main(["compare", str(path), "--base", "old", "--candidate", "new"]) == 2
