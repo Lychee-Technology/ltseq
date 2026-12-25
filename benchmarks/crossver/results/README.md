@@ -5,9 +5,9 @@ Each directory holds a run with every raw sample, and the diffs computed from
 it; `test_crossver_benchmark.py` checks that the diffs are what the runs give.
 How to read them: [BENCHMARK_CROSS_VERSION.md](../../../docs/BENCHMARK_CROSS_VERSION.md).
 
-Measured on 2026-12-24 in an LXC container with 8 of the CPUs of an Intel Core
-i7-8700K. The container shares its host, so expect more noise than on a machine
-of its own.
+Measured on 2026-12-24, unless a section says otherwise, in an LXC container
+with 8 of the CPUs of an Intel Core i7-8700K. The container shares its host, so
+expect more noise than on a machine of its own.
 
 ## `revisions`: the same build twice, and two revisions
 
@@ -33,10 +33,16 @@ python benchmarks/crossver/cli.py run --subject v0.1.0=tag:v0.1.0 --subject v0.1
 ## `public-data`: the dataset catalog
 
 [`v0.1.0` against `main`](public-data/diff-main.md) on New York's yellow taxi
-trips of January 2023, pinned to a catalog commit and manifest digest. The
-upstream file was downloaded and prepared on this machine, and the prepared
-files have the digests the catalog states. Medians differ by up to 6%. The run
-has no A/A pair, so it cannot say whether any of that is more than noise.
+trips of January 2023, from release `v0.1.0` of the catalog, pinned to its commit
+and manifest digest. Measured on 2026-12-25. The catalog's tool downloaded the
+prepared files from the release, and they have the digests the manifest states.
+The upstream file was in the cache and was checked as well. Medians differ by up
+to 4%. The run has no A/A pair, so it cannot say whether any of that is more than
+noise.
+
+It is the second run on this data. The first was set aside for its
+`other_cpu_cores`, not its ratios: something else on the host used more than one
+core beside 22 of its 96 processes, up to 7.4. Here the most was 0.7.
 
 The float sums of `zone_totals` came out with two to five different last digits
 among the five trials of each process. Each of those results was judged.
@@ -46,15 +52,15 @@ python benchmarks/crossver/cli.py run --suite public --subject v0.1.0=tag:v0.1.0
   --subject main=commit:062b84045a8116339e57978762e7bb3aa70601ef --out OUT
 ```
 
-The catalog commit was taken from a local clone with `--catalog CLONE`. The same
-data then worked with `--offline`. Changed data stopped the command before
-any measurement, with exit status 2 (paths and digests shortened):
+The same data then worked with `--offline`. Changed or missing data stopped the
+command before any measurement, with exit status 2 (paths and digests
+shortened; the last line is from the preparation step alone, with an empty store):
 
 ```text
-error: taxi-small-ordered: the prepared file in the cache has the digest a637822e…, but the pinned manifest states badef3ba…: …
+error: taxi-small-ordered: the prepared file in the cache has the digest d9c2331d…, but the pinned manifest states 7f699902…: …
 error: taxi-small-ordered: the source yellow_tripdata_2023_01 in the cache has the digest 40120d30…, but the pinned manifest states 32df6f67…: …
-error: taxi-small-ordered: the catalog's tool refused: CACHE_MISSING_OFFLINE: Raw cache missing for 'yellow_tripdata_2023_01' in offline mode: …
-error: taxi-small-ordered: the store lacks the catalog commit dbf96da95ef1b040a42f047a4c7f2851de717cb6; name a clone with --catalog
+error: taxi-small-ordered: the catalog's tool refused: CACHE_MISSING_OFFLINE: Prepared variant 'original' missing locally in offline mode: …
+error: taxi-small-ordered: the store lacks the catalog commit 9aaaeba4717dbabde67416efc0062de1c9bd22b1; name a clone with --catalog
 ```
 
 ## `broken-inputs`: wheels, good and broken

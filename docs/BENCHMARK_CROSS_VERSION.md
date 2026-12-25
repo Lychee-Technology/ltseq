@@ -106,8 +106,9 @@ Before any build is measured:
    digest must be the pinned one and the one in the catalog's own index.
 2. The upstream files in the cache must have the manifest's digests.
 3. The prepared file is used if it is in the cache. If not, the pinned commit's
-   own tool downloads and prepares it, in the environment that commit locks,
-   because the bytes depend on the pyarrow that writes them.
+   own tool gets it, in the environment that commit locks. It downloads the file
+   from the catalog's release, or prepares it from the upstream files; the bytes
+   then depend on the DuckDB that writes them.
 4. The prepared file must have the manifest's digest. It is checked again after
    the last trial.
 
@@ -116,23 +117,29 @@ kept, and nothing is replaced by other data. Fetching and preparing happen
 before the first process of a build starts, so they are in no timing; what they
 took is under `preparation` in the run.
 
+A file downloaded from the release leaves no upstream file in the cache, so step
+2 has nothing to check. The source digests in the run and the report are always
+what the manifest states. `sources_checked` under `preparation` names the
+upstream files whose bytes were checked, and is empty if none were; `obtained`
+says how the tool got the file.
+
 The commit comes from the catalog's repository, or from a local clone with
 `--catalog CLONE`, and stays in the store. Files are kept in the cache of the
 catalog's own command, `~/.cache/ltseq-benchmark-datasets` (`--dataset-cache`).
 With `--offline` neither is fetched: the commit must be in the store or the
-clone, and the prepared file in the cache, or the upstream file and the tool's
-environment. It does not cover building revisions.
+clone, and the prepared file in the cache. An upstream file alone is not enough
+for the released datasets: by default the tool asks for the release, and refuses
+when it may not download. It does not cover building revisions.
 
 `run.json` records the pin, snapshot, profile and variant, the digest of each
 upstream file, the digest of the prepared file, its schema, layout and order.
 The report and the export name them too.
 
-The pinned commit, `dbf96da`, is on the catalog's branch
-`bench-06/initial-catalog`. When this was written it was neither merged nor
-tagged, so a fresh clone of the catalog's `main` does not hold it. When the
-catalog publishes `v0.1.0`, change `commit` in `suites/public.py` to the
-released one. The manifest digest must not change; if it does, the released
-data is not the data measured here.
+`public` pins `9aaaeba`, the commit of the catalog's release
+[`v0.1.0`](https://github.com/Lychee-Technology/ltseq-benchmark-datasets/releases/tag/v0.1.0).
+A released snapshot does not change, so other data means another snapshot. To
+move to one, change `commit`, `snapshot` and `manifest_digest` in
+`suites/public.py` together and measure again.
 
 ## What a run measures
 
