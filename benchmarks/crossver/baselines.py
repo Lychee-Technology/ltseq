@@ -48,6 +48,9 @@ def save(root: Path, name: str, run_path: Path, label: str, *, reason: str, repl
         outcome = side(run, label, EQUIVALENT, workload)
         if outcome["status"] not in (VALID, "unsupported"):
             raise InvalidInput(f"{workload} is {outcome['status']} for {label}: not a baseline")
+        if others := run.contradicting(label, EQUIVALENT, workload):
+            # Its own record is whole, but the run holds evidence that it may be the wrong one.
+            raise InvalidInput(f"{workload} of {label} is contradicted by {', '.join(others)}: not a baseline")
     entries = history(root, name)
     if entries and not replace:
         raise InvalidInput(f"the baseline {name} exists; pass --replace with a reason to supersede it")

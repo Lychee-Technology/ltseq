@@ -13,6 +13,9 @@ The check has two outcomes:
 - Observations of one subject are not whole: ``Run.defects`` says why, and only
   what uses that subject has no result.
 
+Two whole subjects can still contradict each other. Nothing shows which of them
+is wrong, so that belongs to the pair: ``Run.contradictions``.
+
 An accepted record is complete, well formed and consistent with its own plan,
 suite and subjects. It is not proof against forgery: a run is neither signed
 nor sealed, and one edited into another complete and consistent record is
@@ -28,8 +31,8 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from itertools import islice
-from typing import Any
+from itertools import combinations, islice
+from typing import Any, NamedTuple
 
 from .api import INTERFACE_VERSION, SCALAR, STREAM
 
@@ -491,8 +494,6 @@ def _sample_problems(o: dict[str, Any], trials: int, terminal: str) -> Iterator[
     statuses = {r["status"] for r in results}
     if statuses != {o["status"]} and not (o["status"] == "wrong_result" and statuses == {VALID, "wrong_result"}):
         yield f"is {o['status']}, but the results of its trials are {' and '.join(sorted(statuses))}"
-    if any(len({samples["rows"][t] for t in r["trials"]}) != 1 for r in results):
-        yield "has one result with two numbers of rows"
     for trial in range(trials):
         wall, plan, execute, first, rows, peak = (
             samples[name][trial] for name in ("wall_s", "plan_s", "execute_s", "first_output_s", "rows", "peak_rss_bytes")
@@ -548,28 +549,90 @@ def _question_problems(run: dict[str, Any], o: dict[str, Any]) -> Iterator[str]:
         yield f"ran at the engine layout {effective}, not at {whose} {wanted}"
 
 
-def _observation_problems(run: dict[str, Any], o: dict[str, Any]) -> list[str]:
-    """What is wrong with one observation on its own, its place in the plan aside."""
+def _form_problems(o: dict[str, Any]) -> list[str]:
+    """Why an observation is not in the form of its outcome. Nothing else reads one that is not."""
     form = OBSERVATION.get(o["status"]) if isinstance(o.get("status"), str) else None
     if form is None:
         return [f"ended as {o.get('status')!r}, which is no outcome"]
     if problems := list(form(o, "")):
         return [f"has a malformed record: {'; '.join(problems[:3])}"]
+    return []
+
+
+def _observation_problems(run: dict[str, Any], o: dict[str, Any]) -> list[str]:
+    """What is wrong with one observation on its own, its place in the plan aside."""
     found = list(_question_problems(run, o))
     if o["position"] != (expected := order(list(run["subjects"]), o["block"]).index(o["subject"])):
         found.append(f"ran in position {o['position']}, not in the plan's {expected}")
     return found
 
 
-def _side_problems(run: dict[str, Any], label: str, observations: list[dict[str, Any]]) -> list[str]:
-    """Why the observations of one subject, lane and workload are not what the plan calls for.
+class Topic(NamedTuple):
+    """Something that more than one observation speaks of, on which all of them must say the same.
 
-    Each is held to the definition and the declarations on its own, and then to
-    the others: one build in one lane runs one adapter at one layout, so all
-    its processes must say the same.
+    With a contract it is part of the answer to a question, which is a workload
+    with its contract, and every subject must say the same. Without one it is
+    about the build, and each subject speaks for itself.
+    """
+
+    what: str
+    workload: str | None = None
+    lane: str | None = None
+    contract: str | None = None
+
+
+# What was said on each topic, and which observation said it first.
+Said = dict[Topic, dict[str, str]]
+
+
+def _statements(run: dict[str, Any], o: dict[str, Any]) -> Iterator[tuple[Topic, str]]:
+    """Everything a well-formed observation says that another one could contradict.
+
+    This is the only list of what must agree. It is read from one observation,
+    and whoever compares two takes all of it, so a rule cannot hold within a
+    process or a lane and be forgotten between them.
+    """
+    workload = o["workload"]
+    if "engine" in o:
+        engine = o["engine"]
+        # A build without the hook has none in any process, so ``None`` is a statement too.
+        layout, default = (
+            engine and ", ".join(f"{name} {engine[prefix + name]}" for name in LAYOUT) for prefix in ("", "default_")
+        )
+        yield Topic("the default engine layout"), default or "none recorded"
+        if "adapter" in o and "contract" in o:
+            what = f"{o['adapter']} for {o['contract']} at {layout or 'no recorded layout'}"
+            yield Topic("the adapter, contract or engine layout", workload, o["lane"]), what
+    if o["status"] not in JUDGED:
+        return
+    contract, all_rows = o["contract"], o["samples"]["rows"]
+    tolerant = run["suite"]["workloads"][workload]["float_rel_tol"] is not None
+    for r in o["results"]:
+        verdict = f"{r['status']}: {r['reason']}" if "reason" in r else r["status"]
+        for rows in sorted({all_rows[t] for t in r["trials"] if t < len(all_rows)}):
+            # The digest covers the number of rows, and the reference judges content alone.
+            topic = f"the rows or the verdict of the result {r['sha256']}"
+            yield Topic(topic, workload, contract=contract), f"{rows} rows, {verdict}"
+            if r["status"] == VALID:
+                # Each was found equal to one answer. Only a tolerance lets equal results differ, and never in rows.
+                answer = f"{rows} rows" if tolerant else f"{rows} rows, {r['sha256']}"
+                yield Topic("the right answer", workload, contract=contract), answer
+
+
+def _against(said: dict[str, str]) -> str:
+    """The first two things said on a topic, for a reader."""
+    texts = (f"{text if len(text) <= 120 else text[:120] + '...'} ({where})" for text, where in said.items())
+    return " against ".join(islice(texts, 2))
+
+
+def _side(run: dict[str, Any], label: str, observations: list[dict[str, Any]]) -> tuple[list[str], Said]:
+    """Why the observations of one subject, lane and workload are not what the plan calls for, and what they say.
+
+    Each is held to the definition and the declarations on its own. Whether
+    they agree is for ``Run`` to judge, over all sides of the subject.
     """
     if run["subjects"][label]["status"] != READY:
-        return ["a build that was not measured has observations"] if observations else []
+        return (["a build that was not measured has observations"] if observations else []), {}
     blocks = Counter(repr(o.get("block")) for o in observations)
     planned = range(run["plan"]["blocks"])
     # A few of the missing are enough, whatever number of blocks the file claims.
@@ -577,15 +640,18 @@ def _side_problems(run: dict[str, Any], label: str, observations: list[dict[str,
     found += [f"block {b} was observed {n} times" for b, n in blocks.items() if n > 1]
     outside = (b for b in (o.get("block") for o in observations) if type(b) is not int or b not in planned)
     found += [f"block {_short(b)} is not in the plan" for b in _distinct(outside)]
-    by_block = [(o, _observation_problems(run, o)) for o in observations]
-    found += [f"block {o.get('block')} {why}" for o, problems in by_block for why in problems[:3]]
-    judged = [o for o, problems in by_block if o.get("status") in JUDGED and not problems]
-    ran = _distinct([o["adapter"], o["engine"]] for o in judged)
-    if len(ran) > 1:
-        found.append(f"its processes differ in adapter or engine: {' against '.join(f'{a} at {e}' for a, e in ran)}")
+    said: Said = {}
+    judged = False
+    for o in observations:
+        malformed = _form_problems(o)
+        problems = malformed or _observation_problems(run, o)
+        found += [f"block {o.get('block')} {why}" for why in problems[:3]]
+        judged = judged or (o.get("status") in JUDGED and not problems)
+        for topic, text in () if malformed else _statements(run, o):
+            said.setdefault(topic, {}).setdefault(text, f"{o['lane']}, block {o['block']}")
     if judged and (without := [o.get("block") for o in observations if o.get("status") == "unsupported"]):
         found.append(f"its processes differ in support: a result was judged, but not in blocks {without}")
-    return found
+    return found, said
 
 
 # --- Reading ------------------------------------------------------------------
@@ -634,6 +700,7 @@ class Run:
         self._run = run
         self._sides: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         self._defects: dict[tuple[str, str, str], list[str]] = {}
+        self._said: dict[tuple[str, str, str], Said] = {}
         self._check_observations()
 
     def _check_observations(self) -> None:
@@ -649,9 +716,16 @@ class Run:
             else:  # It is missing somewhere, and nothing says where.
                 astray[label].append(f"an observation is of the lane and workload {_short(where)}, outside the plan")
         self._sides = sides
-        self._defects = {
-            key: [*astray[key[0]], *_side_problems(self._run, key[0], observations)] for key, observations in sides.items()
-        }
+        for key, observations in sides.items():
+            found, self._said[key] = _side(self._run, key[0], observations)
+            self._defects[key] = [*astray[key[0]], *found]
+        for label in subjects:
+            own = [key for key in sides if key[0] == label]
+            for topic, texts in self._merged(own).items():
+                if len(texts) > 1:  # Any side that speaks of it can be the one that is wrong.
+                    for key in own:
+                        if topic in self._said[key]:
+                            self._defects[key].append(f"the build contradicts itself on {topic.what}: {_against(texts)}")
         for label, subject in subjects.items():
             # Every process that lives to answer says what it runs with, whatever else it found.
             answered = any(
@@ -662,6 +736,14 @@ class Run:
             )
             if answered and "interpreter" not in subject:
                 raise IncompatibleRun(f"the run is not whole: subjects.{label}.interpreter is missing")
+
+    def _merged(self, keys: Iterable[tuple[str, str, str]]) -> Said:
+        merged: Said = {}
+        for key in keys:
+            for topic, texts in self._said[key].items():
+                for text, where in texts.items():
+                    merged.setdefault(topic, {}).setdefault(text, where)
+        return merged
 
     def __getitem__(self, name: str) -> Any:
         return self._run[name]
@@ -679,6 +761,37 @@ class Run:
         """Why nothing may be concluded from the observations of one side; empty when they are whole."""
         return self._defects[label, lane, workload]
 
+    def contradictions(self, label: str, lane: str, workload: str, other: Run, other_label: str) -> list[str]:
+        """Why two whole sides cannot both be right, whether of this run or of another on the same data and suite.
+
+        It takes every lane in which the two answered the questions of this one:
+        a question has one answer, whatever layout it was computed at.
+        """
+        sides = ((self, label), (other, other_label))
+        if any(run.defects(name, lane, workload) for run, name in sides):
+            return []  # Such a side has no result of its own, and what it says proves nothing about the other.
+        asked = {o["contract"] for run, name in sides for o in run.observations(name, lane, workload) if "contract" in o}
+        said, other_said = (
+            run._merged(k for k in run._sides if (k[0], k[2]) == (name, workload) and not run._defects[k])
+            for run, name in sides
+        )
+        return [
+            f"they contradict each other on {topic.what}: {_against(texts)} against {_against(other_said[topic])}"
+            for topic, texts in said.items()
+            if topic.contract in asked and topic in other_said and texts.keys() != other_said[topic].keys()
+        ]
+
+    def contradicting(self, label: str, lane: str, workload: str) -> list[str]:
+        """The other subjects of the run that contradict this one here."""
+        return [s for s in self["subjects"] if s != label and self.contradictions(label, lane, workload, self, s)]
+
     def require_whole(self) -> None:
-        """Raise ``IncompatibleRun`` if any subject has a defect. The harness asks this of its own output."""
+        """Raise ``IncompatibleRun`` if there is any defect or contradiction. The harness asks this of its own output."""
         _refuse(f"{label}, {lane}, {w}: {why}" for (label, lane, w), found in self._defects.items() for why in found)
+        _refuse(
+            f"{a} and {b}, {lane}, {w}: {why}"
+            for a, b in combinations(self["subjects"], 2)
+            for lane in self["plan"]["lanes"]
+            for w in self["plan"]["workloads"]
+            for why in self.contradictions(a, lane, w, self, b)
+        )

@@ -792,7 +792,9 @@ def settle(o, **overrides):
     """Give one observation the shape of another outcome, that of its trials' results included."""
     status = overrides.get("status")
     if status in record.JUDGED and status != "valid":
-        o["results"] = [{**r, "status": status, "reason": overrides["reason"]} for r in o["results"]]
+        # Another verdict is of another result.
+        judged = {"sha256": {"wrong_result": "7", "unverified": "8"}[status] * 64, "status": status, "reason": overrides["reason"]}
+        o["results"] = [{**r, **judged} for r in o["results"]]
     elif status is not None:
         for name in set(o) - set(record.PLACE):
             del o[name]
@@ -1008,7 +1010,7 @@ BAD_RECORDS = {
     "no-first-output": (lambda r, o: o["samples"].update(first_output_s=[None, None]), "has the first output None"),
     "late-first-output": (lambda r, o: o["samples"].update(first_output_s=[9, 9]), "after its end"),
     "no-peak": (lambda r, o: o["samples"].update(peak_rss_bytes=[9, None]), "no peak memory in trial 1"),
-    "rows-of-another-result": (lambda r, o: o["samples"].update(rows=[5, 6]), "two numbers of rows"),
+    "rows-of-another-result": (lambda r, o: o["samples"].update(rows=[5, 6]), "contradicts itself on the rows or the verdict"),
     "no-setup": (lambda r, o: o.pop("setup_s"), "setup_s is missing"),
     "no-contract": (lambda r, o: o.update(contract=None), "contract is None"),
     "no-results": (lambda r, o: o.pop("results"), "results is missing"),
@@ -1039,18 +1041,24 @@ BAD_QUESTIONS = {
     "no-partitions": (lambda o: o["engine"].pop("target_partitions"), "engine.target_partitions is missing"),
     "other-partitions": (lambda o: o["engine"].update(target_partitions=77), "not at the plan's pinned"),
     "other-batch": (lambda o: o["engine"].update(batch_size=1024), "not at the plan's pinned"),
-    "other-default": (lambda o: o["engine"].update(default_batch_size=1), "differ in adapter or engine"),
+    "other-default": (lambda o: o["engine"].update(default_batch_size=1), "contradicts itself on the default engine layout"),
     "other-contract": (lambda o: o.update(contract="c/0"), "answered c/0, not the equivalent lane's c/1"),
     "undeclared-contract": (lambda o: o.update(contract="c/9"), "ran a for c/9, which the suite does not"),
     "undeclared-adapter": (lambda o: o.update(adapter="z"), "ran z for c/1, which the suite does not"),
-    "other-adapter": (lambda o: o.update(adapter="b"), "differ in adapter or engine"),
+    "other-adapter": (lambda o: o.update(adapter="b"), "contradicts itself on the adapter, contract or engine"),
+    "other-rows": (lambda o: o["samples"].update(rows=[1, 1]), "contradicts itself on the rows or the verdict"),
+    "other-verdict": (
+        lambda o: (settle(o, status="wrong_result", reason="x"), o["results"][0].update(sha256="e" * 64)),
+        "contradicts itself on the rows or the verdict",
+    ),
+    "other-answer": (lambda o: o["results"][0].update(sha256="f" * 64), "contradicts itself on the right answer"),
     "no-support": (lambda o: settle(o, status="unsupported", reason="no api"), "differ in support"),
 }
 
 
-def in_block(change, block):
+def in_block(change, block, lane="equivalent"):
     def apply(run, o):
-        change(one_observation(run, block=block))
+        change(one_observation(run, lane=lane, block=block))
 
     return apply
 
@@ -1059,6 +1067,11 @@ BAD_RECORDS |= {
     f"{name}-in-block-{block}": (in_block(change, block), reason)
     for name, (change, reason) in BAD_QUESTIONS.items()
     for block in range(2)
+}
+# One question has one answer in both lanes, and one build one default layout.
+BAD_RECORDS |= {
+    f"{name}-in-the-other-lane": (in_block(BAD_QUESTIONS[name][0], 1, "defaults"), BAD_QUESTIONS[name][1])
+    for name in ("other-default", "other-rows", "other-verdict", "other-answer")
 }
 
 
@@ -1092,13 +1105,13 @@ def test_every_process_of_a_build_off_the_pin_is_no_side(run):
     [
         (lambda o: o["engine"].update(target_partitions=4), "not at the build's default"),
         (lambda o: o["engine"].pop("default_batch_size"), "engine.default_batch_size is missing"),
-        (lambda o: o.update(engine=None), "differ in adapter or engine"),
-        (lambda o: o.update(adapter="b"), "differ in adapter or engine"),
+        (lambda o: o.update(adapter="b"), "contradicts itself on the adapter, contract or engine"),
+        (lambda o: o.update(contract="c/0"), "contradicts itself on the adapter, contract or engine"),
         (lambda o: o.update(contract="c/9"), "which the suite does not declare"),
     ],
-    ids=["pinned", "no-default", "one-without-engine", "adapter", "contract"],
+    ids=["pinned", "no-default", "adapter", "contract", "undeclared-contract"],
 )
-def test_the_defaults_lane_holds_every_process_to_one_default(run, change, reason):
+def test_the_defaults_lane_holds_every_process_to_one_choice(run, change, reason):
     change(one_observation(run, lane="defaults", block=1))
     lanes = diff_of(run)["lanes"]
     row = lanes["defaults"][0]
@@ -1334,6 +1347,133 @@ def test_an_observation_nobody_can_place_spoils_its_whole_subject(three):
     assert [lanes[lane][0]["status"] for lane in record.LANES] == ["invalid_record"] * 2
 
 
+# --- One question has one answer ---
+
+
+def test_only_a_tolerance_allows_two_right_answers(run):
+    """The sums of floats differ from process to process. Their number of rows does not."""
+    for i, o in enumerate(run["observations"]):
+        o["results"] = [{"sha256": f"{2 * i + t:064x}", "trials": [t], "status": "valid"} for t in (0, 1)]
+    for lane in record.LANES:
+        assert diff_of(run)["lanes"][lane][0]["status"] == "invalid_record"
+    run["suite"]["workloads"]["w"]["float_rel_tol"] = 1e-9
+    read(run).require_whole()
+    assert diff_of(run)["lanes"]["equivalent"][0]["status"] == "comparable"
+    one_observation(run)["samples"]["rows"] = [6, 6]
+    (row,) = diff_of(run)["lanes"]["equivalent"]
+    assert row["status"] == "invalid_record"
+    assert any("on the right answer: 6 rows (equivalent, block 0) against 5 rows" in r for r in row["reasons"])
+
+
+def test_an_unverified_contract_may_give_any_number_of_results(run):
+    for i, o in enumerate(run["observations"]):
+        settle(o, status="unverified", reason="defines no single answer")
+        o["results"][0]["sha256"] = f"{i:064x}"
+        o["samples"]["rows"] = [i + 1] * 2
+    read(run).require_whole()
+    assert diff_of(run)["lanes"]["equivalent"][0]["status"] == "unverified"
+
+
+def test_a_build_without_one_default_layout_has_no_side(three):
+    """Each lane agrees with itself, and nothing shows which of the two is right."""
+    for o in three["observations"]:
+        if (o["subject"], o["lane"]) == ("third", "equivalent"):
+            o["engine"]["default_target_partitions"] = 77
+    for lane, (row,) in diff_of(three, candidate="third")["lanes"].items():
+        assert (row["status"], row["ratios"]) == ("invalid_record", None), lane
+    for lane, (row,) in diff_of(three)["lanes"].items():
+        assert row["status"] == "comparable", lane
+
+
+def same_result_with(status):
+    def change(o):
+        settle(o, status=status, reason="x")
+        o["results"][0]["sha256"] = "e" * 64
+
+    return change
+
+
+# What a whole subject says in every process, against the others.
+DISAGREEMENTS = {
+    "rows": lambda o: o["samples"].update(rows=[1, 1]),
+    "verdict": same_result_with("wrong_result"),
+    "no-verdict": same_result_with("unverified"),
+    "answer": lambda o: o["results"][0].update(sha256="f" * 64),
+}
+
+
+@pytest.mark.parametrize("change", DISAGREEMENTS.values(), ids=DISAGREEMENTS)
+def test_two_whole_subjects_that_contradict_each_other_have_no_ratio(three, tmp_path, change):
+    before = diff_of(three)["lanes"]
+    for o in three["observations"]:
+        if o["subject"] == "third":
+            change(o)
+    made = read(three)
+    assert not any(made.defects("third", lane, "w") for lane in record.LANES)
+    assert diff_of(three)["lanes"] == before  # Neither of these two contradicts the other.
+    for base, candidate in (("old", "third"), ("third", "new")):
+        diff = diff_of(three, base=base, candidate=candidate)
+        for lane in record.LANES:
+            (row,) = diff["lanes"][lane]
+            assert (row["status"], row["ratios"]) == ("invalid_record", None)
+            assert "they contradict each other on" in row["reasons"][0]
+        assert "they contradict each other on" in compare.render(diff)
+    for flat in compare.flatten(made)["records"]:
+        assert flat["contradicted_by"] == (["old", "new"] if flat["subject"] == "third" else ["third"])
+    path = saved(three, tmp_path / "1.json")
+    for label in three["subjects"]:
+        with pytest.raises(subjects.InvalidInput, match="not a baseline"):
+            baselines.save(tmp_path / "root", "main", path, label, reason="x", replace=False)
+    with pytest.raises(record.IncompatibleRun, match="old and third.*contradict each other"):
+        made.require_whole()
+
+
+def test_a_contradiction_is_only_on_the_question_both_answered(run):
+    """Another contract is another question, and other data another run's question."""
+    adapters = run["suite"]["workloads"]["w"]["adapters"]
+    assert {"name": "a", "contract": "c/0", "terminal": "stream", "requires": []} in adapters
+    for o in run["observations"]:
+        if (o["subject"], o["lane"]) == ("old", "defaults"):
+            o["contract"] = "c/0"
+            o["samples"]["rows"] = [1, 1]
+    lanes = diff_of(run)["lanes"]
+    assert [lanes[lane][0]["status"] for lane in record.LANES] == ["comparable", "changed_semantics"]
+
+
+def test_two_runs_that_contradict_each_other_have_no_ratio(run):
+    other = copy.deepcopy(run)
+    edit(other, "new", results=[{"sha256": "f" * 64, "trials": [0, 1], "status": "valid"}])
+    (row,) = diff_of(run, other)["lanes"]["equivalent"]
+    assert (row["status"], row["ratios"]) == ("invalid_record", None)
+    assert "on the right answer" in row["reasons"][0]
+    other["suite"]["datasets"]["d"]["sha256"] = "4" * 64
+    (row,) = diff_of(run, other)["lanes"]["equivalent"]
+    assert row["status"] == "environment_mismatch"
+    assert not any("contradict" in r for r in row["reasons"])
+
+
+def test_one_committed_digest_with_two_numbers_of_rows(tmp_path):
+    """R4-F1: one block of `main` claims another number of rows for the result all blocks returned."""
+    run = json.loads((BENCHMARKS / "crossver" / "results" / "revisions" / "run.json").read_text())
+    before = diff_of(run, base="v0.1.0", candidate="v0.1.0-again")["lanes"]
+    where = ("main", "equivalent", "filter_project", 1)
+    o = next(o for o in run["observations"] if (o["subject"], o["lane"], o["workload"], o["block"]) == where)
+    assert o["samples"]["rows"] == [499358] * 5
+    o["samples"]["rows"] = [1] * 5
+    row = diff_of(run, base="v0.1.0", candidate="main")["lanes"]["equivalent"][0]
+    assert (row["workload"], row["status"], row["ratios"]) == ("filter_project", "invalid_record", None)
+    made = read(run)
+    invalid = {(r["subject"], r["workload"]) for r in compare.flatten(made)["records"] if r["status"] == "invalid_record"}
+    assert invalid == {("main", "filter_project")}
+    path = saved(run, tmp_path / "run.json")
+    with pytest.raises(subjects.InvalidInput, match="filter_project is invalid_record for main"):
+        baselines.save(tmp_path, "b", path, "main", reason="x", replace=False)
+    baselines.save(tmp_path, "b", path, "v0.1.0", reason="x", replace=False)
+    assert diff_of(run, base="v0.1.0", candidate="v0.1.0-again")["lanes"] == before
+    with pytest.raises(record.IncompatibleRun, match="main, equivalent, filter_project: the build contradicts itself"):
+        made.require_whole()
+
+
 def test_the_committed_pair_survives_a_damaged_repetition():
     run = json.loads((BENCHMARKS / "crossver" / "results" / "revisions" / "run.json").read_text())
     before = diff_of(run, base="v0.1.0", candidate="main")["lanes"]
@@ -1408,7 +1548,7 @@ def test_a_field_the_worker_stops_writing_fails_the_run(execute, name):
 
 def test_a_build_that_contradicts_itself_is_kept_but_is_no_run(execute):
     start, calls, refused = execute
-    with pytest.raises(record.IncompatibleRun, match="differ in adapter or engine.*its record is"):
+    with pytest.raises(record.IncompatibleRun, match="contradicts itself on the default engine layout.*its record is"):
         start(answer=lambda response: response["engine"].update(default_batch_size=len(calls)))
     (kept,) = refused.iterdir()
     assert len(json.loads(kept.read_text())["observations"]) == 8
@@ -1479,7 +1619,7 @@ def test_one_wrong_trial_suppresses_the_ratio_and_the_baseline(run, small_input,
     run["plan"].update(trials=5, blocks=1, lanes=["equivalent"])
     contract = SUITE.workload("group_sum_10k").contract
     adapter = {"name": "fake", "contract": contract, "terminal": "stream", "requires": []}
-    run["suite"]["workloads"]["w"].update(contract=contract, adapters=[adapter])
+    run["suite"]["workloads"]["w"].update(contract=contract, adapters=[adapter], float_rel_tol=1e-9)
     run["observations"] = [
         {**observation(label, "equivalent", 0, 0.1), **{k: v for k, v in source.items() if k not in ("workload", "export")}}
         for label, source in (("old", measured_sums(small_input, tmp_path, ())), ("new", o))
@@ -1574,7 +1714,6 @@ MAY_BE_NULL = {
     "suite.workloads.*.float_rel_tol",
     *(f"host.{name}" for name in ("cpu_model", "cpu_flags", "logical_cpus", "usable_cpus", "cpu_governor")),
     *(f"preparation.*.{name}" for name in ("obtained", "tool_timing_s")),
-    "observations.*.engine",  # in the defaults lane
     "observations.*.threads",
     "observations.*.other_cpu_cores",
     "observations.*.samples.rss_before_bytes.*",
@@ -1669,6 +1808,32 @@ def test_no_committed_process_can_leave_the_pin_or_the_contract(path):
         for o in judged:
             defects = read_back.defects(o["subject"], o["lane"], o["workload"])
             assert any(d.startswith(f"block {o['block']} ") for d in defects), (o["block"], o["workload"])
+
+
+@pytest.mark.parametrize("path", RESULTS, ids=lambda p: p.parent.name)
+def test_no_committed_process_can_contradict_the_others_on_its_answer(path):
+    """Whatever the workload, subject and lane, and whatever the verdict was."""
+    run = json.loads(path.read_text())
+    judged = [o for o in run["observations"] if o["status"] in record.JUDGED]
+    changes = {
+        "the rows or the verdict": lambda o: o["samples"].update(rows=[n + 1 + o["block"] for n in o["samples"]["rows"]]),
+        "the default engine layout": lambda o: o["engine"].update(default_batch_size=1 + o["block"]),
+        # Digests of their own are right only for a sum of floats.
+        "the right answer": lambda o: [r.update(sha256=f"{o['block']:064x}") for r in o["results"][:1]],
+    }
+    for topic, change in changes.items():
+        broken = {id(o): copy.deepcopy(o) for o in judged}
+        for o in broken.values():
+            change(o)
+        read_back = read({**run, "observations": [broken.get(id(o), o) for o in run["observations"]]})
+        for o in judged:
+            tolerant = run["suite"]["workloads"][o["workload"]]["float_rel_tol"] is not None
+            if topic == "the right answer" and (tolerant or o["status"] != "valid"):
+                continue
+            if topic == "the rows or the verdict" and len(o["results"]) + tolerant > 1:
+                continue  # Its digests need not recur in another process.
+            defects = read_back.defects(o["subject"], o["lane"], o["workload"])
+            assert any(f"contradicts itself on {topic}" in d for d in defects), (topic, o["workload"], o["lane"])
 
 
 @pytest.mark.parametrize("path", RESULTS, ids=lambda p: p.parent.name)

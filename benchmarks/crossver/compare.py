@@ -6,7 +6,8 @@ and its reasons instead. Nothing here judges a ratio: there is no threshold.
 
 Every run here is a ``record.Run``, which was checked when it was read. What
 is wrong with the observations of one subject is one of its ``defects`` and
-leaves the results that use it without a ratio; the others stand.
+leaves the results that use it without a ratio; the others stand. Two whole
+subjects that contradict each other have no ratio between them.
 """
 
 from __future__ import annotations
@@ -169,7 +170,9 @@ def pinned_layout(run: Run, lane: str) -> dict[str, Any]:
     return {f"pinned {name}": value for name, value in run["plan"]["pin"].items()} if lane == EQUIVALENT else {}
 
 
-def compare_sides(base: dict[str, Any], candidate: dict[str, Any], mismatches: list[str]) -> tuple[str, list[str]]:
+def compare_sides(
+    base: dict[str, Any], candidate: dict[str, Any], mismatches: list[str], contradictions: list[str]
+) -> tuple[str, list[str]]:
     """The status of a comparison and why."""
     statuses = [base["status"], candidate["status"]]
     reasons = [
@@ -179,6 +182,8 @@ def compare_sides(base: dict[str, Any], candidate: dict[str, Any], mismatches: l
     ]
     if mismatches:
         return "environment_mismatch", [*mismatches, *reasons]
+    if contradictions:  # One of the two is wrong, whatever either says of itself.
+        return INVALID_RECORD, [*contradictions, *reasons]
     for problem in SIDE_PROBLEMS[:-1]:
         if problem in statuses:
             return problem, reasons
@@ -223,7 +228,10 @@ def compare(base_run: Run, base: str, candidate_run: Run, candidate: str) -> dic
             datasets[read] = provenance(base_run["suite"]["datasets"][read])
             sides = side(base_run, base, lane, workload), side(candidate_run, candidate, lane, workload)
             data = differences(dataset_of(base_run, workload), dataset_of(candidate_run, workload))
-            status, reasons = compare_sides(*sides, [*mismatches, *layout, *data])
+            differing = [*mismatches, *layout, *data]
+            # Only answers to one question about the same data can contradict each other.
+            contradictions = [] if differing else base_run.contradictions(base, lane, workload, candidate_run, candidate)
+            status, reasons = compare_sides(*sides, differing, contradictions)
             row: dict[str, Any] = {"workload": workload, "status": status, "reasons": reasons, "ratios": None}
             if status in (COMPARABLE, EQUIVALENT_ADAPTER):
                 medians = [{m: (s["metrics"][m] or {}).get("median") for m in METRICS} for s in sides]
@@ -362,6 +370,8 @@ def flatten(run: Run) -> dict[str, Any]:
     """One flat record per subject, lane and workload, for consumers outside this harness (#230).
 
     A metric is always present: a number, or ``None`` with its reason under ``missing``.
+    ``contradicted_by`` names the subjects whose record of the same workload cannot be right
+    if this one is; as in a diff, nothing is to be computed from such a pair.
     """
     records = []
     for label, subject in run["subjects"].items():
@@ -398,6 +408,7 @@ def flatten(run: Run) -> dict[str, Any]:
                         "contract": " ".join(s["contracts"]) or None,
                         "adapter": " ".join(s["adapters"]) or None,
                         "status": s["status"],
+                        "contradicted_by": run.contradicting(label, lane, workload),
                         "metrics": metrics,
                         "missing": missing,
                     }

@@ -198,7 +198,7 @@ figures across them.
 | `wrong_result` | The result of at least one trial differs from the independent answer | no |
 | `execution_failure` | The process raised, crashed or ran out of time | no |
 | `environment_mismatch` | A build could not be installed or was not the one imported, or two runs differ in host, dependencies, data, suite, warm-ups, trials or the layout they pin | no |
-| `invalid_record` | What the run holds of this build for this workload is not whole; see [What a saved run must hold](#what-a-saved-run-must-hold) | no |
+| `invalid_record` | What the run holds of a build for this workload is not whole, or the two builds' records contradict each other; see [What a saved run must hold](#what-a-saved-run-must-hold) | no |
 
 A build that cannot report its layout can only be in the defaults lane.
 
@@ -224,7 +224,7 @@ extension. A revision has its commit and build record, which must agree with
 them. A wheel from elsewhere has `null` for both, with a note. A subject whose
 processes answered has its interpreter and dependencies.
 
-There are two outcomes:
+There are three outcomes:
 
 - **The run is refused**, with exit status 2, if anything but its observations is
   missing, malformed or contradicts the rest, or if an observation is of no
@@ -235,9 +235,28 @@ There are two outcomes:
   lacks a field of the outcome it has, and when its samples, results and verdicts
   do not fit each other. It is also so when a process did not run what was asked:
   its adapter or contract is not one the suite declares for the workload and
-  lane, its engine layout is not the plan's pin (the build's own default in the
-  defaults lane), or it differs from the other processes of its build. An
-  observation that names no lane or workload of the plan spoils its whole subject.
+  lane, or its engine layout is not the plan's pin (the build's own default in the
+  defaults lane). An observation that names no lane or workload of the plan spoils
+  its whole subject. So does a build that contradicts itself, for every workload
+  and lane that speaks of the matter.
+- **Two subjects are whole but contradict each other.** The run cannot show which is
+  wrong, so there is no ratio between them (`invalid_record`), and neither becomes a
+  baseline. The export keeps the metrics of both and names the other under
+  `contradicted_by`. A pair that agrees is not affected by a third subject. Two runs
+  on the same data and suite are held to this too.
+
+What must agree is this. A question is a workload with its contract.
+
+- **One digest, one answer.** The digest of a result covers its number of rows, so
+  within a question the same digest has the same number of rows and the same verdict
+  in every block, lane and subject.
+- **One right answer.** All valid results of a question have the same number of rows
+  and, unless the workload declares `float_rel_tol`, the same digest. A suite whose
+  answer holds a float zero needs a tolerance: `0.0` and `-0.0` are equal, but their
+  digests are not.
+- **One build, one choice.** A build has the same default engine layout in every
+  process of both lanes, and in one lane runs a workload through one adapter and
+  contract at one layout. It supports a workload in every block or in none.
 
 A value that is `null` in both of two runs is not taken as equal: if neither could
 find out its CPU model, they are not known to share one, and the comparison is an
@@ -246,8 +265,8 @@ find out its CPU model, they are not known to share one, and the comparison is a
 `run` holds its own output to the same definition: the suite, data, host, plan and
 subjects before the first measured process, each process as it ends, and the
 whole at the end. So a field the harness stops writing fails in the run that
-drops it. A record that fails only at the end, such as that of a build whose
-processes contradict each other, is kept under `refused` in the store and is not
+drops it. A record that fails only at the end, such as one with a build that
+contradicts itself or another, is kept under `refused` in the store and is not
 a run.
 
 **The limit of this.** An accepted run is complete, well formed and consistent with
@@ -270,8 +289,8 @@ python benchmarks/crossver/cli.py baseline history release
 **Choose** the latest release tag to report what users gain by upgrading, and
 the merge base to judge a branch. Before trusting a small ratio, give the base
 build a second label in the same run: the diff of those two is the noise. A
-run with a wrong, failed or incomplete result in the equivalent lane is
-refused as a baseline.
+run with a wrong, failed, incomplete or contradicted result of that build in the
+equivalent lane is refused as a baseline.
 
 **Replace** a baseline when a release supersedes it, or when the machine, the
 locked dependencies or the suite change, after which it would only give
@@ -299,8 +318,8 @@ its bytes; its digest says so.
 ## Using the results elsewhere (#230)
 
 `cli.py export DIR/run.json` prints one flat record per subject, lane and
-workload (`ltseq-crossver-flat/2`): identity, data and where it is pinned, contract, adapter, status, the
-median of each metric, and under `missing` the reason for each metric that is
+workload (`ltseq-crossver-flat/2`): identity, data and where it is pinned, contract, adapter, status, the subjects
+that contradict it (`contradicted_by`), the median of each metric, and under `missing` the reason for each metric that is
 null. The format was designed from the epic's description in
 [ADR 0019](adr/0019-pipeline-compilation.md), not from #230's own
 requirements. If they differ, `compare.flatten` is the one function to change.
