@@ -5,13 +5,15 @@ both validated, and ran in the same environment. Anything else gets a status
 and its reasons instead. Nothing here judges a ratio: there is no threshold.
 
 A saved run is a file, so it is not trusted to be whole: every observation its
-plan calls for must be there once, finished and with all its samples
-(``record_problems``).
+plan calls for must be there once, finished and with all its samples, and each
+one whose samples count must have asked what the plan and the suite declare
+(``record_problems``). Only then may what one process says stand for its side.
 """
 
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 from typing import Any
 
 from .stats import is_positive_number, ratio, summarize
@@ -24,6 +26,8 @@ FLAT_SCHEMA = "ltseq-crossver-flat/2"
 EQUIVALENT = "equivalent"
 DEFAULTS = "defaults"
 LANES = (EQUIVALENT, DEFAULTS)
+# The engine settings a plan pins. A process records each, and its default as ``default_*``.
+LAYOUT = ("target_partitions", "batch_size")
 
 # The statuses of a comparison. The first two have ratios.
 COMPARABLE = "comparable"
@@ -41,6 +45,8 @@ SIDE_PROBLEMS = (
 )
 VALID = "valid"
 READY = "ready"
+# The statuses of an observation whose samples are summarized.
+SUMMARIZED = (VALID, "unverified")
 
 METRICS = ("wall_s", "cpu_s", "plan_s", "execute_s", "first_output_s", "peak_rss_bytes")
 
@@ -58,8 +64,9 @@ def subject_of(run: dict[str, Any], label: str) -> dict[str, Any]:
 def check_run(run: dict[str, Any]) -> None:
     """Raise ``IncompatibleRun`` unless the file is a run whose observations belong to its own plan.
 
-    What is wrong with one workload of one subject is ``side``'s to say: the
-    others can still be compared.
+    The plan's pin and the suite's declarations are what observations are held
+    to, so they have to be whole too. What is wrong with one workload of one
+    subject is ``side``'s to say: the others can still be compared.
     """
     if run.get("schema") != RUN_SCHEMA:
         raise IncompatibleRun(f"the run has the schema {run.get('schema')!r}, not {RUN_SCHEMA!r}")
@@ -72,14 +79,24 @@ def check_run(run: dict[str, Any]) -> None:
             raise IncompatibleRun("the run's plan is empty")
         if unknown := [lane for lane in plan["lanes"] if lane not in LANES]:
             raise IncompatibleRun(f"the run's plan has the unknown lanes {unknown}")
+        if EQUIVALENT in plan["lanes"] and not _is_layout(plan["pin"]):
+            raise IncompatibleRun(f"the run's plan pins no usable engine layout: {plan['pin']}")
         for workload in plan["workloads"]:
             dataset_of(run, workload)
+            declared = run["suite"]["workloads"][workload]
+            if declared["contract"] not in [a["contract"] for a in declared["adapters"] if a["name"]]:
+                raise IncompatibleRun(f"the run's suite declares no adapter for the contract of {workload}")
         for o in run["observations"]:
             where = o["subject"], o["lane"], o["workload"]
             if o["subject"] not in subjects or o["lane"] not in plan["lanes"] or o["workload"] not in plan["workloads"]:
                 raise IncompatibleRun(f"the run holds an observation outside its plan: {where}")
     except (KeyError, TypeError, AttributeError) as error:
         raise IncompatibleRun(f"the run is not whole: {type(error).__name__}: {error}") from error
+
+
+def _is_layout(value: object) -> bool:
+    """Whether it gives every setting of ``LAYOUT``, and nothing else, as a positive integer."""
+    return isinstance(value, dict) and value.keys() == set(LAYOUT) and all(type(v) is int and v > 0 for v in value.values())
 
 
 def _is_time(value: object) -> bool:
@@ -116,8 +133,44 @@ def _sample_problem(o: dict[str, Any], trials: int) -> str | None:
     return None
 
 
+def _question_problem(run: dict[str, Any], o: dict[str, Any]) -> str | None:
+    """Why a judged observation did not ask what its lane, the plan and the suite declare, if it did not."""
+    declared = run["suite"]["workloads"][o["workload"]]
+    if (o["adapter"], o["contract"]) not in [(a["name"], a["contract"]) for a in declared["adapters"]]:
+        return f"ran {o['adapter']} for {o['contract']}, which the suite does not declare"
+    pinned = o["lane"] == EQUIVALENT
+    if pinned and o["contract"] != declared["contract"]:
+        return f"answered {o['contract']}, not the equivalent lane's {declared['contract']}"
+    engine = o.get("engine")
+    if engine is None and not pinned:
+        return None  # A build without the hook cannot say, and nothing was asked of its layout.
+    recorded = engine if isinstance(engine, dict) else {}
+    effective = {name: recorded.get(name) for name in LAYOUT}
+    wanted = run["plan"]["pin"] if pinned else {name: recorded.get(f"default_{name}") for name in LAYOUT}
+    if not _is_layout(effective) or not _is_layout(wanted):
+        return "does not record its engine layout"
+    if effective != wanted:
+        whose = "the plan's pinned" if pinned else "the build's default"
+        return f"ran at the engine layout {effective}, not at {whose} {wanted}"
+    return None
+
+
+def _distinct(values: Iterable[Any]) -> list[Any]:
+    """The different values, in order. They come from a file, so they need not be hashable."""
+    found: list[Any] = []
+    for value in values:
+        if value not in found:
+            found.append(value)
+    return found
+
+
 def record_problems(run: dict[str, Any], label: str, observations: list[dict[str, Any]]) -> list[str]:
-    """Why the observations of one subject, lane and workload are not what the plan calls for."""
+    """Why the observations of one subject, lane and workload are not what the plan calls for.
+
+    Every observation whose samples would be summarized is held to the
+    declarations on its own, and then to the others: one build in one lane
+    runs one adapter at one layout, so all its processes must say the same.
+    """
     status = run["subjects"][label].get("status")
     if status not in (READY, "environment_mismatch"):
         return [f"the subject's status is {status!r}"]
@@ -131,8 +184,11 @@ def record_problems(run: dict[str, Any], label: str, observations: list[dict[str
     for o in observations:
         if o.get("status") not in (VALID, *SIDE_PROBLEMS[1:]):
             found.append(f"block {o.get('block')} ended as {o.get('status')!r}, which is no outcome")
-        elif o["status"] in (VALID, "unverified") and (why := _sample_problem(o, run["plan"]["trials"])):
+        elif o["status"] in SUMMARIZED and (why := _sample_problem(o, run["plan"]["trials"]) or _question_problem(run, o)):
             found.append(f"block {o.get('block')} {why}")
+    ran = _distinct([o.get("adapter"), o.get("engine")] for o in observations if o.get("status") in SUMMARIZED)
+    if len(ran) > 1:
+        found.append(f"its processes differ in adapter or engine: {' against '.join(f'{a} at {e}' for a, e in ran)}")
     return found
 
 
@@ -148,15 +204,16 @@ def side(run: dict[str, Any], label: str, lane: str, workload: str) -> dict[str,
     problems += [(o.get("status"), o.get("reason") or "") for o in observations if o.get("status") != VALID]
     if subject.get("status") != READY:
         problems.append((subject.get("status"), subject.get("reason") or ""))
+    engines = _distinct(o["engine"] for o in observations if o.get("engine"))
     status = next((s for s in SIDE_PROBLEMS if any(p[0] == s for p in problems)), VALID)
     result: dict[str, Any] = {
         "status": status,
         "reasons": sorted({reason for s, reason in problems if s == status}),
         "adapters": sorted({o["adapter"] for o in observations if isinstance(o.get("adapter"), str)}),
         "contracts": sorted({o["contract"] for o in observations if isinstance(o.get("contract"), str)}),
-        "engine": next((o["engine"] for o in observations if o.get("engine")), None),
+        "engine": engines[0] if len(engines) == 1 else None,
     }
-    if status not in (VALID, "unverified"):
+    if status not in SUMMARIZED:
         return result  # Its timings measure something else, so they are not summarized.
     metrics = {
         name: summarize([v for o in observations for v in o["samples"][name]]) for name in METRICS
@@ -226,9 +283,15 @@ def block_ratios(run: dict[str, Any], base: str, candidate: str, lane: str, work
     return [r for r in ratios if r is not None]
 
 
-def compare_sides(
-    base: dict[str, Any], candidate: dict[str, Any], mismatches: list[str], lane: str
-) -> tuple[str, list[str]]:
+def pinned_layout(run: dict[str, Any], lane: str) -> dict[str, Any]:
+    """The layout that is part of a lane's question. In the defaults lane each build's own is part of the answer.
+
+    ``side`` holds every process to its own plan, so the plans are what two runs can differ in.
+    """
+    return {f"pinned {name}": value for name, value in run["plan"]["pin"].items()} if lane == EQUIVALENT else {}
+
+
+def compare_sides(base: dict[str, Any], candidate: dict[str, Any], mismatches: list[str]) -> tuple[str, list[str]]:
     """The status of a comparison and why."""
     statuses = [base["status"], candidate["status"]]
     reasons = [
@@ -238,14 +301,6 @@ def compare_sides(
     ]
     if mismatches:
         return "environment_mismatch", [*mismatches, *reasons]
-    # The pinned layout is part of the equivalent lane's question; in the
-    # defaults lane each build's own layout is part of the answer.
-    if lane == EQUIVALENT and base["engine"] and candidate["engine"]:
-        effective = [
-            {k: v for k, v in s["engine"].items() if not k.startswith("default_")} for s in (base, candidate)
-        ]
-        if effective[0] != effective[1]:
-            return "environment_mismatch", [f"engine layout differs: {effective[0]} against {effective[1]}", *reasons]
     for problem in SIDE_PROBLEMS[:-1]:
         if problem in statuses:
             return problem, reasons
@@ -292,12 +347,13 @@ def compare(
         planned = [p["workloads"] for p in (base_run["plan"], candidate_run["plan"]) if lane in p["lanes"]]
         if len(planned) < 2:
             continue
+        layout = environment_differences(pinned_layout(base_run, lane), pinned_layout(candidate_run, lane))
         for workload in (w for w in planned[0] if w in planned[1]):
             read = base_run["suite"]["workloads"][workload]["dataset"]
             datasets[read] = provenance(base_run["suite"]["datasets"][read])
             sides = side(base_run, base, lane, workload), side(candidate_run, candidate, lane, workload)
             data = environment_differences(dataset_of(base_run, workload), dataset_of(candidate_run, workload))
-            status, reasons = compare_sides(*sides, [*mismatches, *data], lane)
+            status, reasons = compare_sides(*sides, [*mismatches, *layout, *data])
             row: dict[str, Any] = {"workload": workload, "status": status, "reasons": reasons, "ratios": None}
             if status in (COMPARABLE, EQUIVALENT_ADAPTER):
                 medians = [{m: (s["metrics"][m] or {}).get("median") for m in METRICS} for s in sides]

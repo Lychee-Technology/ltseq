@@ -197,8 +197,12 @@ figures across them.
 | `unverified` | The contract defines no single answer | no |
 | `wrong_result` | The result of at least one trial differs from the independent answer | no |
 | `execution_failure` | The process raised, crashed or ran out of time | no |
-| `environment_mismatch` | A build could not be installed or was not the one imported, or host, dependencies, data, suite, warm-ups, trials or pinned layout differ | no |
-| `invalid_record` | The saved run is not whole for this workload: a block is missing, repeated or not in the plan, a process has no final outcome, or a judged one lacks samples or a verdict for a trial | no |
+| `environment_mismatch` | A build could not be installed or was not the one imported, or two runs differ in host, dependencies, data, suite, warm-ups, trials or the layout they pin | no |
+| `invalid_record` | The saved run is not whole for this workload: a block is missing, repeated or not in the plan, a process has no final outcome, or a judged one lacks samples or a verdict for a trial. Or a judged process did not run what was asked: its adapter or contract is not one the suite declares for the workload and lane, its engine layout is missing or is not the plan's pin (the build's own default in the defaults lane), or it differs from the other processes of its build | no |
+
+Every judged process is held to the plan and the suite on its own, before
+anything is summarized. `compare`, `export` and `baseline save` share that one
+check. A build that cannot report its layout can only be in the defaults lane.
 
 One bad process is enough to suppress a workload's ratios. A difference in
 compiler is not a mismatch, since it belongs to the build; the report shows
@@ -207,7 +211,8 @@ each side's.
 An input that names no usable build (an unknown revision, a damaged wheel) or
 data that is not the pinned data stops the command with exit status 2 before
 anything is measured. So does a saved run of another schema version, or one
-whose observations do not belong to its plan.
+whose observations do not belong to its plan, or that lacks the pinned layout or
+the declared contracts they are checked against.
 
 ## Baselines
 

@@ -644,6 +644,12 @@ def test_the_difference_names_the_first_wrong_value():
 
 
 ENGINE = {"target_partitions": 4, "batch_size": 8192, "default_target_partitions": 8, "default_batch_size": 8192}
+DEFAULT_ENGINE = {**ENGINE, "target_partitions": 8}
+DECLARED = {
+    "dataset": "d",
+    "contract": "c/1",
+    "adapters": [{"name": n, "contract": c} for n, c in (("a", "c/1"), ("b", "c/1"), ("a", "c/0"))],
+}
 
 
 def observation(subject, lane, block, wall, **overrides):
@@ -657,7 +663,7 @@ def observation(subject, lane, block, wall, **overrides):
         "status": "valid",
         "adapter": "a",
         "contract": "c/1",
-        "engine": dict(ENGINE),
+        "engine": dict(ENGINE if lane == "equivalent" else DEFAULT_ENGINE),
         "setup_s": 0.001,
         "samples": samples,
         "results": [{"sha256": "e" * 64, "trials": [0, 1], "status": "valid"}],
@@ -678,7 +684,7 @@ def run():
             "version": 1,
             "sha256": "0" * 64,
             "datasets": {"d": {"sha256": "1" * 64, "rows": 1000}},
-            "workloads": {"w": {"dataset": "d"}},
+            "workloads": {"w": copy.deepcopy(DECLARED)},
         },
         "host": {"cpu_model": "cpu", "usable_cpus": [0, 1], "os": "os", "kernel": "k"},
         "plan": {
@@ -770,9 +776,23 @@ def test_another_adapter_of_the_contract_is_compared_and_said(run):
 
 
 def test_a_layout_is_part_of_the_question_only_when_pinned(run):
-    edit(run, "new", engine={**ENGINE, "batch_size": 1024})
+    # Another pin, and a build with other defaults, each in a run that is whole.
+    other = copy.deepcopy(run)
+    other["plan"]["pin"]["batch_size"] = 1024
+    for o in other["observations"]:
+        o["engine"]["default_batch_size"] = 1024
+        o["engine"]["batch_size"] = 1024
+    lanes = diff_of(run, other)["lanes"]
+    row = lanes["equivalent"][0]
+    assert (row["status"], row["ratios"]) == ("environment_mismatch", None)
+    assert row["reasons"] == ["pinned batch_size differs: 8192 against 1024"]
+    assert lanes["defaults"][0]["status"] == "comparable"
+
+
+def test_a_build_that_cannot_say_its_layout_has_only_the_defaults_lane(run):
+    edit(run, "old", engine=None)
     lanes = diff_of(run)["lanes"]
-    assert lanes["equivalent"][0]["status"] == "environment_mismatch"
+    assert lanes["equivalent"][0]["status"] == "invalid_record"
     assert lanes["defaults"][0]["status"] == "comparable"
 
 
@@ -889,6 +909,36 @@ BAD_RECORDS = {
 }
 
 
+# One process that did not ask what the plan and the suite declare, whichever block it is.
+BAD_QUESTIONS = {
+    "no-engine": (lambda o: o.pop("engine"), "does not record its engine layout"),
+    "null-engine": (lambda o: o.update(engine=None), "does not record its engine layout"),
+    "text-engine": (lambda o: o.update(engine="4"), "does not record its engine layout"),
+    "no-partitions": (lambda o: o["engine"].pop("target_partitions"), "does not record its engine layout"),
+    "other-partitions": (lambda o: o["engine"].update(target_partitions=77), "not at the plan's pinned"),
+    "other-batch": (lambda o: o["engine"].update(batch_size=1024), "not at the plan's pinned"),
+    "other-default": (lambda o: o["engine"].update(default_batch_size=1), "differ in adapter or engine"),
+    "other-contract": (lambda o: o.update(contract="c/0"), "answered c/0, not the equivalent lane's c/1"),
+    "undeclared-contract": (lambda o: o.update(contract="c/9"), "ran a for c/9, which the suite does not"),
+    "undeclared-adapter": (lambda o: o.update(adapter="z"), "ran z for c/1, which the suite does not"),
+    "other-adapter": (lambda o: o.update(adapter="b"), "differ in adapter or engine"),
+}
+
+
+def in_block(change, block):
+    def apply(run, o):
+        change(one_observation(run, block=block))
+
+    return apply
+
+
+BAD_RECORDS |= {
+    f"{name}-in-block-{block}": (in_block(change, block), reason)
+    for name, (change, reason) in BAD_QUESTIONS.items()
+    for block in range(2)
+}
+
+
 @pytest.mark.parametrize("change, reason", BAD_RECORDS.values(), ids=BAD_RECORDS)
 def test_a_record_that_is_not_whole_gives_no_ratio_metric_or_baseline(run, tmp_path, change, reason):
     change(run, one_observation(run))
@@ -906,9 +956,44 @@ def test_a_record_that_is_not_whole_gives_no_ratio_metric_or_baseline(run, tmp_p
     baselines.save(tmp_path, "main", saved(run, tmp_path / "1.json"), "new", reason="x", replace=False)
 
 
+def test_every_process_of_a_build_off_the_pin_is_no_side(run):
+    """They agree with each other, and the two sides with each other, but not with the plan."""
+    for label in ("old", "new"):
+        edit(run, label, engine={**ENGINE, "target_partitions": 77})
+    (row,) = diff_of(run)["lanes"]["equivalent"]
+    assert (row["status"], row["ratios"]) == ("invalid_record", None)
+
+
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        (lambda o: o["engine"].update(target_partitions=4), "not at the build's default"),
+        (lambda o: o["engine"].pop("default_batch_size"), "does not record its engine layout"),
+        (lambda o: o.update(engine=None), "differ in adapter or engine"),
+        (lambda o: o.update(adapter="b"), "differ in adapter or engine"),
+        (lambda o: o.update(contract="c/9"), "which the suite does not declare"),
+    ],
+    ids=["pinned", "no-default", "one-without-engine", "adapter", "contract"],
+)
+def test_the_defaults_lane_holds_every_process_to_one_default(run, change, reason):
+    change(one_observation(run, lane="defaults", block=1))
+    lanes = diff_of(run)["lanes"]
+    row = lanes["defaults"][0]
+    assert (row["status"], row["ratios"]) == ("invalid_record", None)
+    assert any(reason in r for r in row["reasons"])
+    assert lanes["equivalent"][0]["status"] == "comparable"
+
+
 @pytest.mark.parametrize(
     "change",
     [
+        lambda r: r["plan"].pop("pin"),
+        lambda r: r["plan"].update(pin={}),
+        lambda r: r["plan"]["pin"].pop("batch_size"),
+        lambda r: r["plan"]["pin"].update(batch_size=None),
+        lambda r: r["suite"]["workloads"]["w"].pop("contract"),
+        lambda r: r["suite"]["workloads"]["w"].update(contract="c/9"),
+        lambda r: r["suite"]["workloads"]["w"].pop("adapters"),
         lambda r: r["plan"].update(blocks=0),
         lambda r: r["plan"].pop("trials"),
         lambda r: r["plan"].update(lanes=["fastest"]),
@@ -918,7 +1003,10 @@ def test_a_record_that_is_not_whole_gives_no_ratio_metric_or_baseline(run, tmp_p
         lambda r: r["observations"][0].update(workload="another"),
         lambda r: r["observations"][0].pop("lane"),
     ],
-    ids=["no-blocks", "no-trials", "lane", "workload", "no-observations", "stray-subject", "stray-workload", "no-lane"],
+    ids=[
+        "no-pin", "empty-pin", "part-of-a-pin", "null-pin", "no-contract", "stray-contract", "no-adapters",
+        "no-blocks", "no-trials", "lane", "workload", "no-observations", "stray-subject", "stray-workload", "no-lane",
+    ],
 )
 def test_a_run_that_contradicts_its_plan_is_refused(run, tmp_path, change):
     change(run)
@@ -981,6 +1069,8 @@ def test_one_wrong_trial_suppresses_the_ratio_and_the_baseline(run, small_input,
     assert f"trials {wrong[0] + 1}: column total" in o["reason"]
 
     run["plan"].update(trials=5, blocks=1, lanes=["equivalent"])
+    contract = SUITE.workload("group_sum_10k").contract
+    run["suite"]["workloads"]["w"].update(contract=contract, adapters=[{"name": "fake", "contract": contract}])
     run["observations"] = [
         {**observation(label, "equivalent", 0, 0.1), **{k: v for k, v in source.items() if k != "workload"}}
         for label, source in (("old", measured_sums(small_input, tmp_path, ())), ("new", o))
@@ -1053,6 +1143,82 @@ def test_unusable_inputs_exit_2(run, tmp_path):
 
 
 RESULTS = sorted((BENCHMARKS / "crossver" / "results").glob("*/run.json"))
+
+
+# What a process records and no status depends on. A field that is not here has to be checked.
+INFORMATIVE = {
+    ("position",),
+    ("peak_rss_method",),
+    ("threads",),
+    ("other_cpu_cores",),
+    ("samples", "rss_before_bytes"),
+}
+
+
+def fields(value, path=()):
+    """The path of every field of an observation, those of nested records included."""
+    for key, inner in value.items() if isinstance(value, dict) else enumerate(value):
+        if isinstance(value, dict):
+            yield (*path, key)
+        if isinstance(inner, dict) or isinstance(inner, list) and inner and isinstance(inner[0], dict):
+            yield from fields(inner, (*path, key))
+
+
+def accepted(run, o):
+    """Whether a run is read and the side the observation belonged to is valid."""
+    try:
+        compare.check_run(run)
+    except compare.IncompatibleRun:
+        return False
+    return compare.side(run, o["subject"], o["lane"], o["workload"])["status"] == "valid"
+
+
+def with_only(run, o):
+    """The run without the observations of other sides, and the place of ``o`` in it."""
+    key = [o[k] for k in ("subject", "lane", "workload")]
+    kept = [p for p in run["observations"] if [p[k] for k in ("subject", "lane", "workload")] == key]
+    return {**run, "observations": kept}, next(i for i, p in enumerate(kept) if p is o)
+
+
+@pytest.mark.parametrize("lane", compare.LANES)
+def test_every_recorded_field_is_checked_or_said_to_be_informative(lane):
+    """Fields come from a real record, so one the worker adds later fails here until it is classified."""
+    run = json.loads((BENCHMARKS / "crossver" / "results" / "revisions" / "run.json").read_text())
+    last = run["plan"]["blocks"] - 1
+    o = next(o for o in run["observations"] if (o["lane"], o["block"], o["status"]) == (lane, last, "valid"))
+    small, index = with_only(run, o)
+    assert accepted(small, o)
+    ignored = set()
+    for path in fields(o):
+        broken = copy.deepcopy(o)
+        inner = broken
+        for key in path[:-1]:
+            inner = inner[key]
+        del inner[path[-1]]
+        observations = [*small["observations"][:index], broken, *small["observations"][index + 1 :]]
+        if accepted({**small, "observations": observations}, o):
+            ignored.add(path)
+    assert ignored == INFORMATIVE
+
+
+@pytest.mark.parametrize("path", RESULTS, ids=lambda p: p.parent.name)
+def test_no_committed_process_can_leave_the_pin_or_the_contract(path):
+    run = json.loads(path.read_text())
+    judged = [o for o in run["observations"] if (o["lane"], o["status"]) == ("equivalent", "valid")]
+    assert judged
+    for o in judged:
+        small, index = with_only(run, o)
+        if not accepted(small, o):
+            continue  # Another block of it failed.
+        for change in (
+            {"engine": None},
+            {"engine": {**o["engine"], "target_partitions": 77}},
+            {"engine": {**o["engine"], "batch_size": 77}},
+            {"contract": "another/1"},
+            {"adapter": "another"},
+        ):
+            observations = [*small["observations"][:index], {**o, **change}, *small["observations"][index + 1 :]]
+            assert not accepted({**small, "observations": observations}, o), (o["block"], o["workload"], change)
 
 
 @pytest.mark.parametrize("path", RESULTS, ids=lambda p: p.parent.name)
