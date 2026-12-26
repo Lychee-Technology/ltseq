@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from crossver.api import SCALAR, Adapter, CatalogDataset, Suite, Workload
+from crossver.api import SCALAR, SUM_TOLERANCE, Adapter, CatalogDataset, Suite, Workload
 
 
 def taxi(profile: str, variant: str) -> CatalogDataset:
@@ -102,7 +102,7 @@ def workloads(profile: str) -> tuple[Workload, ...]:
             ),
             expected={"totals-by-zone/1": expect_zone_totals},
             ordered=False,
-            float_rel_tol=1e-9,
+            float_rel_tol=SUM_TOLERANCE,
         ),
         Workload(
             name=f"zone_runs_{profile}",

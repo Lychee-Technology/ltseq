@@ -5,8 +5,9 @@ What else it leaves in the store (datasets, sources, environments) can be made a
 ``write_new`` publishes what has a name of its own and ``keep`` stores content
 under a name made from its digest. Neither can replace a file: the kernel refuses
 an existing name, whatever is there and whenever it appeared. ``keep`` accepts one
-that holds the same bytes, and no other. ``replace_json`` is for a
-baseline's history, the only file that is meant to change. It keeps readers from
+that holds the same bytes, and no other. ``replace_json`` is for the
+files that are meant to change: a baseline's history, and the checkpoint of a run
+under a name only that run uses. It keeps readers from
 half a history, not writers from each other: who reads, decides and replaces does
 all three while holding ``locked``.
 

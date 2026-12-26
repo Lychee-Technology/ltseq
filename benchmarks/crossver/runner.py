@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import api, catalog, host
-from .output import keep
+from .output import keep, replace_json
 from .record import (
     EQUIVALENT,
     RUN_SCHEMA,
@@ -37,7 +37,7 @@ from .subjects import (
     environment,
     sha256_file,
 )
-from .worker import export_path
+from .worker import SCRATCH_FAILED, export_path
 
 HERE = Path(__file__).resolve().parent
 # What the worker and the reference load. Their digest is part of the suite's
@@ -78,6 +78,18 @@ def schedule(plan: dict[str, Any], labels: list[str]) -> Iterator[tuple[int, str
                     yield block, workload, lane, position, label
 
 
+def path_pattern(path: Path) -> re.Pattern[str]:
+    """Where ``path`` stands in a text, and not where a sibling with a longer name does.
+
+    Whatever is before it does not matter (``-L/home/me``, ``file:///home/me``):
+    a path too many replaced is harmless, one too few is published. Only a path
+    of one component, such as ``/app``, is also found inside other names
+    (``feature/app``), so it has to begin like a path or follow a flag or ``file://``.
+    """
+    before = r"" if len(path.parts) > 2 else r"(?:(?<![\w./-])|(?<=-[A-Za-z])|(?<=file://))"
+    return re.compile(before + re.escape(str(path)) + r"(?![\w-])")
+
+
 class Session:
     """The staged files and scratch space of one run."""
 
@@ -87,7 +99,7 @@ class Session:
         self.store, self.timeout = store, timeout
         paths = {Path.home(): "~", Path.home().resolve(): "~", repo.expanduser().resolve(): "$REPO", store.root: "$STORE"}
         self.prefixes = [
-            (re.compile(r"(?<![\w./-])" + re.escape(str(path)) + r"(?=$|/|[\s'\":,;)\]])"), name)
+            (path_pattern(path), name)
             for path, name in sorted(paths.items(), key=lambda pair: -len(str(pair[0])))
             if path != path.parent
         ]
@@ -110,7 +122,7 @@ class Session:
     def scrub(self, value: Any) -> Any:
         """Redact local path prefixes in messages and configuration before JSON encoding."""
         if isinstance(value, dict):
-            return {key: self.scrub(item) for key, item in value.items()}
+            return {self.scrub(key): self.scrub(item) for key, item in value.items()}
         if isinstance(value, list):
             return [self.scrub(item) for item in value]
         if isinstance(value, str):
@@ -137,6 +149,9 @@ class Session:
             )
         except subprocess.TimeoutExpired:
             return {"status": "execution_failure", "reason": f"no answer within {self.timeout:g} s"}
+        if done.returncode == SCRATCH_FAILED:
+            # Not the build's fault, so it must not become an observation of the build.
+            raise InvalidInput(f"a measured process could not write its files: {done.stderr.strip()[-2000:]}")
         if done.returncode or not paths[1].exists():
             tail = done.stderr.strip()[-2000:]
             return {"status": "execution_failure", "reason": f"the process ended with {done.returncode}: {tail}"}
@@ -241,7 +256,7 @@ def execute(
     each process when it ends, and the whole once the results are judged.
     """
     suite, store = session.suite, session.store
-    checkpoint = None
+    checkpoint = store.root / "pending" / f"{session.directory.name}.json"
     try:
         requirements_sha256 = sha256_file(session.requirements)
         reference = environment(store, None, session.requirements)
@@ -277,11 +292,19 @@ def execute(
             # Paths can be anywhere a message or a cargo configuration is.
             return session.scrub(run)
 
+        def save_pending() -> None:
+            # Keep what is measured if a later block, the disk or the reference
+            # fails. It cannot pass for a run, even when no worker returned a
+            # result to judge.
+            replace_json(checkpoint, {**record(), "schema": "ltseq-crossver-pending/1"})
+
         started = datetime.datetime.now(datetime.UTC)
         check_frame(record())
         block_done = -1
         for block, name, lane, position, label in schedule(plan, list(by_label)):
             if block != block_done:
+                if observations:
+                    save_pending()
                 log(f"block {block + 1} of {plan['blocks']}")
                 block_done = block
             if label not in pythons:
@@ -310,10 +333,7 @@ def execute(
             where = {"block": block, "position": position, "lane": lane, "workload": name, "subject": label}
             check_answer({**where, **answer})  # Now, and not after hours of measuring.
             observations.append({**where, **answer, "export": str(export)})
-        # Keep timings even if the reference times out. A checkpoint cannot
-        # pass for a run, even when no worker returned a result to judge.
-        checkpoint = store.root / "pending" / f"{session.directory.name}.json"
-        keep(checkpoint, json.dumps({**record(), "schema": "ltseq-crossver-pending/1"}).encode())
+        save_pending()
         validate(session, reference, files, [o for o in observations if o["status"] == "measured"])
         for dataset_id, path in files.items():
             if sha256_file(path) != descriptions[dataset_id]["sha256"]:
@@ -325,8 +345,8 @@ def execute(
         checkpoint.unlink()
         return result
     except BaseException:
-        if checkpoint and checkpoint.exists():
-            log(f"unvalidated measurements: {checkpoint}")
+        if checkpoint.exists():
+            log(f"unvalidated measurements of the finished blocks: {checkpoint}")
         raise
 
 

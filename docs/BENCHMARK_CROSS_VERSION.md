@@ -54,7 +54,9 @@ A subject is `LABEL=commit:REV`, `tag:NAME`, `wheel:PATH` or
 - A wheel's members are checked against its `RECORD`. The install filename
   comes from its metadata, so a renamed file works too. A wheel does not say
   which commit or flags it was built from, so both are reported as not
-  recorded, unless this store has exactly one build record for it. Looking that up checks
+  recorded, unless this store has build records for it and all of them name one
+  commit. With `run --like`, the commit the saved run states chooses among
+  records that name several. Looking that up checks
   every build record in the store in the same way.
 
 Published wheels are built in a manylinux container. To measure what users
@@ -91,6 +93,12 @@ documents the types. A workload has a **contract**, which names what its result
 means, and **adapters**, each a way to get that result from a build. A build
 runs the first adapter it supports. A contract comes with an independent
 answer, computed with numpy and pyarrow in an environment without LTSeq.
+
+Before it chooses an adapter, every process runs the same small query, whatever
+the build, lane and workload, and waits 50 ms for the engine's threads to start.
+So `setup_s` does not include starting the engine. Otherwise a build whose probe runs a query would
+have the engine's first use before `setup_s` is timed, and one whose probe does
+not would have it inside. Only adapters that the lane can choose are probed.
 
 A renamed method needs a second adapter of the same contract. A method that
 now returns something else needs a new contract.
@@ -203,7 +211,11 @@ and each distinct one is compared with the independent answer, so no trial's
 time is used without its result being judged. A sum of floats, whose last
 digits depend on the order of the additions, can give every trial a digest of
 its own; its float columns are compared within the workload's tolerance and its
-other columns exactly. `results` in the run says which trials returned what, and
+other columns exactly. That tolerance is a relative 1e-11, and no absolute one, for both workloads
+that sum floats. The largest deviation measured on their four files was 8.1e-13, and
+leaving out any one nonzero row exceeds 1e-11. The bound for one long naive
+sum is about 1e-10, so a correct engine that adds in an unlucky order could
+in principle be called wrong; look at the size of the deviation first. `results` in the run says which trials returned what, and
 the verdict.
 
 The report (`ltseq-crossver-diff/3`) shows the trial median and quartiles
@@ -239,7 +251,7 @@ figures across them.
 | `unsupported` | A build has no adapter for the contract, or its layout cannot be pinned | no |
 | `unverified` | The contract defines no single answer | no |
 | `wrong_result` | The result of at least one trial differs from the independent answer | no |
-| `execution_failure` | The process raised, crashed or ran out of time | no |
+| `execution_failure` | The process raised, crashed or ran out of time. Not a full disk that stops the harness's own files: that ends the command with exit status 2 | no |
 | `environment_mismatch` | A build could not be installed or was not the one imported, or two runs differ in host, dependencies, data, suite, warm-ups, trials or the layout they pin | no |
 | `invalid_record` | What the run holds of a build for this workload is not whole, or the two builds' records contradict each other; see [What a saved run must hold](#what-a-saved-run-must-hold) | no |
 
@@ -251,7 +263,9 @@ each side's.
 
 An input that names no usable build (an unknown revision, a damaged wheel) or
 data that is not the pinned data stops the command with exit status 2 before
-anything is measured. So does a saved run that is not whole.
+anything is measured, and wheels given by path or digest are checked before the
+first build. So does a `--workload` pattern that matches no workload, even if
+another one does, and a saved run that is not whole.
 
 ## What a saved run must hold
 
@@ -333,7 +347,11 @@ python benchmarks/crossver/cli.py baseline history release
 the merge base to judge a branch. Before trusting a small ratio, give the base
 build a second label in the same run: the diff of those two is the noise. A
 run with a wrong, failed, incomplete or contradicted result of that build in the
-equivalent lane is refused as a baseline.
+equivalent lane is refused as a baseline, and so is one without a single valid
+result of that build in either lane, since no later run could be compared with
+it. Single unsupported workloads are allowed. The valid result may be in the
+defaults lane alone, because a build that cannot pin its layout is `unsupported`
+throughout the other.
 
 **Replace** a baseline when a release supersedes it, or when the machine, the
 locked dependencies or the suite change, after which it would only give
@@ -354,7 +372,9 @@ lock ends with the process that holds it; leave the empty file where it is.
 
 `run.json` holds everything a diff is computed from. Before writing it, the
 controller redacts path prefixes for the store, repository and home directory
-in string values, except for `/`. Inspect diagnostics for other local paths
+in strings and names, wherever in a text they begin, except for `/`. A home
+directory or checkout directly under `/`, such as `/app`, is only replaced where a
+path can begin, since those letters also end other names. Inspect diagnostics for other local paths
 before publishing.
 
 ```bash
@@ -366,8 +386,10 @@ python benchmarks/crossver/cli.py run --like DIR/run.json --out DIR2
 
 `run` checks output names and tests a write in the output directory before
 building. It stages the suite, worker, reference and dependency lock together.
-Before reference validation it saves raw observations under `pending/` in
-the store. These are diagnostic only: they have a separate schema and cannot
+After each block it saves the raw observations so far under `pending/` in
+the store, and names that file if the run then fails or is interrupted: a full
+disk costs the block it happened in and not those before. These are diagnostic
+only: nothing in them is validated, they have a separate schema and cannot
 be compared or used as baselines. A successful validation replaces the need
 for that checkpoint: the controller keeps the checked file in
 `runs/<sha256>.json`, logs its path, then removes the checkpoint. If publishing
@@ -380,7 +402,8 @@ A file that appears while they work is not replaced either: `run` then exits 2
 without its `run.json`, or with it but without the diff whose name was taken.
 Runs, diffs, baselines, build records and stored wheels are all written by
 `crossver/output.py`, through a new temporary file with a random name
-(`.*.partial`); of these only a baseline's `history.json` is ever replaced.
+(`.*.partial`); of these only a baseline's `history.json` is ever replaced. The
+checkpoint of a run in progress is replaced too, by that run.
 Use a filesystem with hard links for atomic publication: without them the
 exclusive-create fallback can leave an incomplete file after interruption.
 

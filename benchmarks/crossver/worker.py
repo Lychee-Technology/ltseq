@@ -12,6 +12,7 @@ actually loaded are.
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import hashlib
 import importlib
@@ -24,13 +25,16 @@ import resource
 import sys
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 LINUX = sys.platform == "linux"
+# The exit status when the harness's own files cannot be written or read, on a
+# full disk for one. ``runner.py`` ends the command then: it says nothing about the build.
+SCRATCH_FAILED = 74
 
 
 # --- Identity -----------------------------------------------------------------
@@ -159,6 +163,10 @@ def busy_jiffies() -> int | None:
     return sum(fields) - fields[3] - fields[4]  # Without idle and iowait.
 
 
+class ScratchError(Exception):
+    """The harness could not write or read a file of its own."""
+
+
 # --- Trials -------------------------------------------------------------------
 
 
@@ -199,9 +207,41 @@ def export_path(prefix: str, index: int) -> str:
     return f"{prefix}.{index}"
 
 
+@contextlib.contextmanager
+def scratch(what: str) -> Iterator[None]:
+    """Around the harness's own files only: what fails here is not a failure of the build."""
+    try:
+        yield
+    except OSError as error:
+        raise ScratchError(f"{what}: {error}") from error
+
+
 def write_result(result: Any, path: str, pa: Any) -> None:
-    with pa.OSFile(path, "wb") as sink, pa.ipc.new_file(sink, result.schema) as writer:
+    with scratch("a trial's result"), pa.OSFile(path, "wb") as sink, pa.ipc.new_file(sink, result.schema) as writer:
         writer.write_table(result)
+
+
+def distinct_results(request: dict[str, Any], ordered: bool, pa: Any) -> list[dict[str, Any]]:
+    """Digest the trials' files and keep one file for each distinct result."""
+    from crossver import content
+
+    results: list[dict[str, Any]] = []
+    for index in range(request["trials"]):
+        path = Path(export_path(request["export"], index))
+        with pa.memory_map(str(path)) as source:
+            digest = content.digest(pa.ipc.open_file(source).read_all(), ordered=ordered)
+        seen = next((r for r in results if r["sha256"] == digest), None)
+        if seen is None:
+            # Compact in trial order: every earlier slot is occupied by a
+            # distinct result or was freed when a duplicate was removed.
+            if index != len(results):
+                path.rename(export_path(request["export"], len(results)))
+            seen = {"sha256": digest, "trials": []}
+            results.append(seen)
+        else:
+            path.unlink()
+        seen["trials"].append(index)
+    return results
 
 
 def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) -> dict[str, Any]:
@@ -211,8 +251,6 @@ def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) ->
     that the reference judges what each timed trial returned and not a sample.
     """
     import pyarrow as pa
-
-    from crossver import content
 
     started = time.perf_counter_ns()
     state = adapter.setup(ltseq, request["dataset"])
@@ -242,22 +280,8 @@ def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) ->
         ticks = (now - busy) / os.sysconf("SC_CLK_TCK")
         others = max(ticks - (time.process_time() - own), 0.0) / (time.perf_counter() - wall)
 
-    results: list[dict[str, Any]] = []
-    for index in range(request["trials"]):
-        path = Path(export_path(request["export"], index))
-        with pa.memory_map(str(path)) as source:
-            digest = content.digest(pa.ipc.open_file(source).read_all(), ordered=workload.ordered)
-        seen = next((r for r in results if r["sha256"] == digest), None)
-        if seen is None:
-            # Compact in trial order: every earlier slot is occupied by a
-            # distinct result or was freed when a duplicate was removed.
-            if index != len(results):
-                path.rename(export_path(request["export"], len(results)))
-            seen = {"sha256": digest, "trials": []}
-            results.append(seen)
-        else:
-            path.unlink()
-        seen["trials"].append(index)
+    with scratch("the results of the trials"):
+        results = distinct_results(request, workload.ordered, pa)
 
     return {
         "status": "measured",
@@ -270,19 +294,30 @@ def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) ->
     }
 
 
+def first_use(ltseq: Any) -> None:
+    """Run one small query, the same in every process, before any adapter is probed or set up.
+
+    Some probes run a query and some do not, or not in every build. The engine's
+    first use would otherwise be in ``setup_s`` and the memory of one build only.
+    """
+    # What a build cannot do here shows in the workload, with its reason.
+    with contextlib.suppress(Exception):
+        ltseq.LTSeq.from_dict({"x": [1, 2]}).filter(lambda r: r.x > 1).count()
+    # The query returns while the engine's other threads are still starting. A
+    # setup right after it took from 0.7 to 4.6 ms, and 0.7 to 1.0 ms with this wait.
+    time.sleep(0.05)
+
+
 def choose_adapter(ltseq: Any, workload: Any, contract: str | None) -> tuple[Any, str]:
     """The first adapter the build supports, of ``contract`` unless it is ``None``."""
     reasons = []
     for adapter in workload.adapters:
-        # Probe in the same order in both lanes so the defaults lane alone
-        # does not initialize the engine before setup is timed.
-        missing = [name for name in adapter.requires if not hasattr(ltseq.LTSeq, name)]
-        supported = not missing and (adapter.probe is None or adapter.probe(ltseq))
         if contract is not None and adapter.contract != contract:
-            continue
+            continue  # Before its probe, which must not decide about another contract.
+        missing = [name for name in adapter.requires if not hasattr(ltseq.LTSeq, name)]
         if missing:
             reasons.append(f"{adapter.name} needs LTSeq.{', LTSeq.'.join(missing)}")
-        elif not supported:
+        elif adapter.probe is not None and not adapter.probe(ltseq):
             reasons.append(f"{adapter.name}'s probe says the build does not behave as it needs")
         else:
             return adapter, ""
@@ -291,8 +326,6 @@ def choose_adapter(ltseq: Any, workload: Any, contract: str | None) -> tuple[Any
 
 def layout(ltseq: Any, pin: dict[str, int] | None) -> tuple[Any, dict[str, int] | None, str]:
     """A context that pins the engine layout, the layout in effect, and why it cannot be pinned."""
-    import contextlib
-
     try:
         testing = importlib.import_module("ltseq._testing")
         read: Callable[[], dict[str, int]] = testing.current_engine_config
@@ -320,6 +353,7 @@ def respond(request: dict[str, Any]) -> dict[str, Any]:
             return {**response, "status": "environment_mismatch", "reason": "; ".join(problems[:5])}
         suite = importlib.import_module(request["suite_module"]).SUITE
         workload = suite.workload(request["workload"])
+        first_use(ltseq)
         adapter, reason = choose_adapter(ltseq, workload, request["contract"])
         if adapter is None:
             return {**response, "status": "unsupported", "reason": reason}
@@ -330,6 +364,8 @@ def respond(request: dict[str, Any]) -> dict[str, Any]:
             return {**response, "status": "unsupported", "reason": reason}
         with context:
             return {**response, **measure(ltseq, workload, adapter, request)}
+    except ScratchError:
+        raise
     except Exception as error:
         return {
             **response,
@@ -345,7 +381,13 @@ def main(argv: Sequence[str]) -> int:
         os.sched_setaffinity(0, request["cpus"])  # Before any thread pool is sized.
         if os.sched_getaffinity(0) != set(request["cpus"]):
             raise SystemExit("the effective CPU affinity differs from the requested set")
-    Path(argv[1]).write_text(json.dumps(respond(request)))
+    try:
+        response = json.dumps(respond(request))
+        with scratch("the response"):
+            Path(argv[1]).write_text(response)
+    except ScratchError as error:
+        print(error, file=sys.stderr)
+        return SCRATCH_FAILED
     return 0
 
 

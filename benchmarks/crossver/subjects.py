@@ -32,6 +32,7 @@ import sys
 import tempfile
 import tomllib
 import zipfile
+import zlib
 from contextlib import AbstractContextManager
 from email.parser import Parser
 from pathlib import Path
@@ -109,7 +110,10 @@ def read_wheel(path: Path, data: bytes | None = None) -> dict[str, Any]:
             tags = Parser().parsestr(wheel.read(f"{info}/WHEEL").decode())
             record = {row[0]: row[1] for row in csv.reader(io.StringIO(wheel.read(f"{info}/RECORD").decode())) if row}
             digests = {name: hashlib.sha256(wheel.read(name)) for name in names}
-    except (OSError, KeyError, IndexError, csv.Error, zipfile.BadZipFile, zipfile.LargeZipFile, UnicodeDecodeError) as error:
+    except (
+        OSError, EOFError, KeyError, IndexError, ValueError, RuntimeError,
+        csv.Error, zlib.error, zipfile.BadZipFile, zipfile.LargeZipFile,
+    ) as error:  # fmt: skip
         raise InvalidInput(f"{path.name} is not a readable wheel: {error}") from error
     if metadata["Name"] != "ltseq":
         raise InvalidInput(f"{path.name} is the distribution {metadata['Name']}, not ltseq")
@@ -182,15 +186,21 @@ class Store:
                 return canonical, identity
         raise InvalidInput(f"the stored wheel {digest} was changed; delete it and add it again")
 
-    def build_of(self, digest: str) -> dict[str, Any] | None:
+    def build_of(self, digest: str, commit: str | None = None) -> dict[str, Any] | None:
         """The record of the build that made this wheel here, if one did.
+
+        Several recipes can give one wheel. Their records are as good as one if
+        they name the same commit. If they name several, only ``commit``, the one
+        a saved run states, can choose between them.
 
         One record that is not what its name says is enough to refuse: it may
         have taken the place of this wheel's own.
         """
         records = [read_build(path) for path in sorted((self.root / "builds").glob("*.json"))]
         matches = [r for r in records if r["wheel_sha256"] == digest]
-        return matches[0] if len(matches) == 1 else None
+        if commit in {r["commit"] for r in matches}:
+            matches = [r for r in matches if r["commit"] == commit]
+        return matches[0] if len({r["commit"] for r in matches}) == 1 else None
 
     def making(self, name: str) -> AbstractContextManager[None]:
         """Held by whoever makes, or looks for, something that every process makes in the same place."""
@@ -383,19 +393,44 @@ def resolve(store: Store, repo: Path, text: str, log: Any) -> dict[str, Any]:
     return resolve_all(store, repo, [text], log)[0]
 
 
-def resolve_all(store: Store, repo: Path, texts: list[str], log: Any) -> list[dict[str, Any]]:
-    """Freeze all revision names before the first build, reading repeated names just once."""
+def resolve_all(
+    store: Store, repo: Path, texts: list[str], log: Any, commits: dict[str, str | None] | None = None
+) -> list[dict[str, Any]]:
+    """Freeze all revision names and check all wheels before the first build, reading repeated names just once.
+
+    ``commits`` has the commit a saved run states for the wheel of a label.
+    """
     parsed = [parse(text) for text in texts]
     revisions = dict.fromkeys((kind, value) for _, kind, value in parsed if kind in ("commit", "tag"))
     pinned = {key: resolve_commit(repo, *key) for key in revisions}
+    wheels = {(kind, value): held_wheel(store, kind, value) for _, kind, value in parsed if (kind, value) not in pinned}
     return [
-        _resolve(store, repo, label, kind, value, pinned.get((kind, value)), log)
+        _resolve(store, repo, label, kind, value, pinned.get((kind, value)), wheels.get((kind, value)), (commits or {}).get(label), log)
         for label, kind, value in parsed
     ]
 
 
+def held_wheel(store: Store, kind: str, value: str) -> dict[str, Any]:
+    """The identity of a wheel given by path or digest, which the store holds on return."""
+    if kind == "wheel-sha256":
+        return store.stored_wheel(value)[1]
+    path = Path(value).expanduser()
+    if not path.is_file():
+        raise InvalidInput(f"there is no wheel {value}")
+    # The run identifies the supplied file, including an alias.
+    return {**store.add_wheel(path), "wheel": path.name}
+
+
 def _resolve(
-    store: Store, repo: Path, label: str, kind: str, value: str, resolved: dict[str, Any] | None, log: Any
+    store: Store,
+    repo: Path,
+    label: str,
+    kind: str,
+    value: str,
+    resolved: dict[str, Any] | None,
+    wheel: dict[str, Any] | None,
+    commit: str | None,
+    log: Any,
 ) -> dict[str, Any]:
     requested = {"kind": kind, "value": Path(value).name if kind == "wheel" else value}
     if resolved:
@@ -403,15 +438,11 @@ def _resolve(
         assert record is not None
         _, identity = store.stored_wheel(record["wheel_sha256"])
     else:
-        if kind == "wheel":
-            path = Path(value).expanduser()
-            if not path.is_file():
-                raise InvalidInput(f"there is no wheel {value}")
-            identity = store.add_wheel(path)
-            identity["wheel"] = path.name  # The run identifies the supplied file, including an alias.
-        else:
-            _, identity = store.stored_wheel(value)
-        record = store.build_of(identity["wheel_sha256"])
+        assert wheel is not None
+        identity = dict(wheel)
+        record = store.build_of(identity["wheel_sha256"], commit)
+        if commit and not record:
+            log(f"{label}: the saved run names commit {commit}, but this store has no build record that says so")
     return {
         "label": label,
         "requested": requested,

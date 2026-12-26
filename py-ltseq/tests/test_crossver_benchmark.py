@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 from pathlib import Path
@@ -146,6 +147,44 @@ def test_a_changed_stored_wheel_is_not_taken_for_the_added_one(tmp_path):
     assert stored.read_bytes() == changed
 
 
+def test_records_of_one_commit_are_as_good_as_one_and_a_saved_commit_chooses(tmp_path):
+    store = subjects.Store(tmp_path / "store")
+    digest = store.add_wheel(make_wheel(tmp_path / WHEEL))["wheel_sha256"]
+
+    def add(commit, rustc):
+        recipe = {"commit": commit * 40, "rustc": rustc}
+        path = store.root / "builds" / f"{subjects.recipe_key(recipe)}.json"
+        output.keep(path, output.to_json({**recipe, "wheel_sha256": digest}))
+
+    def commit(saved=None):
+        text = f"a=wheel-sha256:{digest}"
+        return subjects.resolve_all(store, tmp_path, [text], print, {"a": saved})[0]["commit"]
+
+    add("c", "1")
+    add("c", "2")
+    assert commit() == "c" * 40
+    add("d", "1")
+    assert commit() is None
+    assert commit("d" * 40) == "d" * 40
+    assert commit("e" * 40) is None  # Nothing here says so.
+
+
+def test_a_wheel_with_damaged_compressed_data_is_refused(tmp_path, capsys):
+    good, bad = make_wheel(tmp_path / "good.whl"), tmp_path / WHEEL
+    with zipfile.ZipFile(good) as source, zipfile.ZipFile(bad, "w", zipfile.ZIP_DEFLATED) as wheel:
+        for name in source.namelist():
+            wheel.writestr(name, source.read(name) * (50 if name.endswith(".so") else 1))
+        member = next(i for i in wheel.infolist() if i.filename.endswith(".so"))
+    data = bytearray(bad.read_bytes())
+    data[member.header_offset + 30 + len(member.filename)] = 0xFF  # No deflate block begins so.
+    bad.write_bytes(data)
+    with pytest.raises(zlib.error), zipfile.ZipFile(bad) as wheel:
+        wheel.read(member.filename)
+    command = ["run", "--subject", f"a=wheel:{bad}", "--out", str(tmp_path / "out")]
+    assert cli.main(["--store", str(tmp_path / "store"), *command]) == 2
+    assert "not a readable wheel" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("variant, message", [("record", "does not match the wheel's RECORD"), ("truncated", "not a readable wheel")])
 def test_broken_wheels_are_refused(tmp_path, variant, message):
     paths = faults.make(make_wheel(tmp_path / WHEEL), tmp_path / "faults")
@@ -253,6 +292,13 @@ def test_all_revisions_are_pinned_before_any_build(repo, tmp_path, monkeypatch):
     monkeypatch.setattr(subjects, "build", build)
     runs = subjects.resolve_all(store, root, ["a=commit:HEAD", "b=commit:HEAD", "c=tag:v1"], print)
     assert [s["commit"] for s in runs] == [before, before, first]
+
+
+@pytest.mark.parametrize("text", ["wheel:absent.whl", f"wheel-sha256:{'0' * 64}"])
+def test_all_wheels_are_checked_before_any_build(repo, tmp_path, monkeypatch, text):
+    monkeypatch.setattr(subjects, "build", lambda *args: pytest.fail("built"))
+    with pytest.raises(subjects.InvalidInput):
+        subjects.resolve_all(subjects.Store(tmp_path / "store"), repo[0], ["a=commit:HEAD", f"b={text}"], print)
 
 
 def test_git_uses_the_requested_repository_and_original_objects(repo, tmp_path, monkeypatch):
@@ -1260,6 +1306,23 @@ def test_a_build_without_the_api_is_unsupported_and_still_a_baseline(run, tmp_pa
     edit(run, "new", status="unsupported", reason="no api")
     (row,) = diff_of(run)["lanes"]["equivalent"]
     assert (row["status"], row["ratios"], row["reasons"]) == ("unsupported", None, ["candidate: no api"])
+    # With another workload that it answers. Without one, no later run could be compared with it.
+    alone = saved(run, tmp_path / "alone.json")
+    with pytest.raises(subjects.InvalidInput, match="no valid result in either lane"):
+        baselines.save(tmp_path, "main", alone, "new", reason="x", replace=False)
+    assert not (tmp_path / "main").exists()
+    run["plan"]["workloads"].append("v")
+    run["suite"]["workloads"]["v"] = copy.deepcopy(DECLARED)
+    run["observations"] += [
+        {**observation(label, lane, block, 0.1), "workload": "v"} for label in ("old", "new") for lane in record.LANES for block in range(2)
+    ]
+    baselines.save(tmp_path, "main", saved(run, tmp_path / "run.json"), "new", reason="x", replace=False)
+
+
+def test_a_build_with_valid_results_in_the_defaults_lane_only_is_a_baseline(run, tmp_path):
+    for o in run["observations"]:
+        if o["subject"] == "new" and o["lane"] == "equivalent":
+            settle(o, status="unsupported", reason="its layout cannot be pinned")
     baselines.save(tmp_path, "main", saved(run, tmp_path / "run.json"), "new", reason="x", replace=False)
 
 
@@ -1925,7 +1988,7 @@ def execute(run, tmp_path, monkeypatch):
     ran = {"adapter": workload.adapters[0].name, "contract": workload.contract}
     calls = []
 
-    def start(answer=lambda response: None, frame=lambda subject: None, reference_error=None):
+    def start(answer=lambda response: None, frame=lambda subject: None, reference_error=None, log=lambda message: None):
         def call(self, python, script, request):
             calls.append(script)
             if script == "reference.py":
@@ -1950,7 +2013,7 @@ def execute(run, tmp_path, monkeypatch):
         plan = {**run["plan"], "workloads": [workload.name]}
         store = subjects.Store(tmp_path / "store")
         with closing(runner.Session("foundation", store, tmp_path / "repo", 9)) as session:
-            return runner.execute(session, measured, plan, lambda message: None)
+            return runner.execute(session, measured, plan, log)
 
     return start, calls, tmp_path / "store" / "refused"
 
@@ -1976,6 +2039,64 @@ def test_late_reference_failure_preserves_only_unvalidated_measurements(execute,
         baselines.read_run(checkpoint)
 
 
+def test_a_full_disk_leaves_the_last_checkpoint(execute, tmp_path, monkeypatch):
+    """The second block's checkpoint cannot be written; the first block's stays and is named."""
+    start, calls, _ = execute
+    replace, logged = output.replace_json, []
+
+    def replace_json(path, value):
+        if len(calls) > 4:
+            raise OSError(28, "No space left on device")
+        replace(path, value)
+
+    monkeypatch.setattr(runner, "replace_json", replace_json)
+    with pytest.raises(OSError, match="No space"):
+        start(log=logged.append)
+    checkpoint = only(tmp_path / "store", "*.json")
+    pending = json.loads(checkpoint.read_bytes())
+    assert [o["block"] for o in pending["observations"]] == [0] * 4
+    assert str(checkpoint) in logged[-1]
+
+
+def test_a_run_interrupted_in_a_block_keeps_the_blocks_before(execute, tmp_path):
+    start, calls, _ = execute
+
+    def answer(response):
+        if len(calls) == 7:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        start(answer=answer)
+    pending = json.loads(only(tmp_path / "store", "*.json").read_bytes())
+    assert [o["block"] for o in pending["observations"]] == [0] * 4
+
+
+@pytest.mark.parametrize("which", ["result", "response"])
+def test_a_process_that_cannot_write_its_files_is_no_failure_of_the_build(tmp_path, monkeypatch, capsys, which):
+    """A failed write of the harness ends the command. An error of the build stays an observation."""
+    def measure(*args):
+        if which == "result":
+            worker.write_result(pa.table({"x": [1]}), str(tmp_path / "absent" / "out"), pa)
+        return {"status": "measured"}
+
+    monkeypatch.setattr(worker, "import_verified", lambda identity: (ltseq, []))
+    monkeypatch.setattr(worker, "measure", measure)
+    request = tmp_path / "request.json"
+    asked = {"identity": {}, "suite_module": "crossver.suites.foundation", "workload": "filter_project_10k"}
+    request.write_text(json.dumps({**asked, "contract": None, "pin": None}))
+    response = tmp_path / ("response.json" if which == "result" else "absent/response.json")
+    assert worker.main([str(request), str(response)]) == worker.SCRATCH_FAILED
+    assert which in capsys.readouterr().err
+
+    with closing(runner.Session("foundation", subjects.Store(tmp_path / "store"), tmp_path, 9)) as session:
+        (session.directory / "crossver" / "full.py").write_text(f"exit({worker.SCRATCH_FAILED})")
+        with pytest.raises(subjects.InvalidInput, match="could not write"):
+            session.call(Path(sys.executable), "full.py", {})
+
+    monkeypatch.setattr(worker, "measure", lambda *args: (_ for _ in ()).throw(OSError("the build's own")))
+    assert worker.respond(json.loads(request.read_text()))["status"] == "execution_failure"
+
+
 def test_changing_checkout_cannot_relabel_the_lock(execute, monkeypatch, tmp_path):
     lock = tmp_path / "requirements.txt"
     lock.write_bytes(b"original")
@@ -1985,17 +2106,29 @@ def test_changing_checkout_cannot_relabel_the_lock(execute, monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize("home", ["/", "用户"])
-def test_local_paths_are_redacted_only_at_boundaries_in_values(tmp_path, monkeypatch, home):
+def test_local_paths_are_redacted_wherever_they_begin(tmp_path, monkeypatch, home):
     home = tmp_path / home
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.chdir(tmp_path)
     store = subjects.Store(tmp_path / "store")
     with closing(runner.Session("foundation", store, Path("."), 1)) as session:
         value = {str(tmp_path): [0.25, "v0.1.0", f"error: '{store.root}/file'", f"{tmp_path}/a", f"{tmp_path}2/b"]}
-        assert session.scrub(value) == {str(tmp_path): [0.25, "v0.1.0", "error: '$STORE/file'", "$REPO/a", f"{tmp_path}2/b"]}
+        assert session.scrub(value) == {"$REPO": [0.25, "v0.1.0", "error: '$STORE/file'", "$REPO/a", f"{tmp_path}2/b"]}
         if home != Path("/"):
-            assert session.scrub(f"--file={home}/name") == "--file=~/name"
+            for text in ("--file={}/name", "-L{}/lib", "file://{}/x", "`{}`", "<{}>", "{}.", "in {}\n"):
+                assert session.scrub(text.format(home)) == text.format("~")
+            for sibling in (f"{home}x/a", f"{home}-fix/a", f"{home}_2"):
+                assert str(home) in session.scrub(sibling) or session.scrub(sibling).startswith("$REPO/")
+                assert "~" not in session.scrub(sibling)
         assert session.scrub("https://example.org/path") == "https://example.org/path"
+
+
+def test_a_short_home_is_redacted_but_not_inside_other_names():
+    pattern = runner.path_pattern(Path("/app"))
+    for text in ("/app/x", "-L/app/lib", "file:///app/x", "a:/app", "`/app`"):
+        assert pattern.sub("~", text) == text.replace("/app", "~")
+    for text in ("feature/app", "https://example.org/app", "/apple", "/src/app/x"):
+        assert pattern.sub("~", text) == text
 
 
 def test_worker_crash_with_non_utf8_stderr_is_an_observation(tmp_path):
@@ -2099,6 +2232,18 @@ def test_one_wrong_trial_suppresses_the_ratio_and_the_baseline(run, small_input,
     baselines.save(tmp_path, "main", path, "old", reason="x", replace=False)
 
 
+@pytest.mark.parametrize("name", ["group_sum_10k", "group_sum"])
+def test_a_sum_may_differ_by_the_order_of_its_additions_and_by_no_row(name):
+    workload = SUITE.workload(name)
+
+    def differs(error):
+        sums = [pa.table({"x": [v]}) for v in (1e6 * (1 + error), 1e6)]
+        return content.difference(*sums, ordered=False, float_rel_tol=workload.float_rel_tol)
+
+    assert not differs(1e-12)  # The most measured was 8.1e-13.
+    assert differs(1e-10)
+
+
 def test_equal_results_are_exported_once(small_input, tmp_path):
     table = small_input[1].select(["id", "value"])
     workload = SUITE.workload("filter_project_10k")
@@ -2128,7 +2273,7 @@ def test_no_digest_until_all_peaks_and_no_truncation_of_counts(tmp_path, monkeyp
         assert content.difference(actual, pa.table({"count": [4]}), ordered=True)
 
 
-def test_both_lanes_probe_before_setup_and_record_only_the_defined_layout(monkeypatch):
+def test_only_the_lanes_own_contract_is_probed_and_only_the_defined_layout_recorded(monkeypatch):
     pattern = SUITE.workload("pattern_count")
     probes = []
     first, second = pattern.adapters
@@ -2136,13 +2281,35 @@ def test_both_lanes_probe_before_setup_and_record_only_the_defined_layout(monkey
     workload = dataclasses.replace(pattern, adapters=(probe, second))
     for contract in (None, workload.contract):
         assert worker.choose_adapter(ltseq, workload, contract)[0] == second
-    assert probes == ["probe", "probe"]
+    assert first.contract != workload.contract
+    assert probes == ["probe"]  # In the defaults lane alone, where that adapter could be chosen.
     testing = worker.importlib.import_module("ltseq._testing")
     original = testing.current_engine_config
     monkeypatch.setattr(testing, "current_engine_config", lambda: {**original(), "future_key": 42})
     for pin in (None, {"target_partitions": 1, "batch_size": 100}):
         _, layout, reason = worker.layout(ltseq, pin)
         assert not reason and set(layout) == set(ENGINE)
+
+
+@pytest.mark.parametrize("contract", [None, SUITE.workload("pattern_count_10k").contract])
+def test_every_process_uses_the_engine_once_before_it_probes(monkeypatch, contract):
+    """Otherwise the first use is timed in ``setup_s`` of the builds whose probe runs no query."""
+    events = []
+    monkeypatch.setattr(worker, "import_verified", lambda identity: (ltseq, []))
+    monkeypatch.setattr(worker, "first_use", lambda _: events.append("first use"))
+    monkeypatch.setattr(worker, "choose_adapter", lambda *args: (events.append("choose"), (None, "none"))[1])
+    request = {"identity": {}, "suite_module": "crossver.suites.foundation", "workload": "pattern_count_10k", "contract": contract}
+    assert worker.respond(request)["status"] == "unsupported"
+    assert events == ["first use", "choose"]
+
+
+def test_the_first_use_is_a_query_and_never_the_verdict(monkeypatch):
+    ran = []
+    count = ltseq.LTSeq.count
+    monkeypatch.setattr(ltseq.LTSeq, "count", lambda self: ran.append(count(self)) or ran[-1])
+    worker.first_use(ltseq)
+    assert ran == [1]
+    worker.first_use(object())  # A build without the API is judged by its workload.
 
 
 def saved(run, path):
@@ -2388,6 +2555,9 @@ def test_cli_does_not_silently_ignore_options_or_bad_input(run, tmp_path, monkey
     like = ["--store", str(tmp_path), "run", "--like", path, "--out", str(tmp_path)]
     for opt, value in [("trials", "5"), ("blocks", "1"), ("workload", "*"), ("suite", "s"), ("lane", "defaults")]:
         assert cli.main([*like, f"--{opt}", value]) == 2
+    globs = ["--workload", "filter_*", "--workload", "sesion_*"]  # One glob that matches does not excuse the other.
+    monkeypatch.setattr(subjects, "resolve_all", lambda *args: pytest.fail("built"))
+    assert cli.main(["--store", str(tmp_path), "run", "--subject", "a=commit:HEAD", *globs, "--out", str(tmp_path)]) == 2
     cmd = ["compare", path, "--base", "old", "--candidate", "new"]
     assert cli.main([*cmd, "--baseline", "release"]) == 2
     assert cli.main([*cmd, "--out", path, "--check", path]) == 2
@@ -2412,8 +2582,13 @@ def test_like_uses_the_exact_cached_wheel_before_considering_a_build(run, tmp_pa
         build_here(s)
     path = saved(run, tmp_path / "saved")
     monkeypatch.setattr(subjects, "build", lambda *args: pytest.fail("built"))
+    for commit in ("c" * 40, "d" * 40):  # Two commits gave this wheel; the saved run says which was meant.
+        recipe = {"commit": commit}
+        kept = store.root / "builds" / f"{subjects.recipe_key(recipe)}.json"
+        output.keep(kept, output.to_json({**recipe, "wheel_sha256": wheel["wheel_sha256"]}))
 
     def execute(session, resolved, plan, log, data):
+        assert [s["commit"] for s in resolved] == ["c" * 40] * 2
         assert [s["wheel_sha256"] for s in resolved] == [wheel["wheel_sha256"]] * 2
         return read(run)
 

@@ -8,7 +8,9 @@ How to read them: [BENCHMARK_CROSS_VERSION.md](../../../docs/BENCHMARK_CROSS_VER
 The raw files retain the earlier worker digests (`a5295552f38f5e36` for
 foundation, `8820f38503608923` for public). That worker digested each result
 between trials, so later RSS peaks can include memory retained by validation.
-It also timed grouped scalar planning inside execution. The reports were
+It also timed grouped scalar planning inside execution, let a probe run before
+`setup_s` in some builds only, and accepted float sums within 1e-9 where the
+suites now ask for 1e-11. The reports were
 regenerated using paired block ratios; the samples were not remeasured.
 Remeasure with the current worker before using these builds as baselines.
 

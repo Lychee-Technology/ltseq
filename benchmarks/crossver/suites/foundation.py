@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from crossver.api import SCALAR, Adapter, Dataset, Suite, Workload
+from crossver.api import SCALAR, SUM_TOLERANCE, Adapter, Dataset, Suite, Workload
 
 SESSION_GAP = 1800
 
@@ -220,7 +220,7 @@ def workloads(dataset: str, suffix: str) -> tuple[Workload, ...]:
             ),
             expected={"sums-by-category/1": expect_sums},
             ordered=False,
-            float_rel_tol=1e-9,
+            float_rel_tol=SUM_TOLERANCE,
         ),
         # Two adapters with one contract. #582 changed how `tail` runs.
         Workload(

@@ -29,6 +29,11 @@ INTERFACE_VERSION = 1
 STREAM = "stream"
 SCALAR = "scalar"
 
+# Measured on the suites' four files: the order of the additions moved a sum by up
+# to 8.1e-13, and leaving out any one nonzero row moves it by more than 1e-11.
+# Neither is a proof: the bound for one long naive sum is about 1e-10.
+SUM_TOLERANCE = 1e-11
+
 
 @dataclass(frozen=True)
 class Dataset:
@@ -113,7 +118,7 @@ class Workload:
     no entry; its results are reported as unverified and never compared.
     ``ordered`` says whether the row order is part of the contract.
     ``float_rel_tol`` is set only where a float result depends on the order of
-    the additions.
+    the additions, to ``SUM_TOLERANCE``.
     """
 
     name: str

@@ -18,7 +18,7 @@ from typing import Any
 
 from .compare import identity, side
 from .output import keep, locked, replace_json
-from .record import EQUIVALENT, VALID, Run
+from .record import EQUIVALENT, LANES, VALID, Run
 from .subjects import InvalidInput
 
 
@@ -65,6 +65,14 @@ def save(root: Path, name: str, run_path: Path, label: str, *, reason: str, repl
         if others := run.contradicting(label, EQUIVALENT, workload):
             # Its own record is whole, but the run holds evidence that it may be the wrong one.
             raise InvalidInput(f"{workload} of {label} is contradicted by {', '.join(others)}: not a baseline")
+    if not any(
+        side(run, label, lane, workload)["status"] == VALID and not run.contradicting(label, lane, workload)
+        for lane in LANES
+        if lane in run["plan"]["lanes"]
+        for workload in run["plan"]["workloads"]
+    ):
+        # Either lane will do: a build whose layout cannot be pinned has only the defaults lane.
+        raise InvalidInput(f"{label} has no valid result in either lane, so nothing could be compared with it: not a baseline")
     directory = _directory(root, name)
     with locked(directory):
         entries = history(root, name)

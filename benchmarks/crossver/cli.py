@@ -74,9 +74,11 @@ def write_diff(diff: dict[str, Any], stem: Path) -> None:
 
 
 def make_plan(args: argparse.Namespace, suite: api.Suite) -> dict[str, Any]:
-    names = [w.name for w in suite.workloads if any(fnmatch.fnmatch(w.name, p) for p in args.workload or ["*"])]
-    if not names:
-        raise subjects.InvalidInput(f"no workload of {suite.id} matches {args.workload}")
+    patterns = args.workload or ["*"]
+    for pattern in patterns:  # Each, or a misspelled one would go unmeasured without a word.
+        if not any(fnmatch.fnmatch(w.name, pattern) for w in suite.workloads):
+            raise subjects.InvalidInput(f"no workload of {suite.id} matches {pattern}")
+    names = [w.name for w in suite.workloads if any(fnmatch.fnmatch(w.name, p) for p in patterns)]
     return {
         "lanes": list(dict.fromkeys(args.lane or record.LANES)),
         "workloads": names,
@@ -92,6 +94,7 @@ def run(args: argparse.Namespace) -> int:
     store = subjects.Store(args.store)
     texts = args.subject or []
     plan = None
+    commits: dict[str, str | None] = {}
     suite = args.suite or "foundation"
     if args.like:
         for key in ("suite", "workload", "lane", "blocks", "warmups", "trials", "target_partitions", "batch_size", "cpus"):
@@ -105,6 +108,7 @@ def run(args: argparse.Namespace) -> int:
             else f"{label}=wheel-sha256:{s['wheel_sha256']}"
             for label, s in before["subjects"].items()
         ]
+        commits = {label: s["commit"] for label, s in before["subjects"].items()}
     host.check_cpus(plan["cpus"] if plan else args.cpus)
     out = args.out / "run.json"
     output.require_new([out])  # Before the builds and the measurement, not after them.
@@ -121,7 +125,7 @@ def run(args: argparse.Namespace) -> int:
         plan = plan or make_plan(args, session.suite)
         if unknown := set(plan["workloads"]) - {w.name for w in session.suite.workloads}:
             raise subjects.InvalidInput(f"the current suite lacks workloads {sorted(unknown)}")
-        resolved = subjects.resolve_all(store, args.repo, texts, log)
+        resolved = subjects.resolve_all(store, args.repo, texts, log, commits)
         result = runner.execute(session, resolved, plan, log, data)
     output.write_new({out: result.data})
     log(f"run: {out}")
