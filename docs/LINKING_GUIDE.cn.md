@@ -40,7 +40,7 @@ linked = orders.link(
 linked.show()
 
 # 取惰性 joined 表（普通 SeqFrame）
-joined = linked.to_ltseq()
+joined = linked.derive()
 
 # 或执行并把结果缓存到内存
 result = linked.collect()
@@ -117,10 +117,11 @@ linked.filter(lambda r: r.prod_price > 100)
 linked.select("id", "quantity", "prod_name")
 ```
 
-### to_ltseq() 与 collect()
+### 不带参数的 derive() 与 collect()
 
-- `to_ltseq()` 返回**惰性** joined 表（普通 `SeqFrame`，不执行），用它继续用完整的
-  `SeqFrame` API 组合。
+- 不带参数的 `derive()` 返回**惰性** joined 表（普通 `SeqFrame`，不执行）。需要
+  `LinkedTable` 没有的方法（如 `group_by`、`agg`）时用它；这里的其他变换本来就返回
+  `SeqFrame`。
 - `collect()` **执行** join 并返回内存中的 `SeqFrame`（语义同 `SeqFrame.collect`）。
 
 惰性计划只构建一次并缓存，重复变换复用同一个 join 节点。
@@ -191,12 +192,12 @@ linked = table.link(
 
 ### LinkedTable 方法
 
-- `to_ltseq() -> SeqFrame`：惰性 joined 表（不执行）。
 - `collect() -> SeqFrame`：执行 join，返回内存中的 SeqFrame。
 - `show(n=10)`：显示至多 `n` 行 joined 数据。
 - `filter(predicate) -> SeqFrame`：在 joined 行上过滤。
 - `select(*cols) -> SeqFrame`：从 joined 表投影列。
-- `derive(*args, **kwargs) -> SeqFrame`：新增列（可引用 linked 列）。
+- `derive(*args, **kwargs) -> SeqFrame`：新增列（可引用 linked 列）；不带参数时
+  就是惰性 joined 表本身。
 - `sort(*keys, **kwargs) -> SeqFrame`：对 joined 行排序。
 - `slice(offset, length) -> SeqFrame`：对 joined 行切片。
 - `distinct(key_fn=None) -> SeqFrame`：对 joined 行去重。
@@ -222,7 +223,7 @@ lambda。
 目标列都带别名前缀。检查 joined schema：
 
 ```python
-print(linked.to_ltseq().columns)   # id, ..., prod_name, prod_price, ...
+print(linked.derive().columns)   # id, ..., prod_name, prod_price, ...
 ```
 
 ## 最佳实践
@@ -230,7 +231,7 @@ print(linked.to_ltseq().columns)   # id, ..., prod_name, prod_price, ...
 1. 交给优化器下推。谓词与投影下推是查询优化器的职责：写你真正想要的变换，它会在
    joined 计划上执行。“先过滤源表提速”的捷径已经没有了，因为它对不匹配/扇出 join
    会给出错误的行。
-2. 晚物化。在 `to_ltseq()` 的惰性 `SeqFrame` 上继续组合，只在需要把结果缓存到内存时
+2. 晚物化。在变换返回的惰性 `SeqFrame` 上继续组合，只在需要把结果缓存到内存时
    才 `collect()`。
 3. 选对 join 类型：只要匹配用 INNER，要保留全部源行用 LEFT，依此类推。join 类型烧
    进计划，会在所有下游变换中保留。
@@ -243,4 +244,4 @@ print(linked.to_ltseq().columns)   # id, ..., prod_name, prod_price, ...
 - 四种 join 类型（INNER、LEFT、RIGHT、FULL）与复合键
 - 返回普通 `SeqFrame` 的变换，其行数遵循 join
 - 多跳链式，每跳建立在上一跳 join 的真实计划之上
-- `to_ltseq()`（惰性）与 `collect()`（执行）离开 LinkedTable 表面
+- 不带参数的 `derive()`（惰性）与 `collect()`（执行）离开 LinkedTable 表面

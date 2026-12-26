@@ -91,13 +91,10 @@ def most_official_language_countries_top_language(lang_table, t_country) -> any:
         .select(lambda r: [r.CountryCode, r.Language, r.Percentage])
     )
 
-    top_with_language = (
-        top_countries.link(
-            top_language,
-            on=lambda c, lang: c.CountryCode == lang.CountryCode,
-            as_="lang",
-        )
-        .to_ltseq()
+    top_with_language = top_countries.link(
+        top_language,
+        on=lambda c, lang: c.CountryCode == lang.CountryCode,
+        as_="lang",
     )
 
     result = (

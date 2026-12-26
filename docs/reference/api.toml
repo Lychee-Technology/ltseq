@@ -695,6 +695,11 @@ member = "SeqFrame.align"
 by = "#491 (#488, contract §13.2)"
 replacement = "Build the reference keys as a table and left-join onto it: `SeqFrame.from_dict({\"k\": ref}).join(t, on=\"k\", how=\"left\")`, then sort by the key (or by a position column) to restore the order. See the CHANGELOG (Unreleased → Removed) and the example below."
 
+[[removed]]
+member = "LinkedTable.to_ltseq"
+by = "#520 (contract §3.1)"
+replacement = "`linked.derive()` without arguments returns the same lazy joined table. `filter`, `select`, `sort` and the other transforms return a `SeqFrame` already, and `len(linked)` counts the rows. See the CHANGELOG (Unreleased → Removed)."
+
 # --------------------------------------------------------------------------
 # Notes added to a name's description.
 

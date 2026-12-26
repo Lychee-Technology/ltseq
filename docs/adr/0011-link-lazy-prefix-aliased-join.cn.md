@@ -17,7 +17,7 @@
 - **命名**：目标表列暴露为 `{alias}_{col}`；源表列保持原名。以前缀引用被关联列（`r.prod_price`，而非 `r.prod.price`）。
 - **join 语义**：支持全部四种 join 类型（inner/left/right/full）；条件仅限等值；复合键用 `&`（不支持 `|`）。
 - **变换在 join 后的计划上运行。** `LinkedTable` 上的每个 `select`/`filter`/`derive`/`sort`/`slice`/`distinct` 都作用于 join 后的计划并返回普通 `SeqFrame`，因此行数跟随 join（未匹配行被丢弃/补入；一对多扇出可见）。链式 `link()` 叠加在上一个 join 的真实计划上，后续条件可以引用上一个别名的列。
-- **`to_ltseq()`** 返回惰性的 join 后 `SeqFrame`；**`collect()`** 触发执行。
+- **不带参数的 `derive()`** 返回惰性的 join 后 `SeqFrame`（取代 `to_ltseq()`，后者已按 #520 删除）；**`collect()`** 触发执行。
 
 ### 演进：本决策取代了什么
 

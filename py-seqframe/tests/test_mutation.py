@@ -505,7 +505,7 @@ class TestSplicedBatchSchema:
         if request.param == "join":
             t, col = left.join(right, on=lambda l, r: l.k == r.rk), "n"
         else:
-            t, col = left.link(right, on=lambda l, r: l.k == r.rk, as_="r").to_ltseq(), "r_n"
+            t, col = left.link(right, on=lambda l, r: l.k == r.rk, as_="r").derive(), "r_n"
         t = t.sort("k")
         # Guard the premise: the batches declare the column non-nullable.
         assert not t.to_arrow().schema.field(col).nullable

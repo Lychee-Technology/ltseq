@@ -288,7 +288,6 @@ Reached as the result of `t.link(...)`.
 | `show(n=10)` | method | planned removal in v0.5 (REMOVE) | Display the joined table (materializes up to ``n`` rows). |
 | `slice(offset, length)` | method | planned removal in v0.5 (REMOVE) | Slice the joined rows (offset + length, over the joined result). |
 | `sort(*key_exprs, **kwargs)` | method | planned removal in v0.5 (REMOVE) | Sort the joined table (after the join, not the source). |
-| `to_ltseq()` | method | planned removal in v0.5 (REMOVE) | Return the lazy joined table as a plain ``SeqFrame`` (no execution). |
 
 ## PartitionedTable: partitions by a computed key
 
@@ -722,6 +721,7 @@ These names are gone from the package. They are listed for migration only and ca
 | Name | Removed by | Replacement |
 |---|---|---|
 | `SeqFrame.align` | #491 (#488, contract §13.2) | Build the reference keys as a table and left-join onto it: `SeqFrame.from_dict({"k": ref}).join(t, on="k", how="left")`, then sort by the key (or by a position column) to restore the order. See the CHANGELOG (Unreleased → Removed) and the example below. |
+| `LinkedTable.to_ltseq` | #520 (contract §3.1) | `linked.derive()` without arguments returns the same lazy joined table. `filter`, `select`, `sort` and the other transforms return a `SeqFrame` already, and `len(linked)` counts the rows. See the CHANGELOG (Unreleased → Removed). |
 
 ## Added in v0.5
 

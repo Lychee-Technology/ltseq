@@ -327,7 +327,7 @@ def test_a_narrow_decimal_key_joins_an_integer_key_by_value(narrow, integer):
         ], d
         assert rows(left.semi_join(right, on=on), "n") == [(0,)], d
         assert rows(left.anti_join(right, on=on), "n") == [(1,), (2,)], d
-        linked = left.link(right, on=on, as_="r", join_type="left").to_ltseq()
+        linked = left.link(right, on=on, as_="r", join_type="left").derive()
         assert rows(linked, "n", "r_v") == [(0, "seven"), (1, None), (2, None)], d
         looked_up = left.derive(v=lambda r, d=d: getattr(r, d).lookup(right, "v", join_key="i"))
         assert rows(looked_up, "n", "v") == [(0, "seven"), (1, None), (2, None)], d

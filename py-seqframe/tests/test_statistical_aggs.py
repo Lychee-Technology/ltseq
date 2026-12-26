@@ -452,7 +452,7 @@ class TestModeIsRefused:
         right = SeqFrame.from_dict({"id": [1, 2, 3, 4], "v": [1.0, 4.0, 4.0, 8.0]})
         linked = left.link(right, on=lambda a, b: a.id == b.id, as_="r")
         with pytest.raises(ValueError, match=MODE_REFUSED):
-            linked.to_ltseq().agg(m=lambda g: g.r.v.mode())
+            linked.derive().agg(m=lambda g: g.r.v.mode())
 
     @pytest.mark.parametrize("method", ["agg", "derive", "filter"])
     def test_group_ordered_has_no_mode(self, method):

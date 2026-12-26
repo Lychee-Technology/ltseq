@@ -23,8 +23,8 @@ class LinkedTable:
     row semantics follow the join: an inner/right/full join drops or adds
     unmatched rows, and a one-to-many match fans a source row out to several
     result rows — a following ``slice``/``filter`` sees the joined rows, not
-    the original source rows. Reach for :meth:`to_ltseq` to get the lazy
-    joined table explicitly, or :meth:`collect` to execute it.
+    the original source rows. For the lazy joined table itself, call
+    :meth:`derive` without arguments; :meth:`collect` executes it.
 
     ``link()`` itself returns a new ``LinkedTable`` layered on top of the
     current join plan, so multi-hop links compose: the second link's
@@ -128,10 +128,6 @@ class LinkedTable:
         self._plan = SeqFrame._from_inner(joined_inner)
         return self._plan
 
-    def to_ltseq(self) -> "SeqFrame":
-        """Return the lazy joined table as a plain ``SeqFrame`` (no execution)."""
-        return self._ensure_join_plan()
-
     def collect(self) -> "SeqFrame":
         """Execute the join and return an in-memory ``SeqFrame`` (SeqFrame.collect
         semantics). The executed result is cached, so repeated calls return
@@ -170,8 +166,15 @@ class LinkedTable:
         return self._ensure_join_plan().select(*cols)
 
     def derive(self, *args, **kwargs) -> "SeqFrame":
-        """Derive columns over the joined table; may reference linked columns."""
-        return self._ensure_join_plan().derive(*args, **kwargs)
+        """Derive columns over the joined table; may reference linked columns.
+
+        Without arguments it adds none and returns the lazy joined table as a
+        plain ``SeqFrame``, for the methods this class lacks.
+        """
+        plan = self._ensure_join_plan()
+        # The plan itself: SeqFrame.derive() would rebuild the schema, and the
+        # target's non-nullable columns would then refuse a NULL in insert().
+        return plan.derive(*args, **kwargs) if args or kwargs else plan
 
     def sort(self, *key_exprs, **kwargs) -> "SeqFrame":
         """Sort the joined table (after the join, not the source)."""

@@ -109,7 +109,8 @@ class InventoryRow:
 
 CODE_SPAN = re.compile(r"`([^`]+)`")
 # The inventory was reviewed, and stays, under the project's earlier name; the
-# package was renamed without other changes (#606). `to_ltseq` kept its name.
+# package was renamed without other changes (#606). `to_ltseq` was removed
+# without ever having another name.
 PROJECT_NAME = re.compile(r"LTSeq|(?<!to_)ltseq")
 SECTION_REF = re.compile(r"\[(§[^\]]+)\]")
 

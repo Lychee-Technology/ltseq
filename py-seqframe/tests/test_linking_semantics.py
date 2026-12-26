@@ -137,7 +137,7 @@ class TestTransformsSeeUnmatchedRows:
     @pytest.mark.parametrize("which", ["right", "full"])
     def test_transforms_preserve_full_joined_count(self, mk, which):
         linked = getattr(self, f"_{which}")(mk)
-        n = len(linked.to_ltseq())
+        n = len(linked)
         assert n == 3  # right: 3 products; full: matched + 2 unmatched
 
         # Count-preserving transforms run over the whole joined set.
@@ -159,13 +159,29 @@ class TestTransformsSeeUnmatchedRows:
         assert len(linked.filter(lambda r: r.id.is_null())) == 1
 
 
-class TestToLtseqAndCollect:
-    def test_to_ltseq_returns_lazy_joined_table(self, mk):
+class TestLazyTableAndCollect:
+    def test_to_ltseq_is_removed(self, mk):
+        t = mk(id=[1], pid=[10])
+        linked = t.link(mk(pid=[10], name=["A"]), on=lambda o, p: o.pid == p.pid, as_="prod")
+        assert not hasattr(linked, "to_ltseq")
+
+    @pytest.mark.parametrize("join_type", ["inner", "left", "right", "full"])
+    def test_derive_without_arguments_is_the_joined_plan(self, mk, join_type):
+        """The replacement for `to_ltseq()`: the joined table itself, not a table derived from it."""
+        orders = mk(id=[1, 2, 3], pid=[10, 20, 99])
+        products = mk(pid=[10, 20, 30], name=["A", "B", "C"])
+        linked = orders.link(products, on=lambda o, p: o.pid == p.pid, as_="prod", join_type=join_type)
+        lazy = linked.derive()
+        assert type(lazy) is SeqFrame
+        assert lazy is linked._ensure_join_plan()
+        assert lazy.columns == ["id", "pid", "prod_pid", "prod_name"]
+
+    def test_derive_without_arguments_returns_the_joined_table(self, mk):
         orders = mk(id=[1, 2], pid=[10, 20])
         products = mk(pid=[10, 20], name=["A", "B"])
         linked = orders.link(products, on=lambda o, p: o.pid == p.pid, as_="prod")
 
-        lazy = linked.to_ltseq()
+        lazy = linked.derive()
         assert isinstance(lazy, SeqFrame)
         assert "prod_name" in lazy._schema
         assert "id" in lazy._schema
@@ -185,9 +201,11 @@ class TestToLtseqAndCollect:
         products = mk(pid=[10, 20], name=["A", "B"])
         linked = orders.link(products, on=lambda o, p: o.pid == p.pid, as_="prod")
         assert linked._plan is None
-        first = linked.to_ltseq()
+        linked.derive()
+        first = linked._plan
+        assert first is not None
+        linked.filter(lambda r: r.id > 1)
         assert linked._plan is first
-        assert linked.to_ltseq() is first
 
     def test_collect_is_cached(self, mk):
         # issue #125 requires collect() to execute AND cache the result.
@@ -236,12 +254,12 @@ class TestChainedLink:
             assert col in chained._schema, col
 
     def test_chain_values_from_first_link_survive(self, mk):
-        df = self._chain(mk).to_ltseq().to_pandas().sort_values("id")
+        df = self._chain(mk).derive().to_pandas().sort_values("id")
         assert df["prod_pname"].tolist() == ["A", "B"]
         assert df["sup_sname"].tolist() == ["X", "Y"]
 
     def test_chain_row_count(self, mk):
-        assert len(self._chain(mk).to_ltseq()) == 2
+        assert len(self._chain(mk)) == 2
 
     def test_chain_left_join_keeps_unmatched_through_second_link(self, mk):
         orders = mk(id=[1, 2], pid=[10, 99])
@@ -253,7 +271,7 @@ class TestChainedLink:
             suppliers, on=lambda r, s: r.prod_sid == s.sid, as_="sup", join_type="left"
         )
         # id=2 has no product and no supplier, but left joins keep it.
-        assert len(chained.to_ltseq()) == 2
+        assert len(chained) == 2
 
     def test_chained_link_accepts_alias_keyword(self, mk):
         # LinkedTable.link() must accept alias= like SeqFrame.link() does.
@@ -264,7 +282,7 @@ class TestChainedLink:
             products, on=lambda o, p: o.pid == p.pid, alias="prod"
         ).link(suppliers, on=lambda r, s: r.prod_sid == s.sid, alias="sup")
         assert "sup_sname" in chained._schema
-        assert len(chained.to_ltseq()) == 2
+        assert len(chained) == 2
 
     def test_chained_link_rejects_both_as_and_alias(self, mk):
         orders = mk(id=[1], pid=[10])

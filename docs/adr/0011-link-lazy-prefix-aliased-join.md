@@ -17,7 +17,7 @@ Foreign-key navigation and fact-to-dimension enrichment need cross-table access;
 - **Naming**: target columns are exposed as `{alias}_{col}`; source columns keep their names. Reference linked columns by prefix (`r.prod_price`, not `r.prod.price`).
 - **Join semantics**: all four join types (inner/left/right/full); equality-only conditions; composite keys via `&` (`|` unsupported).
 - **Transforms run on the joined plan.** Every `select`/`filter`/`derive`/`sort`/`slice`/`distinct` on a `LinkedTable` runs against the joined plan and returns a plain `SeqFrame`, so rows follow the join (unmatched rows dropped/added; one-to-many fan-out visible). Chained `link()` layers on the previous join's real plan, so later conditions may reference the previous alias's columns.
-- **`to_ltseq()`** returns the lazy joined `SeqFrame`; **`collect()`** executes.
+- **`derive()` without arguments** returns the lazy joined `SeqFrame` (it replaced `to_ltseq()`, removed for #520); **`collect()`** executes.
 
 ### Evolution: what this supersedes
 
