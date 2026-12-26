@@ -119,9 +119,13 @@ request's required check red again. `macos.yml` has no job of that name.
 tests, the suite on the macOS wheel among them, and not after `macos.yml`.
 Clippy on the macOS-only code, the Rust tests on macOS and the skip
 comparison are only in `macos.yml`, so it is run by hand on `main` before
-tagging. `release.yml` still builds and tests the macOS wheel on a pull
-request that changes the packaging files it lists; the gate does not
-require it.
+tagging.
+
+**The release rehearsal.** `release.yml` also runs on a pull request that
+changes the packaging files it lists. It leaves macOS out there too, though
+the gate never required it. A change to the build of the macOS wheel is
+therefore rehearsed by a manual run of `release.yml` on its branch, which
+builds and tests every platform and publishes nothing.
 
 ## Why no job is skipped
 

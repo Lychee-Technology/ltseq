@@ -10,7 +10,10 @@ by the compiler `rust-toolchain.toml` pins: the sdist ships the file, and
 to `maturin-action`, where it used to name `stable`. It is named rather
 than left to the file so that the compiler of a published wheel does not
 depend on how the action treats a `rust-toolchain.toml`, which was not
-verified; the runs described below were built with stable.
+verified; the runs described below were built with stable. Since 2026-12-26
+a pull request's run leaves macOS out, so only a tag or a manual run builds
+and tests every platform (`docs/CI_CHANGE_AWARE.md`, "macOS runs outside the
+gate"); the pull-request runs below predate that.
 
 Issue #443 (CI-10 of EPIC #433) asked for three things in `release.yml`:
 per-platform build and test pipelines instead of one matrix barrier, an
