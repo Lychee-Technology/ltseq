@@ -13,7 +13,7 @@
 - Meet the in-group window mode: `shift(1, partition_by=)`
 - Backfill group ids onto details with `flatten()`
 
-**Where you will meet it**: LTSeq's own benchmark (`benchmarks/bench_vs.py`,
+**Where you will meet it**: SeqFrame's own benchmark (`benchmarks/bench_vs.py`,
 round 2) sessionizes the ClickBench `hits` dataset with the same gap flag — a new
 session when the user changes or more than 30 minutes pass — and counts the
 sessions with `group_ordered`.
@@ -29,7 +29,7 @@ a new session**. Tasks:
 3. Backfill: every detail row carrying its `__group_id__`.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 plans = {
     "u1": [(0, "home"), (120, "list"), (300, "detail"), (5400, "home"), (5700, "cart")],
@@ -41,7 +41,7 @@ for u, evs in plans.items():
     for ts, page in evs:
         rows.append({"user": u, "ts": ts, "page": page})
 
-events = LTSeq.from_rows(rows).sort("user", "ts")
+events = SeqFrame.from_rows(rows).sort("user", "ts")
 events.show()
 ```
 
@@ -77,7 +77,7 @@ and NULL at group boundaries — the universal opener for session-style
 problems.
 
 ```python
-from ltseq import if_else
+from seqframe import if_else
 
 flagged = (
     events
@@ -231,7 +231,7 @@ labeled.show()
 - Composite session keys: concatenate `user` and `device` into a key column
   first, e.g. `r.user.s.concat("|", r.device)`.
 - Big-file edition: write the events to Parquet sorted by `user, ts`, read
-  them back with `LTSeq.read_parquet(...).assume_sorted("user", "ts")`
+  them back with `SeqFrame.read_parquet(...).assume_sorted("user", "ts")`
   (case 12) and run this trio unchanged; `benchmarks/bench_vs.py` loads
   ClickBench `hits` the same way. A `scan` cursor will not do here: it yields
   raw Arrow batches, not a table.

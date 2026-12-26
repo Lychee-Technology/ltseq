@@ -16,7 +16,7 @@
 //!   terminals execute (`ordered_df`), planned once; the operator tree and
 //!   the physical-plan text come from the same `ExecutionPlan`.
 //!
-//! The result is private (`LTSeq._explain_pipeline()`). The pipeline compiler
+//! The result is private (`SeqFrame._explain_pipeline()`). The pipeline compiler
 //! of #229 adds its own fields (IR, lowering decision, kernel eligibility,
 //! decline reason) as it lands; ADR 0019 records that design.
 
@@ -28,8 +28,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use crate::engine::RUNTIME;
-use crate::error::LtseqError;
-use crate::LTSeqTable;
+use crate::error::SeqFrameError;
+use crate::SeqFrameTable;
 
 /// One node of a physical plan, in the pre-order walk `physical_operators`
 /// produces.
@@ -75,7 +75,7 @@ pub(crate) fn operator_counts(operators: &[PhysicalOperator]) -> BTreeMap<String
     counts
 }
 
-/// A column of the table's schema: name, LTSeq type string, nullability.
+/// A column of the table's schema: name, SeqFrame type string, nullability.
 #[derive(Debug, Clone)]
 pub(crate) struct ColumnInfo {
     pub name: String,
@@ -96,8 +96,10 @@ pub(crate) struct PipelineExplanation {
 
 /// Plan the table as its terminals would, without executing it.
 ///
-/// Returns `LtseqError` so it can run inside `gil::detached`.
-pub(crate) fn explain_pipeline_impl(table: &LTSeqTable) -> Result<PipelineExplanation, LtseqError> {
+/// Returns `SeqFrameError` so it can run inside `gil::detached`.
+pub(crate) fn explain_pipeline_impl(
+    table: &SeqFrameTable,
+) -> Result<PipelineExplanation, SeqFrameError> {
     let schema = table.require_schema()?;
     let columns = schema
         .fields()
@@ -118,12 +120,12 @@ pub(crate) fn explain_pipeline_impl(table: &LTSeqTable) -> Result<PipelineExplan
     let logical = df
         .clone()
         .into_optimized_plan()
-        .map_err(|e| LtseqError::with_context("Failed to optimize logical plan", e))?;
+        .map_err(|e| SeqFrameError::with_context("Failed to optimize logical plan", e))?;
     let logical_plan = format!("{}", logical.display_indent());
 
     let plan = RUNTIME
         .block_on(df.create_physical_plan())
-        .map_err(|e| LtseqError::with_context("Failed to create physical plan", e))?;
+        .map_err(|e| SeqFrameError::with_context("Failed to create physical plan", e))?;
     let physical_plan = displayable(plan.as_ref()).indent(true).to_string();
     let operators = physical_operators(&plan);
 
@@ -177,14 +179,14 @@ mod tests {
     use datafusion::arrow::array::{Int64Array, RecordBatch};
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
 
-    fn table(sort_specs: Vec<SortSpec>) -> LTSeqTable {
+    fn table(sort_specs: Vec<SortSpec>) -> SeqFrameTable {
         let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, true)]));
         let batch = RecordBatch::try_new(
             Arc::clone(&schema),
             vec![Arc::new(Int64Array::from(vec![3, 1, 2]))],
         )
         .expect("batch");
-        LTSeqTable::from_batches(create_session_context(), vec![batch], schema, sort_specs)
+        SeqFrameTable::from_batches(create_session_context(), vec![batch], schema, sort_specs)
             .expect("table")
     }
 
@@ -232,7 +234,7 @@ mod tests {
 
     #[test]
     fn a_table_without_a_plan_is_reported_as_such() {
-        let t = LTSeqTable::unloaded(create_session_context());
+        let t = SeqFrameTable::unloaded(create_session_context());
         assert!(explain_pipeline_impl(&t).is_err());
     }
 }

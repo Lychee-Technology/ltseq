@@ -1,9 +1,9 @@
 {
   "include": [
-    "py-ltseq"
+    "py-seqframe"
   ],
   "extraPaths": [
-    "py-ltseq"
+    "py-seqframe"
   ],
   "venvPath": ".",
   "venv": ".venv"

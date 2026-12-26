@@ -1,6 +1,6 @@
 <!-- Generated from ../../en/01_hello_sequence.ipynb by tutorials/render_markdown.py. Edit the notebook, not this file. -->
 
-# 01 · Hello LTSeq: Think in Sequences
+# 01 · Hello SeqFrame: Think in Sequences
 
 > **Level** ★☆☆ · **Domain** General · **Prereqs** None
 >
@@ -23,12 +23,12 @@ A 6-row order table (order id, user, amount). Four small tasks:
 3. For each order, see the **previous order's amount** (window thinking 101);
 4. Compute the **running total** of amounts (ordered aggregation 101).
 
-Tiny questions — but each one exercises a core LTSeq capability.
+Tiny questions — but each one exercises a core SeqFrame capability.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-orders = LTSeq.from_dict({
+orders = SeqFrame.from_dict({
     "order_id": ["ORD-001", "ORD-002", "ORD-003", "ORD-004", "ORD-005", "ORD-006"],
     "user":     ["u1", "u2", "u1", "u3", "u2", "u1"],
     "amount":   [120.0, 85.5, 240.0, 60.0, 310.0, 45.0],
@@ -52,7 +52,7 @@ orders.show()
 > +----------+------+--------+
 > ```
 >
-> In Jupyter you can also just evaluate `orders` — LTSeq implements
+> In Jupyter you can also just evaluate `orders` — SeqFrame implements
 > `_repr_html_` and renders a table preview.
 >
 > `show()` prints the table and returns `None`, so it ends a chain: to keep
@@ -84,9 +84,9 @@ big.show()
 
 **Notes**
 
-- The `filter` lambda returns an **expression**, not a Python bool. LTSeq
+- The `filter` lambda returns an **expression**, not a Python bool. SeqFrame
   transpiles it into a DataFusion plan and pushes it down to the Rust engine —
-  a big part of why LTSeq stays fast on large data.
+  a big part of why SeqFrame stays fast on large data.
 - `derive` comes in two styles: keyword style `derive(new=lambda r: ...)` or
   dict style `derive(lambda r: {"new": ...})` (handy for several columns at once).
 - `select` accepts plain column names or an expression list `lambda r: [r.a, r.b]`.
@@ -120,7 +120,7 @@ print(t.sort_keys)        # declared order: [(column, descending?)]
   by it.
 - Calling a sequence window (`shift`, `rolling`, `diff`, `cum_*`) without a
   prior `sort()` (or `assume_sorted()`) raises `SortRequiredError`. That is a
-  **feature, not a bug**: order is an input to computation, and LTSeq refuses
+  **feature, not a bug**: order is an input to computation, and SeqFrame refuses
   to produce unreproducible results when order is unknown.
 - A window with an explicit `.over(order_by=...)`, the usual way to call
   `rank()` or `ntile()`, carries its own order and needs no prior sort
@@ -197,7 +197,7 @@ print(type(df).__name__)
 ## Key takeaways
 
 1. **A table is an ordered sequence.** pandas / SQL treat tables as unordered
-   sets where order is a display concern; LTSeq treats order as computation
+   sets where order is a display concern; SeqFrame treats order as computation
    input. Windows, run detection, sessionization all stand on it.
 2. **Lazy + pushdown.** Chains build a plan; terminal ops execute. Filters are
    pushed to storage, selects prune projections; below it all is a Rust +
@@ -212,9 +212,9 @@ print(type(df).__name__)
 ## Exercises
 
 - Generate an integer sequence with `seq(1, 10)` and verify 1+2+…+n with
-  `cum_sum` (`from ltseq import seq`; like `range` it yields 1…9, and it has
+  `cum_sum` (`from seqframe import seq`; like `range` it yields 1…9, and it has
   no declared order, so `sort("value")` first).
-- Swap `LTSeq.from_dict(...)` for `LTSeq.read_csv("your.csv")` and rerun.
+- Swap `SeqFrame.from_dict(...)` for `SeqFrame.read_csv("your.csv")` and rerun.
 - Drop the `.sort(...)` on purpose and meet `SortRequiredError`.
 - Further reading: the "Core mental model" section in `docs/USER_MODEL.md`.
 

@@ -24,9 +24,9 @@
 3. 按同现次数降序输出——越高越适合捆绑销售/相邻陈列。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-orders = LTSeq.from_rows([
+orders = SeqFrame.from_rows([
     {"order_id": "O1", "product": "啤酒"},
     {"order_id": "O1", "product": "尿布"},
     {"order_id": "O2", "product": "啤酒"},
@@ -88,7 +88,7 @@ cartesian.count()
 - 25 行里有 18 行是噪声：11 行 (A,A) 自配（每条订单明细一行），以及 7 行
   镜像——每个真实组合都以 (A,B) 和 (B,A) 各出现一次。下一步用一行 filter
   同时消灭两者。
-- LTSeq 的 join 支持同表连接，默认的哈希 join 不要求输入有序。
+- SeqFrame 的 join 支持同表连接，默认的哈希 join 不要求输入有序。
   `strategy="merge"` 只检查两张输入是否已按连接键排好，随后执行的是同一个
   join——它多的是一道校验，不是速度。
 
@@ -172,11 +172,11 @@ counted.show()
 - `g.order_id.count()` 数的是组内行数 = 含该对的订单数（前提：每单内商品
   唯一）。在 `group_by().agg()` 里，`g.列名` 指向一列，聚合挂在列上；裸的
   `g.count()` 是 `group_ordered`/`group_sorted` 分组的写法。想要更花哨的
-  输出可用 `concat_agg(g.order_id)`（从 `ltseq` 导入）把订单号拼进单元格。
+  输出可用 `concat_agg(g.order_id)`（从 `seqframe` 导入）把订单号拼进单元格。
 
 ## 关键点解析
 
-- **自连接 = 组合展开的通用逃生舱**：LTSeq 没有专门的组合算子，但 join +
+- **自连接 = 组合展开的通用逃生舱**：SeqFrame 没有专门的组合算子，但 join +
   不等式 filter 可以表达任何"集合内部两两"语义——代价是平方级行数。
 - **suffix 参数**：`join(..., suffix="_b")` 自定义冲突后缀，比默认
   `_right` 更有业务味道；连接键本身永远不带后缀。

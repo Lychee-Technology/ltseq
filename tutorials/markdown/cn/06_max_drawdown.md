@@ -9,7 +9,7 @@
 **学习目标**
 
 - 用 `cum_max()` 求"历史最高水位线"，一行算出回撤序列
-- 掌握 LTSeq 的**状态机算子** `fold`：把"带状态循环"写成一行声明
+- 掌握 SeqFrame 的**状态机算子** `fold`：把"带状态循环"写成一行声明
 - 学会用全表 `agg`（不传 `by`）提取标量结论
 
 ## 问题描述
@@ -23,7 +23,7 @@
 ```python
 import random
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 rng = random.Random(5)
 nav, navs = 1.0, []
@@ -31,7 +31,7 @@ for _ in range(90):
     nav = max(0.2, nav * (1 + rng.gauss(0.001, 0.02)))
     navs.append(round(nav, 4))
 
-t = LTSeq.from_dict({"day": list(range(1, 91)), "nav": navs}).sort("day")
+t = SeqFrame.from_dict({"day": list(range(1, 91)), "nav": navs}).sort("day")
 t.head(3).show()
 ```
 

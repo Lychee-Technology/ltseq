@@ -42,7 +42,7 @@ def generate_report(
     dataset_label = describe_dataset(data_flag, data_file)
 
     lines = [
-        f"# LTSeq autoresearch report — {now}",
+        f"# SeqFrame autoresearch report — {now}",
         "",
         f"**Git SHA**: `{git_sha}` | **Dataset**: {dataset_label}",
         "",
@@ -52,12 +52,12 @@ def generate_report(
     lines += ["## Benchmark comparison (bench_vs)", ""]
     if bench_vs_results and bench_vs_results.get("rounds"):
         lines += [
-            "| Round | LTSeq (s) | DuckDB (s) | Ratio | LTSeq mem (MB) |",
+            "| Round | SeqFrame (s) | DuckDB (s) | Ratio | SeqFrame mem (MB) |",
             "|-------|-----------|------------|-------|----------------|",
         ]
         for r in bench_vs_results["rounds"]:
             name = r.get("round_name", "?")
-            lt = r.get("ltseq", {})
+            lt = r.get("seqframe", {})
             dk = r.get("duckdb", {})
             lt_s = lt.get("median_s", "-")
             dk_s = dk.get("median_s", "-")
@@ -120,7 +120,7 @@ def generate_report(
         "",
         "1. Open the flamegraph SVG files in a browser (see `results/` directory)",
         "2. Pick the highest-priority hypothesis above and implement the change",
-        "3. Run `pytest py-ltseq/tests/ -q` to verify correctness",
+        "3. Run `pytest py-seqframe/tests/ -q` to verify correctness",
         "4. Re-run autoresearch to confirm the performance improvement",
         "",
         "```bash",

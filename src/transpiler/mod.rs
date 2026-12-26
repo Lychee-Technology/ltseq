@@ -42,7 +42,7 @@ pub(crate) use resolve::planned_type;
 pub(crate) use resolve::{binary_input_types, Resolver};
 pub use window_native::pyexpr_to_window_expr;
 
-use crate::error::{transpile_error, LtseqError};
+use crate::error::{transpile_error, SeqFrameError};
 use crate::types::{arg, Arg, PyExpr};
 use datafusion::arrow::datatypes::{DataType, Schema as ArrowSchema};
 use datafusion::logical_expr::{BinaryExpr, Expr, Operator};
@@ -68,9 +68,9 @@ use datafusion::functions::math::expr_fn::{factorial, gcd, lcm};
 /// reference without lowering an expression (`agg`'s bare-column
 /// aggregates, the group dialect's aggregates and row picks) go through it
 /// too, so a missing column raises the same class from every path (#152).
-pub(crate) fn parse_column_expr(name: &str, schema: &ArrowSchema) -> Result<Expr, LtseqError> {
+pub(crate) fn parse_column_expr(name: &str, schema: &ArrowSchema) -> Result<Expr, SeqFrameError> {
     if !schema.fields().iter().any(|f| f.name() == name) {
-        return Err(LtseqError::ColumnNotFound(name.to_string()));
+        return Err(SeqFrameError::ColumnNotFound(name.to_string()));
     }
     // Use Column::new_unqualified to preserve case-sensitive column names
     // (col() function lowercases column names, which breaks uppercase column names like 'IsOfficial')
@@ -119,9 +119,9 @@ pub(crate) fn binary_expr(
     left: Expr,
     right: Expr,
     rx: &Resolver<'_>,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     use literal_policy::Position;
-    let op = parse_binary_op(op).map_err(LtseqError::Transpile)?;
+    let op = parse_binary_op(op).map_err(SeqFrameError::Transpile)?;
     let position = match op {
         BinaryOp::FloorDiv
         | BinaryOp::Native(
@@ -143,10 +143,11 @@ pub(crate) fn binary_expr(
     };
     let (left, right) = match (position, op) {
         (Some(Position::Comparison), BinaryOp::Native(operator)) => {
-            return literals::comparison(operator, left, right, rx).map_err(LtseqError::Transpile)
+            return literals::comparison(operator, left, right, rx)
+                .map_err(SeqFrameError::Transpile)
         }
         (Some(_), _) => {
-            literals::arithmetic_operands(left, right, rx).map_err(LtseqError::Transpile)?
+            literals::arithmetic_operands(left, right, rx).map_err(SeqFrameError::Transpile)?
         }
         (None, _) => (left, right),
     };
@@ -179,14 +180,14 @@ fn parse_binop_expr(
     left: PyExpr,
     right: PyExpr,
     rx: &Resolver<'_>,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     let left_expr = pyexpr_to_datafusion_inner(left, rx)?;
     let right_expr = pyexpr_to_datafusion_inner(right, rx)?;
     binary_expr(op, left_expr, right_expr, rx)
 }
 
 /// Parse a unary operation into a DataFusion expression
-fn parse_unaryop_expr(op: &str, operand: PyExpr, rx: &Resolver<'_>) -> Result<Expr, LtseqError> {
+fn parse_unaryop_expr(op: &str, operand: PyExpr, rx: &Resolver<'_>) -> Result<Expr, SeqFrameError> {
     let operand_expr = pyexpr_to_datafusion_inner(operand, rx)?;
     match op {
         "Not" => Ok(operand_expr.not()),
@@ -202,8 +203,8 @@ pub(crate) fn require_on<T>(on: Option<T>, func: &str) -> Result<T, String> {
 
 /// [`require_on`] as a transpilation error, for the lowering functions.
 /// The evaluators of `search_pattern` and the linear scan keep the message.
-pub(crate) fn receiver<T>(on: Option<T>, func: &str) -> Result<T, LtseqError> {
-    require_on(on, func).map_err(LtseqError::Transpile)
+pub(crate) fn receiver<T>(on: Option<T>, func: &str) -> Result<T, SeqFrameError> {
+    require_on(on, func).map_err(SeqFrameError::Transpile)
 }
 
 /// Resolve the input of a function usable both ways: the receiver for a
@@ -213,7 +214,7 @@ fn resolve_on_or_args(
     args: &[PyExpr],
     rx: &Resolver<'_>,
     func_name: &str,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     match on {
         Some(on) => pyexpr_to_datafusion_inner(on.clone(), rx),
         None => {
@@ -232,18 +233,19 @@ fn parse_call_conditional(
     func: &str,
     args: &[PyExpr],
     rx: &Resolver<'_>,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     match func {
         "if_else" => {
             if args.len() != 3 {
-                return Err(LtseqError::Transpile(
+                return Err(SeqFrameError::Transpile(
                     "if_else requires 3 arguments: condition, true_value, false_value".to_string(),
                 ));
             }
             let cond_expr = pyexpr_to_datafusion_inner(args[0].clone(), rx)?;
             let true_expr = pyexpr_to_datafusion_inner(args[1].clone(), rx)?;
             let false_expr = pyexpr_to_datafusion_inner(args[2].clone(), rx)?;
-            literals::if_else(cond_expr, true_expr, false_expr, rx).map_err(LtseqError::Transpile)
+            literals::if_else(cond_expr, true_expr, false_expr, rx)
+                .map_err(SeqFrameError::Transpile)
         }
         _ => Err(transpile_error!("Not a conditional function: {}", func)),
     }
@@ -255,7 +257,7 @@ fn parse_call_null_ops(
     on: Option<PyExpr>,
     args: Vec<PyExpr>,
     rx: &Resolver<'_>,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     match func {
         "fill_null" => {
             if args.is_empty() {
@@ -266,7 +268,7 @@ fn parse_call_null_ops(
             let on_expr = pyexpr_to_datafusion_inner(receiver(on, func)?, rx)?;
             let default_expr = pyexpr_to_datafusion_inner(args[0].clone(), rx)?;
             literals::coalesce_values(vec![on_expr, default_expr], rx)
-                .map_err(LtseqError::Transpile)
+                .map_err(SeqFrameError::Transpile)
         }
         "is_null" => {
             let on_expr = pyexpr_to_datafusion_inner(receiver(on, func)?, rx)?;
@@ -292,7 +294,7 @@ fn parse_call_null_ops(
                 .into_iter()
                 .map(|a| pyexpr_to_datafusion_inner(a, rx))
                 .collect::<Result<Vec<_>, _>>()?;
-            literals::coalesce_values(coalesce_args, rx).map_err(LtseqError::Transpile)
+            literals::coalesce_values(coalesce_args, rx).map_err(SeqFrameError::Transpile)
         }
         _ => Err(transpile_error!("Not a null operation: {}", func)),
     }
@@ -303,8 +305,8 @@ fn parse_call_null_ops(
 /// their own lowering).
 pub(crate) fn round_decimals(
     decimals: Arg<'_>,
-    lower: impl FnOnce(&PyExpr) -> Result<Expr, LtseqError>,
-) -> Result<Expr, LtseqError> {
+    lower: impl FnOnce(&PyExpr) -> Result<Expr, SeqFrameError>,
+) -> Result<Expr, SeqFrameError> {
     match decimals {
         Arg::Absent => Ok(lit(0i64)),
         Arg::Literal(value) => Ok(lit(value.require_i64("round() decimals")?)),
@@ -318,7 +320,7 @@ fn parse_call_math(
     on: Option<&PyExpr>,
     args: &[PyExpr],
     rx: &Resolver<'_>,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     match func {
         "abs" => {
             use datafusion::functions::math::expr_fn::abs;
@@ -512,7 +514,7 @@ fn parse_call_math(
 /// The Arrow type a `cast(target)` call names. Shared by the row
 /// transpiler and the window planner, which lowers a cast whose input is a
 /// window expression (#312).
-pub(crate) fn cast_target_type(args: &[PyExpr]) -> Result<DataType, LtseqError> {
+pub(crate) fn cast_target_type(args: &[PyExpr]) -> Result<DataType, SeqFrameError> {
     let target_type = match arg(args, 0) {
         Arg::Absent => return Err(transpile_error!("cast requires a target type argument")),
         Arg::Literal(value) => value.require_str("cast() target type")?.to_string(),
@@ -545,7 +547,7 @@ fn parse_call_type_ops(
     on: PyExpr,
     args: Vec<PyExpr>,
     rx: &Resolver<'_>,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     match func {
         "cast" => {
             let on_expr = pyexpr_to_datafusion_inner(on, rx)?;
@@ -567,7 +569,7 @@ fn parse_call_type_ops(
                 .into_iter()
                 .map(|a| pyexpr_to_datafusion_inner(a, rx))
                 .collect::<Result<Vec<_>, _>>()?;
-            literals::in_list(on_expr, list_exprs, rx).map_err(LtseqError::Transpile)
+            literals::in_list(on_expr, list_exprs, rx).map_err(SeqFrameError::Transpile)
         }
         _ => Err(transpile_error!("Not a type operation: {}", func)),
     }
@@ -580,7 +582,7 @@ fn parse_call_string_standalone(
     on: Option<PyExpr>,
     args: Vec<PyExpr>,
     rx: &Resolver<'_>,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     match func {
         "str_char" => {
             // chr(n) → single-character string from code point; standalone: args[0] is the input
@@ -598,7 +600,7 @@ fn parse_call_string_standalone(
         "str_concat_ws" => {
             // concat_ws(delimiter, s1, s2, ...) — first arg is always the delimiter literal
             if args.len() < 2 {
-                return Err(LtseqError::Transpile(
+                return Err(SeqFrameError::Transpile(
                     "str_concat_ws requires a delimiter and at least one string".to_string(),
                 ));
             }
@@ -623,7 +625,7 @@ fn parse_call_string(
     on: PyExpr,
     args: Vec<PyExpr>,
     rx: &Resolver<'_>,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     match func {
         "str_contains" => {
             validate_string_column(&on, rx.arrow(), "str_contains")?;
@@ -849,14 +851,14 @@ fn parse_call_temporal(
     on: PyExpr,
     args: &[PyExpr],
     rx: &Resolver<'_>,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     /// Helper for simple date_part extractions
     fn date_part_extract(
         part: &str,
         func_name: &str,
         on: PyExpr,
         rx: &Resolver<'_>,
-    ) -> Result<Expr, LtseqError> {
+    ) -> Result<Expr, SeqFrameError> {
         validate_temporal_column(&on, rx.arrow(), func_name)?;
         let on_expr = pyexpr_to_datafusion_inner(on, rx)?;
         Ok(date_part(lit(part), on_expr))
@@ -874,14 +876,14 @@ fn parse_call_temporal(
             // Args: (days, months, years[, hours, minutes, seconds, weeks])
             // Legacy form accepts 3 args; extended form accepts 7 args.
             if args.len() < 3 {
-                return Err(LtseqError::Transpile(
+                return Err(SeqFrameError::Transpile(
                     "dt_add requires at least 3 arguments: days, months, years".to_string(),
                 ));
             }
             let on_expr = pyexpr_to_datafusion_inner(on, rx)?;
 
             // An absent field is 0; a present one must be a literal integer.
-            let field = |i: usize, name: &str| -> Result<i64, LtseqError> {
+            let field = |i: usize, name: &str| -> Result<i64, SeqFrameError> {
                 match arg(args, i) {
                     Arg::Absent => Ok(0),
                     Arg::Literal(value) => value.require_i64(&format!("dt_add {name}")),
@@ -923,7 +925,7 @@ fn parse_call_temporal(
                      is out of range"
                 )
             })
-            .map_err(LtseqError::Transpile)?;
+            .map_err(SeqFrameError::Transpile)?;
 
             let interval = ScalarValue::new_interval_mdn(total_months, total_days, total_nanos);
             Ok(on_expr + lit(interval))
@@ -937,8 +939,8 @@ fn parse_call_temporal(
             }
             let on_expr = pyexpr_to_datafusion_inner(on, rx)?;
             let other_expr = pyexpr_to_datafusion_inner(args[0].clone(), rx)?;
-            let other_expr =
-                literals::dt_diff_other(&on_expr, other_expr, rx).map_err(LtseqError::Transpile)?;
+            let other_expr = literals::dt_diff_other(&on_expr, other_expr, rx)
+                .map_err(SeqFrameError::Transpile)?;
 
             let unit = match arg(args, 1) {
                 Arg::Absent => "day".to_string(),
@@ -1023,7 +1025,7 @@ const WINDOW_CALLS: [&str; 12] = [
 /// The refusal of a window function `func` reached by row lowering: a window
 /// applied where only a row expression can be planned, such as the input of
 /// another window.
-fn window_in_row_context(func: &str) -> LtseqError {
+fn window_in_row_context(func: &str) -> SeqFrameError {
     transpile_error!(
         "Window function '{}' requires DataFrame context - should be handled in derive()",
         func
@@ -1033,12 +1035,12 @@ fn window_in_row_context(func: &str) -> LtseqError {
 /// Whether `err` is exactly the refusal `window_in_row_context` builds, and
 /// not merely an error whose text mentions it (a column or method name can
 /// say anything). `derive`'s nested-window hint keys on this (#152).
-pub(crate) fn is_window_in_row_context(err: &LtseqError) -> bool {
-    let LtseqError::Transpile(msg) = err else {
+pub(crate) fn is_window_in_row_context(err: &SeqFrameError) -> bool {
+    let SeqFrameError::Transpile(msg) = err else {
         return false;
     };
     WINDOW_CALLS.iter().any(
-        |func| matches!(window_in_row_context(func), LtseqError::Transpile(own) if own == *msg),
+        |func| matches!(window_in_row_context(func), SeqFrameError::Transpile(own) if own == *msg),
     )
 }
 
@@ -1051,7 +1053,7 @@ fn parse_call_expr(
     on: Option<PyExpr>,
     args: Vec<PyExpr>,
     rx: &Resolver<'_>,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     match func {
         // Conditional
         "if_else" => parse_call_conditional(func, &args, rx),
@@ -1086,10 +1088,10 @@ fn parse_call_expr(
 /// Convert PyExpr to DataFusion Expr, resolved against `schema`: coerced as
 /// DataFusion's analyzer will coerce it, so the type DataFusion reports for
 /// it (and stores for a projection of it) is the type it executes as.
-pub fn pyexpr_to_datafusion(py_expr: PyExpr, schema: &ArrowSchema) -> Result<Expr, LtseqError> {
-    let rx = Resolver::new(schema).map_err(LtseqError::Transpile)?;
+pub fn pyexpr_to_datafusion(py_expr: PyExpr, schema: &ArrowSchema) -> Result<Expr, SeqFrameError> {
+    let rx = Resolver::new(schema).map_err(SeqFrameError::Transpile)?;
     rx.resolve(lower_expr(py_expr, &rx)?)
-        .map_err(LtseqError::Transpile)
+        .map_err(SeqFrameError::Transpile)
 }
 
 /// [`pyexpr_to_datafusion`] for an expression whose name becomes an output
@@ -1100,11 +1102,11 @@ pub fn pyexpr_to_datafusion(py_expr: PyExpr, schema: &ArrowSchema) -> Result<Exp
 pub fn pyexpr_to_named_datafusion(
     py_expr: PyExpr,
     schema: &ArrowSchema,
-) -> Result<Expr, LtseqError> {
-    let rx = Resolver::new(schema).map_err(LtseqError::Transpile)?;
+) -> Result<Expr, SeqFrameError> {
+    let rx = Resolver::new(schema).map_err(SeqFrameError::Transpile)?;
     let lowered = lower_expr(py_expr, &rx)?;
     let name = lowered.schema_name().to_string();
-    let resolved = rx.resolve(lowered).map_err(LtseqError::Transpile)?;
+    let resolved = rx.resolve(lowered).map_err(SeqFrameError::Transpile)?;
     Ok(if resolved.schema_name().to_string() == name {
         resolved
     } else {
@@ -1115,18 +1117,18 @@ pub fn pyexpr_to_named_datafusion(
 /// Lower `py_expr` without resolving it: the row-level part of an
 /// expression that the window and group dialects lower, resolve as a whole,
 /// and ask `rx` about.
-pub(crate) fn lower_expr(py_expr: PyExpr, rx: &Resolver<'_>) -> Result<Expr, LtseqError> {
+pub(crate) fn lower_expr(py_expr: PyExpr, rx: &Resolver<'_>) -> Result<Expr, SeqFrameError> {
     pyexpr_to_datafusion_inner(py_expr, rx)
 }
 
 /// Lower one PyExpr node, recursively (see `lower_expr`). Each node is
 /// lowered through `Resolver::lowering`, so questions about it while its
 /// parent is lowered do not coerce it again.
-fn pyexpr_to_datafusion_inner(py_expr: PyExpr, rx: &Resolver<'_>) -> Result<Expr, LtseqError> {
+fn pyexpr_to_datafusion_inner(py_expr: PyExpr, rx: &Resolver<'_>) -> Result<Expr, SeqFrameError> {
     crate::stack::guarded(|| rx.lowering(|| lower_node(py_expr, rx)))
 }
 
-fn lower_node(py_expr: PyExpr, rx: &Resolver<'_>) -> Result<Expr, LtseqError> {
+fn lower_node(py_expr: PyExpr, rx: &Resolver<'_>) -> Result<Expr, SeqFrameError> {
     match py_expr {
         PyExpr::Column(name) => parse_column_expr(&name, rx.arrow()),
         PyExpr::Literal(value) => Ok(lit(value.to_scalar_value())),
@@ -1270,7 +1272,7 @@ fn validate_string_column(
     on: &PyExpr,
     schema: &ArrowSchema,
     func_name: &str,
-) -> Result<(), LtseqError> {
+) -> Result<(), SeqFrameError> {
     if let PyExpr::Column(col_name) = on {
         if let Some(dtype) = get_column_type(col_name, schema) {
             if !is_string_type(&dtype) {
@@ -1302,7 +1304,7 @@ fn dt_elapsed(
     other_expr: Expr,
     rx: &Resolver<'_>,
     unit_seconds: i64,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     use datafusion::arrow::datatypes::TimeUnit;
 
     let type_of = |expr: &Expr| {
@@ -1406,7 +1408,7 @@ fn dt_elapsed(
                      both sides must be dates or timestamps"
             )
         })
-        .map_err(LtseqError::Transpile)?;
+        .map_err(SeqFrameError::Transpile)?;
     let on_expr = cast(on_expr, &on_type, &on_coerced);
     let other_expr = cast(other_expr, &other_type, &other_coerced);
     let diff_expr = on_expr - other_expr;
@@ -1442,7 +1444,7 @@ fn validate_temporal_column(
     on: &PyExpr,
     schema: &ArrowSchema,
     func_name: &str,
-) -> Result<(), LtseqError> {
+) -> Result<(), SeqFrameError> {
     if let PyExpr::Column(col_name) = on {
         if let Some(dtype) = get_column_type(col_name, schema) {
             if !is_temporal_type(&dtype) {
@@ -1458,7 +1460,7 @@ fn validate_temporal_column(
 }
 
 // Table-driven unit tests for the pure serialization→Expr mapping layer
-// (issue #150). End-to-end DSL coverage lives in py-ltseq/tests/; the
+// (issue #150). End-to-end DSL coverage lives in py-seqframe/tests/; the
 // Python-side deserializer (dict_to_py_expr) needs an interpreter and is
 // covered there too.
 #[cfg(test)]
@@ -1627,7 +1629,7 @@ mod tests {
         let schema = test_schema();
         let err = pyexpr_to_datafusion(col_expr("nope"), &schema).unwrap_err();
         assert!(
-            matches!(&err, LtseqError::ColumnNotFound(name) if name == "nope"),
+            matches!(&err, SeqFrameError::ColumnNotFound(name) if name == "nope"),
             "{err:?}"
         );
         assert_eq!(err.to_string(), "Column 'nope' not found in schema");
@@ -1655,7 +1657,7 @@ mod tests {
         ] {
             let err = lowered.unwrap_err();
             assert!(
-                matches!(&err, LtseqError::ColumnNotFound(name) if name == "nope"),
+                matches!(&err, SeqFrameError::ColumnNotFound(name) if name == "nope"),
                 "{err:?}"
             );
         }
@@ -1668,7 +1670,7 @@ mod tests {
         let schema = test_schema();
         let err = pyexpr_to_datafusion(call_expr("str_contains", col_expr("a"), vec![]), &schema)
             .unwrap_err();
-        assert!(matches!(&err, LtseqError::Transpile(_)), "{err:?}");
+        assert!(matches!(&err, SeqFrameError::Transpile(_)), "{err:?}");
     }
 
     #[test]
@@ -1987,9 +1989,9 @@ mod tests {
         let schema = test_schema();
         let err =
             pyexpr_to_datafusion(col_expr("x requires DataFrame context"), &schema).unwrap_err();
-        assert!(matches!(err, LtseqError::ColumnNotFound(_)), "{err:?}");
+        assert!(matches!(err, SeqFrameError::ColumnNotFound(_)), "{err:?}");
         assert!(!is_window_in_row_context(&err));
-        assert!(!is_window_in_row_context(&LtseqError::Transpile(
+        assert!(!is_window_in_row_context(&SeqFrameError::Transpile(
             "Method 'requires DataFrame context' not yet supported".into()
         )));
     }
@@ -2091,7 +2093,7 @@ mod tests {
             let err = pyexpr_to_datafusion(call_expr("is_in", col_expr("a"), items), &schema)
                 .unwrap_err();
             assert!(
-                matches!(&err, LtseqError::Transpile(message) if *message == format!(
+                matches!(&err, SeqFrameError::Transpile(message) if *message == format!(
                     "is_in takes literal values only, but item {position} is an expression"
                 )),
                 "{err:?}"

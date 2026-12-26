@@ -11,14 +11,14 @@ These examples show how to work with linked tables without explicit materializat
 
 from pathlib import Path
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 DATA_DIR = Path(__file__).resolve().parent
 
 
 def load_tables():
-    orders = LTSeq.read_csv(str(DATA_DIR / "orders.csv"))
-    products = LTSeq.read_csv(str(DATA_DIR / "products.csv"))
+    orders = SeqFrame.read_csv(str(DATA_DIR / "orders.csv"))
+    products = SeqFrame.read_csv(str(DATA_DIR / "products.csv"))
     return orders, products
 
 
@@ -118,7 +118,7 @@ def phase_9_chained_linking():
 
     # Load all three tables
     orders, products = load_tables()
-    categories = LTSeq.read_csv(str(DATA_DIR / "categories.csv"))
+    categories = SeqFrame.read_csv(str(DATA_DIR / "categories.csv"))
 
     print("\n1. Link orders → products:")
     linked1 = orders.link(
@@ -128,7 +128,7 @@ def phase_9_chained_linking():
 
     print("\n2. Materialize first link:")
     mat1 = linked1.to_ltseq()
-    print(f"   Materialized to LTSeq with {len(mat1)} rows")
+    print(f"   Materialized to SeqFrame with {len(mat1)} rows")
     print(f"   Schema: {list(mat1._schema.keys())}")
 
     print("\n3. Link materialized result → categories:")
@@ -166,7 +166,7 @@ def phase_13_aggregate_linked_data():
         products, on=lambda o, p: o.product_id == p.product_id, as_="prod"
     )
 
-    print("\n1. Basic aggregation patterns (transforms return LTSeq):")
+    print("\n1. Basic aggregation patterns (transforms return SeqFrame):")
     print("   linked.to_ltseq().group_by('prod_name')")
     print("          .agg(total_orders=lambda r: r.id.count())")
 

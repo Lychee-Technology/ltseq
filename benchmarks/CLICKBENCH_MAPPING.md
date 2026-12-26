@@ -1,4 +1,4 @@
-# LTSeq ClickBench 与标准 ClickBench 对应关系
+# SeqFrame ClickBench 与标准 ClickBench 对应关系
 
 ## 一、标准 ClickBench 简介
 
@@ -19,9 +19,9 @@
 
 ---
 
-## 二、LTSeq ClickBench 设计思路
+## 二、SeqFrame ClickBench 设计思路
 
-LTSeq 的 ClickBench 使用**完全相同的数据集**（`hits.parquet`，1 亿行），但采用 **3 轮递进式**对比设计，而非直接复现全部 43 条查询。
+SeqFrame 的 ClickBench 使用**完全相同的数据集**（`hits.parquet`，1 亿行），但采用 **3 轮递进式**对比设计，而非直接复现全部 43 条查询。
 
 | 轮次 | 场景 | 考察的问题 |
 |---|---|---|
@@ -35,7 +35,7 @@ LTSeq 的 ClickBench 使用**完全相同的数据集**（`hits.parquet`，1 亿
 
 ### Round 1：基础聚合（Top 10 URLs）
 
-**LTSeq 实现：**
+**SeqFrame 实现：**
 ```python
 (
     t.agg(by=lambda r: r.url, cnt=lambda g: g.url.count())
@@ -70,7 +70,7 @@ LIMIT 10
 
 ### Round 2：用户会话切割（Sessionization）
 
-**LTSeq 实现：**
+**SeqFrame 实现：**
 ```python
 # 定义切分条件：用户变了，或时间间隔 > 1800 秒
 cond = lambda r: (r.userid != r.userid.shift(1)) | (r.eventtime - r.eventtime.shift(1) > 1800)
@@ -95,7 +95,7 @@ FROM Diff
 
 标准 ClickBench **不包含任何窗口函数查询**，也没有行间依赖（Inter-row Dependency）类型的查询。R2 代表了标准 ClickBench 刻意回避的一类问题——需要维护跨行状态的顺序计算。
 
-| 特征 | 标准 ClickBench（Q1-Q43） | LTSeq R2（Sessionization） |
+| 特征 | 标准 ClickBench（Q1-Q43） | SeqFrame R2（Sessionization） |
 |---|---|---|
 | 行间依赖 | 无 | 有（每行依赖前一行的时间戳） |
 | 窗口函数 | 无 | LAG / shift |
@@ -106,7 +106,7 @@ FROM Diff
 
 ### Round 3：严格顺序漏斗（URL Funnel）
 
-**LTSeq 实现：**
+**SeqFrame 实现：**
 ```python
 t_sorted.search_pattern_count(
     lambda r: r.url.s.starts_with("http://liver.ru/saint-peterburg"),
@@ -135,7 +135,7 @@ WHERE starts_with(url, 'http://liver.ru/saint-peterburg')
 
 标准 ClickBench 同样不包含任何顺序模式匹配（Sequential Pattern Matching）查询。R3 用 `watchid` 区分同一用户在同一时间的访问，使窗口顺序与 Parquet 文件中的顺序一致。
 
-| 特征 | 标准 ClickBench（Q1-Q43） | LTSeq R3（Funnel） |
+| 特征 | 标准 ClickBench（Q1-Q43） | SeqFrame R3（Funnel） |
 |---|---|---|
 | 多步骤顺序匹配 | 无 | 3 步严格顺序（Step1 → Step2 → Step3） |
 | LEAD 窗口函数 | 无 | LEAD(url), LEAD(url, 2) |
@@ -149,19 +149,19 @@ WHERE starts_with(url, 'http://liver.ru/saint-peterburg')
 │
 ├── Q1–Q43：无序批量集合运算（GROUP BY, COUNT, SUM, LIKE, ORDER BY）
 │   │
-│   └── LTSeq R1 对应 → Q34（URL GROUP BY COUNT LIMIT 10）
+│   └── SeqFrame R1 对应 → Q34（URL GROUP BY COUNT LIMIT 10）
 │                        及同类型的 Q16、Q13、Q9 等
 │
 └── [标准 ClickBench 的盲区]
     │
     ├── 行间依赖 / 窗口函数（LAG/LEAD）
-    │   └── LTSeq R2 对应 → 用户会话切割（Sessionization）
+    │   └── SeqFrame R2 对应 → 用户会话切割（Sessionization）
     │
     └── 顺序模式匹配（Sequential Pattern Matching）
-        └── LTSeq R3 对应 → URL 漏斗分析（Funnel）
+        └── SeqFrame R3 对应 → URL 漏斗分析（Funnel）
 ```
 
-| 维度 | 标准 ClickBench | LTSeq ClickBench R1 | LTSeq ClickBench R2 | LTSeq ClickBench R3 |
+| 维度 | 标准 ClickBench | SeqFrame ClickBench R1 | SeqFrame ClickBench R2 | SeqFrame ClickBench R3 |
 |---|---|---|---|---|
 | **数据集** | hits（1 亿行） | 同左 | 同左 | 同左 |
 | **查询类型** | 集合运算（Set Ops） | 集合运算 | 序列运算（Seq Ops） | 序列运算 |
@@ -178,7 +178,7 @@ R1 是普通的 DataFusion 聚合。R2 和 R3 在满足下列条件时使用专�
 
 快路径（并行直读 Parquet，只数分组边界）要求同时满足：
 
-1. 表直接来自对单个 Parquet 文件的 `LTSeq.read_parquet(...)`，再接 `assume_sorted(...)`。其他来源（CSV、`from_arrow`、`collect()`）或两者之间的任何变换（包括 `sort()`）都会断开与文件的关联。
+1. 表直接来自对单个 Parquet 文件的 `SeqFrame.read_parquet(...)`，再接 `assume_sorted(...)`。其他来源（CSV、`from_arrow`、`collect()`）或两者之间的任何变换（包括 `sort()`）都会断开与文件的关联。
 2. 以 `first().count()`（或 `len()` 作用于 `first()`）消费分组。对 `first()` 的其他用法会通过 DataFusion 窗口函数物化分组表。
 3. `cond` 由 `|`、`&` 组合而成，且每个叶子恰好是 `r.c != r.c.shift(1)`（`c` 是 Int32/Int64/UInt32/UInt64 或 timestamp 列），或 `(r.c - r.c.shift(1)) > N`（`c` 是 Int64 列，`N` 是整数字面量，或有限、取整数值且绝对值小于 `2**53` 的浮点字面量）。R2 的谓词正是这个形状。操作数交换（`r.c.shift(1) != r.c`）、其他比较（`>=`、`<`、`==`）、`n != 1` 的 `shift(n)`、字符串列、`is_null()` 都不在其内。
 
@@ -193,4 +193,4 @@ R1 是普通的 DataFusion 聚合。R2 和 R3 在满足下列条件时使用专�
 
 内核中，若所有步骤都是同一字符串列上的 `r.c.s.starts_with("字面量")`，就对原始字符串做前缀循环比较。这只取决于形状而不是列名，R3 在 `url` 上的三个前缀只是其中一例。其他步骤谓词在每个 row group 上向量化求值；内核无法求值的谓词会让整个计数回退到通用路径。
 
-不满足条件 1、未指定 `partition_by` 或内核放弃时，通用路径按声明顺序把所需列收集为一个批次，并在整批上求值第 1 步。同一列上的后续 `starts_with` 步骤只在第 1 步命中的行上做前缀比较；其他步骤各自在整批上求值。两条路径都用 LTSeq 自己的求值器而不是 DataFusion，该求值器没有隐式类型转换（#188）。
+不满足条件 1、未指定 `partition_by` 或内核放弃时，通用路径按声明顺序把所需列收集为一个批次，并在整批上求值第 1 步。同一列上的后续 `starts_with` 步骤只在第 1 步命中的行上做前缀比较；其他步骤各自在整批上求值。两条路径都用 SeqFrame 自己的求值器而不是 DataFusion，该求值器没有隐式类型转换（#188）。

@@ -11,7 +11,7 @@
 
 ## 决策
 
-**返回 `LTSeq`、`NestedTable`、`LinkedTable`、`PartitionedTable` 的普通关系变换 API（filter/select/derive/sort/slice/join/group/link）必须留在惰性的 Rust/DataFusion 查询路径上。** 这些 API 内部禁止 `to_pandas()`、`to_arrow()`、`from_arrow()`、`from_pandas()`、`_from_rows()`、Arrow 往返或逐行 Python。物化只保留给显式的导出/终端/构造 API（`to_pandas()`、`to_arrow()`、`to_dicts()`、`collect()`、`from_arrow()`、`from_pandas()`）。
+**返回 `SeqFrame`、`NestedTable`、`LinkedTable`、`PartitionedTable` 的普通关系变换 API（filter/select/derive/sort/slice/join/group/link）必须留在惰性的 Rust/DataFusion 查询路径上。** 这些 API 内部禁止 `to_pandas()`、`to_arrow()`、`from_arrow()`、`from_pandas()`、`_from_rows()`、Arrow 往返或逐行 Python。物化只保留给显式的导出/终端/构造 API（`to_pandas()`、`to_arrow()`、`to_dicts()`、`collect()`、`from_arrow()`、`from_pandas()`）。
 
 ### 已记录的 eager 边界
 
@@ -37,7 +37,7 @@
 
 - 对被覆盖的关系变换而言，性能保持可预期，DataFusion 保有整计划优化空间。
 - 该规则反过来约束其他 API 设计：`partition(by=...)` 只接受简单列表达式，因为派生表达式的可调用对象会被迫物化（见 [ADR 0010](0010-four-table-object-types.cn.md)）。
-- **强制手段是部分的。** `py-ltseq/tests/test_no_materialization_rule.py` 是源码扫描式守卫：对选定的 `src/ops/` 模块 grep SQL/MemTable 标记（`session.sql`、`.sql(&`、`MemTable::try_new`），并放行已记录的例外。它**不**检测普通 `.collect()` 调用：它专门防的是 SQL 往返模式，而非一切 eager 执行。唯有 `pivot.rs` 还会检查任何执行：只有透视键的发现可以执行（#155）。维护上面这份 eager 边界清单是文档义务，CI 并不校验。
+- **强制手段是部分的。** `py-seqframe/tests/test_no_materialization_rule.py` 是源码扫描式守卫：对选定的 `src/ops/` 模块 grep SQL/MemTable 标记（`session.sql`、`.sql(&`、`MemTable::try_new`），并放行已记录的例外。它**不**检测普通 `.collect()` 调用：它专门防的是 SQL 往返模式，而非一切 eager 执行。唯有 `pivot.rs` 还会检查任何执行：只有透视键的发现可以执行（#155）。维护上面这份 eager 边界清单是文档义务，CI 并不校验。
 - 一个持续存在的压力点：防止 SQL 式 fallback 路径变成意外的物化黑洞（见 [ADR 0006](0006-multi-path-execution-strategy.cn.md)）。
 
 ## 来源
@@ -47,4 +47,4 @@
 - `docs/DESIGN_SUMMARY.cn.md`: §5.4、§7.4
 - `docs/USER_MODEL.cn.md`: 物化模型
 - `docs/api.cn.md`: §3.2 `fold`
-- 代码：`src/ops/sort.rs`、`src/ops/asof_join.rs`、`src/ops/pivot.rs`、`src/ops/mutation.rs`、`src/ops/pattern_match.rs`、`src/ops/linear_scan.rs`、`py-ltseq/tests/test_no_materialization_rule.py`
+- 代码：`src/ops/sort.rs`、`src/ops/asof_join.rs`、`src/ops/pivot.rs`、`src/ops/mutation.rs`、`src/ops/pattern_match.rs`、`src/ops/linear_scan.rs`、`py-seqframe/tests/test_no_materialization_rule.py`

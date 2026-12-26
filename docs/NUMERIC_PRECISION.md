@@ -1,6 +1,6 @@
 # Numeric precision
 
-What LTSeq's numbers guarantee today, what exact results were measured to cost, what was decided, and what to do if you need more precision than the package gives.
+What SeqFrame's numbers guarantee today, what exact results were measured to cost, what was decided, and what to do if you need more precision than the package gives.
 
 Written on 2026-12-24, after the decisions it records. The behavior was checked on the published 0.1.0 wheel (Linux x86-64, pyarrow 25.0.1). The [Chinese version](NUMERIC_PRECISION.cn.md) says the same.
 
@@ -48,8 +48,8 @@ Compensated summation, a common middle way, cost 1.1 to 1.6× on windows. It is 
 - **The current package does not compute exact float statistics.** The 0.3.0 preview keeps the behavior above.
 - **v0.5 still specifies exact results** ([contract §14.2](proposals/v0.5/contract/aggregation.md#142-aggregate-expressions)). The owner kept that on 2026-12-11 with a [cost budget per operation](proposals/v0.5/review/history/m0-budget-closure.md). Two parts wait for cheaper designs (#528): rolling statistics and statistics over many groups. This page changes nothing in the contract.
 - **The prototypes were removed on 2026-12-10** (#486, PR #489). Their numbers had served the decision, and more than 7,000 lines of Rust had to keep compiling on every change. Commit `5fb8160` is the last that has them.
-- **0.3.0 accepts integer overflow, `decimal128` sum overflow and the rolling float error** ([owner decision](https://github.com/Lychee-Technology/ltseq/issues/333#issuecomment-8023635526)) as [known limitations](reference/limitations.md#integer-overflow). #502 and #501 correct them in v0.5.
-- **`time64[ns]` truncation is accepted for 0.3.0** ([owner decision](https://github.com/Lychee-Technology/ltseq/issues/333#issuecomment-8016638981)). It needs values finer than a microsecond, and the exact value stays readable through `to_arrow()`. v0.5 raises an error instead.
+- **0.3.0 accepts integer overflow, `decimal128` sum overflow and the rolling float error** ([owner decision](https://github.com/seqframe/seqframe/issues/333#issuecomment-8023635526)) as [known limitations](reference/limitations.md#integer-overflow). #502 and #501 correct them in v0.5.
+- **`time64[ns]` truncation is accepted for 0.3.0** ([owner decision](https://github.com/seqframe/seqframe/issues/333#issuecomment-8016638981)). It needs values finer than a microsecond, and the exact value stays readable through `to_arrow()`. v0.5 raises an error instead.
 - **Release checks record only what can decide something.** PR #595 would have printed, in each of the nine release cells, which rows `head` returns from a table without a declared order. No two cells printed the same rows, and nothing says which would be right, so the PR was closed on 2026-12-24. The suite already asserts what does have to hold.
 
 The rule behind removing the prototypes, the `time64[ns]` decision and closing #595: extra precision, in a result or in the evidence for it, has to change a decision or a user's outcome to be worth its upkeep.
@@ -63,10 +63,10 @@ Start with the first option that covers your case.
 ```python
 import pyarrow as pa
 from decimal import Decimal
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 amount = pa.array([Decimal("1.10"), Decimal("2.20")], pa.decimal128(20, 2))
-t = LTSeq.from_arrow(pa.table({"g": [1, 1], "amount": amount}))
+t = SeqFrame.from_arrow(pa.table({"g": [1, 1], "amount": amount}))
 t.group_by("g").agg(total=lambda g: g.amount.sum())   # 3.30, exactly
 ```
 
@@ -76,7 +76,7 @@ t.group_by("g").agg(total=lambda g: g.amount.sum())   # 3.30, exactly
 
 **2. Integers that may overflow: cast them to a decimal first.** Cast the column with `pa.decimal128(38, 0)` in pyarrow before `from_arrow`.
 
-**3. An exact float sum or mean: finish in Python.** Let LTSeq filter and group, then round once with `math.fsum`. This converts every remaining value to a Python float, so reduce the data first.
+**3. An exact float sum or mean: finish in Python.** Let SeqFrame filter and group, then round once with `math.fsum`. This converts every remaining value to a Python float, so reduce the data first.
 
 ```python
 import math

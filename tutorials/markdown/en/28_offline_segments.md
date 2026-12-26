@@ -30,9 +30,9 @@ Prediction: device A heartbeats 0, 3, 6, 15, 18, 60, 63 → offline (6,15) 9
 minutes and (18,60) 42 minutes; device B 0, 2, 4, 7 → none.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-hb = LTSeq.from_rows([
+hb = SeqFrame.from_rows([
     {"device": "A", "ts": 0},
     {"device": "A", "ts": 3},
     {"device": "A", "ts": 6},
@@ -124,7 +124,7 @@ length in minutes), then rank by duration descending inside each device —
 `rank().over(partition_by=, order_by=, descending=)` in one shot.
 
 ```python
-from ltseq import rank
+from seqframe import rank
 
 offline = gapped.filter(lambda r: r.gap > 5).derive(
     start=lambda r: r.prev,
@@ -193,7 +193,7 @@ worst.show()
   Top-K natively.
 
 ```python
-from ltseq import count_if, max_if
+from seqframe import count_if, max_if
 
 per_device = (
     gapped

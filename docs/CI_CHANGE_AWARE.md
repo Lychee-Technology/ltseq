@@ -161,7 +161,7 @@ Markdown file or anything under `docs/` is documentation would have counted
 check reads today:
 
 - three changed the v0.5 contract pages, which
-  `py-ltseq/tests/literal_grid/test_contract.py` reads to grade the literal
+  `py-seqframe/tests/literal_grid/test_contract.py` reads to grade the literal
   grid. One of them, `2c2a810` (#405, 2026-11-15), landed after that test
   (`a649a23`, 2026-11-11), so a skip would have skipped the check of
   exactly what it changed. The other two predate the test;
@@ -211,7 +211,7 @@ running: `tools/pytest_file_audit.py` records every tracked file a test
 process opens through Python, and `ci_changes.py audit` fails if any of
 them is on the documentation list.
 
-The run behind this page: the whole Python suite (`pytest py-ltseq/tests/
+The run behind this page: the whole Python suite (`pytest py-seqframe/tests/
 -n 6`, the memory harness deselected as by default) and `pytest
 tutorials/`, on Linux with Python 3.13, on 2026-12-08, at `cb73981` with
 this change applied. Its processes opened 391 tracked files. The only

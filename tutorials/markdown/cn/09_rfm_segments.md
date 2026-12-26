@@ -24,10 +24,10 @@ R / F / M 各按四分位打 1~4 分，再按经典规则输出分层：
 重要价值 / 重要发展 / 重要保持 / 重要挽留 / 一般用户。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 orders = (
-    LTSeq.from_rows([
+    SeqFrame.from_rows([
         {"user": "u1", "order_id": "o1",  "date": "2026-09-28", "amount": 1200.0},
         {"user": "u1", "order_id": "o2",  "date": "2026-09-30", "amount": 380.0},
         {"user": "u2", "order_id": "o3",  "date": "2026-06-15", "amount": 90.0},
@@ -87,7 +87,7 @@ rfm.show()
 
 ```python
 from datetime import date
-from ltseq.expr import LiteralExpr
+from seqframe.expr import LiteralExpr
 
 rfm = (
     rfm
@@ -118,7 +118,7 @@ rfm.select("user", "last_date", "recency", "freq", "monetary").show()
 **解析**
 
 - `derive(snap=lambda r: LiteralExpr(date(2026, 10, 1)))`：`derive` 的 lambda 必须
-  返回表达式，直接返回 `date` 会报 `TypeError`；`LiteralExpr`（来自 `ltseq.expr`）
+  返回表达式，直接返回 `date` 会报 `TypeError`；`LiteralExpr`（来自 `seqframe.expr`）
   把字面量包成常量列，观察点参数化就改这一处。
 - `dt.diff(other)` = `self - other`，`unit` 默认 `"day"`，日期对日期返回整天数
   （float）；也支持 `month / year / hour / minute / second`。
@@ -130,7 +130,7 @@ rfm.select("user", "last_date", "recency", "freq", "monetary").show()
 声明，全表不需要先 sort**。分数方向统一成"越大越好"，所以用 `5 - 桶号` 翻转。
 
 ```python
-from ltseq import ntile
+from seqframe import ntile
 
 # ntile 按行位置切桶，所以每个排序键都用消费额打破并列（见解析）
 rfm = rfm.derive(lambda r: {
@@ -184,7 +184,7 @@ rfm.select("user", "recency", "freq", "monetary", "r_score", "f_score", "m_score
 - 其余 → 一般用户。
 
 ```python
-from ltseq import when
+from seqframe import when
 
 rfm = rfm.derive(
     segment=lambda r: when(
@@ -240,7 +240,7 @@ rfm.show()
 
 - 十分位版：`ntile(10)` 打 1~10 分，分层规则改用 R/F/M 三分之和。
 - 加一列 `channel`，用 `.over(partition_by=r.channel, ...)`：分渠道各自四分位。
-- 把"观察点"从常量改成 `today()`（`from ltseq import today`）自动对齐运行日（UTC 日期）。
+- 把"观察点"从常量改成 `today()`（`from seqframe import today`）自动对齐运行日（UTC 日期）。
 
 ---
 **上一例**：[08 · 用户留存](08_user_retention.md) · **下一例**：[10 · 会话切分](10_sessionization.md)

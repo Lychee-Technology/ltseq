@@ -1,4 +1,4 @@
-# LTSeq Module Guide
+# SeqFrame Module Guide
 
 Related documents:
 
@@ -25,8 +25,8 @@ Use this together with:
 Top-level directories with architectural significance:
 
 - `src/`: Rust execution core
-- `py-ltseq/ltseq/`: Python package and public API layer
-- `py-ltseq/tests/`: capability-oriented tests
+- `py-seqframe/seqframe/`: Python package and public API layer
+- `py-seqframe/tests/`: capability-oriented tests
 - `examples/`: user workflows and product examples
 - `docs/`: API, architecture, and design documents
 - `benchmarks/`: performance experiments and autoresearch tooling
@@ -39,9 +39,9 @@ Top-level directories with architectural significance:
 
 Start with:
 
-- `py-ltseq/ltseq/core.py`
-- the relevant mixin file in `py-ltseq/ltseq/`
-- the matching test file in `py-ltseq/tests/`
+- `py-seqframe/seqframe/core.py`
+- the relevant mixin file in `py-seqframe/seqframe/`
+- the matching test file in `py-seqframe/tests/`
 
 ### If you are debugging execution behavior or Rust errors
 
@@ -55,9 +55,9 @@ Start with:
 
 Start with:
 
-- `py-ltseq/ltseq/expr/transforms.py`
-- `py-ltseq/ltseq/expr/proxy.py`
-- `py-ltseq/ltseq/expr/types.py`
+- `py-seqframe/seqframe/expr/transforms.py`
+- `py-seqframe/seqframe/expr/proxy.py`
+- `py-seqframe/seqframe/expr/types.py`
 - `src/types.rs`
 - `src/transpiler/mod.rs`
 
@@ -65,8 +65,8 @@ Start with:
 
 Start with:
 
-- `py-ltseq/ltseq/transforms.py`
-- `py-ltseq/ltseq/joins.py`
+- `py-seqframe/seqframe/transforms.py`
+- `py-seqframe/seqframe/joins.py`
 - `src/ops/sort.rs`
 - `src/ops/window.rs`
 - the sort/window tests
@@ -75,13 +75,13 @@ Start with:
 
 ## Python Package Tour
 
-### `py-ltseq/ltseq/__init__.py`
+### `py-seqframe/seqframe/__init__.py`
 
-Public package surface. Re-exports `LTSeq`, expression helpers, and high-level wrapper types.
+Public package surface. Re-exports `SeqFrame`, expression helpers, and high-level wrapper types.
 
-### `py-ltseq/ltseq/core.py`
+### `py-seqframe/seqframe/core.py`
 
-Main table class definition. This is where `LTSeq` is assembled from mixins and where common metadata lives.
+Main table class definition. This is where `SeqFrame` is assembled from mixins and where common metadata lives.
 
 Important things here:
 
@@ -90,7 +90,7 @@ Important things here:
 - common representation helpers
 - top-level object metadata such as `_schema` and `_sort_keys`
 
-### `py-ltseq/ltseq/io_ops.py`
+### `py-seqframe/seqframe/io_ops.py`
 
 Read/write and interoperability surface.
 
@@ -101,7 +101,7 @@ Read this when working on:
 - constructors such as `from_dict`, `from_rows`, `from_arrow`, `from_pandas`
 - streaming entrypoints
 
-### `py-ltseq/ltseq/transforms.py`
+### `py-seqframe/seqframe/transforms.py`
 
 Core transform API.
 
@@ -115,7 +115,7 @@ Read this when working on:
 - sort metadata propagation
 - lookup-aware derive behavior
 
-### `py-ltseq/ltseq/joins.py`
+### `py-seqframe/seqframe/joins.py`
 
 Join-facing API entrypoints.
 
@@ -126,7 +126,7 @@ Read this when working on:
 - join preconditions and user-facing validation
 - as-of join API behavior
 
-### `py-ltseq/ltseq/aggregation.py`
+### `py-seqframe/seqframe/aggregation.py`
 
 Aggregation, grouping, and partition-related API entrypoints.
 
@@ -138,15 +138,15 @@ Read this when working on:
 - `group_sorted`
 - `partition`
 
-### `py-ltseq/ltseq/advanced_ops.py`
+### `py-seqframe/seqframe/advanced_ops.py`
 
 Set operations and advanced user-facing methods that do not fit basic transforms cleanly.
 
-### `py-ltseq/ltseq/mutation_mixin.py`
+### `py-seqframe/seqframe/mutation_mixin.py`
 
-Mutation helpers with copy-on-write behavior. Read this when changing methods that look mutative from the user perspective but still need to preserve LTSeq's immutable table style.
+Mutation helpers with copy-on-write behavior. Read this when changing methods that look mutative from the user perspective but still need to preserve SeqFrame's immutable table style.
 
-### `py-ltseq/ltseq/lookup.py`
+### `py-seqframe/seqframe/lookup.py`
 
 Lookup expression rewriting. This is the bridge that lets derive expressions trigger join-like behavior without exposing a separate user-level join step.
 
@@ -156,27 +156,27 @@ Lookup expression rewriting. This is the bridge that lets derive expressions tri
 
 The expression subsystem is split across several focused files.
 
-### `py-ltseq/ltseq/expr/proxy.py`
+### `py-seqframe/seqframe/expr/proxy.py`
 
 Defines the proxy objects used to capture lambda expressions. If a lambda references a column, this file is in the path.
 
-### `py-ltseq/ltseq/expr/base.py`
+### `py-seqframe/seqframe/expr/base.py`
 
 Base expression machinery and serialization behavior.
 
-### `py-ltseq/ltseq/expr/types.py`
+### `py-seqframe/seqframe/expr/types.py`
 
 Concrete expression node types such as columns, calls, aliases, windows, and literals.
 
-### `py-ltseq/ltseq/expr/accessors.py`
+### `py-seqframe/seqframe/expr/accessors.py`
 
 String and datetime accessor surface such as `.s` and `.dt`.
 
-### `py-ltseq/ltseq/expr/transforms.py`
+### `py-seqframe/seqframe/expr/transforms.py`
 
 Core lambda-to-expression conversion. If you need to understand how `lambda r: r.a > 1` becomes a serialized tree, start here.
 
-This file also contains the limited AST transformation used for `is None` and `is not None` inside lambdas. Python cannot overload `is`, so `_transform_lambda_for_none_checks` locates the lambda in its module's AST (each lambda on the line is compiled in the same context as the original: the same free variables, the defining module's `from __future__` features, and the same enclosing class so private names mangle identically; the result is compared with the function's code object ignoring only the nesting flag, so several lambdas on one line, f-strings, multi-line lambdas, and module-scope lambdas are unambiguous), rewrites each `x is None` / `x is not None` into a call that yields `x.is_null()` / `x.is_not_null()` for expressions and a plain identity check otherwise, and rebuilds the function on the original `__globals__` and closure cells (a `functools.partial` of a lambda is rebuilt around the rewritten lambda with the same bound arguments). The rewrite is applied by `_invoke_row_lambda`, the single entry point through which every public API that accepts `lambda r: ...` (`filter`, `derive`, `select`, `delete`, `update`, `sort`, ...) runs the lambda against a `SchemaProxy`; a new API must call it rather than build its own proxy, and must capture the user's lambda itself rather than a wrapper lambda around it. A function whose null identity check was not rewritten (source unavailable in a REPL or `exec`/`eval` string, a plain `def`, or source that no longer matches the loaded lambda) is never run: `_invoke_row_lambda` reads its bytecode and raises a `TypeError` that points at `.is_null()` / `.is_not_null()`, because the unrewritten check is a Python bool that `and`, `or`, or a conditional expression would otherwise silently fold out of the captured expression. A check is an `is` / `is not` whose source span (from the code object's position table, so no source file is needed) encloses a load of the `None` constant, or the jump the compiler emits for `x is None` used as a branch condition; an identity test between other values (`flag is marker`) next to an unrelated `None` literal is not one. The check covers the function's own code, the functions nested in it, and the functions a wrapper forwards to (`functools.partial`, `staticmethod`, `functools.lru_cache`, and any wrapper that sets `__wrapped__`, since the ones written in C have no code of their own). It also covers the helpers the function calls by name (#185): `_called_code` resolves the globals each function loads and its closure cells, follows wrappers as above, and checks every user function it reaches, then the functions those name, and so on. A name counts whatever the code does with it: a function the code only passes to another one (`apply(missing, r)`) is checked like one it calls, because the code does not say whether the receiver calls it, so it is refused even when the receiver never does. The walk runs no code of the objects it reaches by name, which a helper may name only in a branch that never runs: it tells them apart by type and reads their attributes through the wrapper types' own slot descriptors and from the class namespaces, through the descriptors `type` itself reads them with (`inspect.getattr_static` runs a metaclass's `__getattribute__`), so a lazy or context-bound proxy that a helper names (werkzeug's `LocalProxy`) is neither resolved nor able to fail the capture, and a helper behind a forwarding proxy (wrapt's `FunctionWrapper`) is not checked. The callable handed to LTSeq and the wrappers around it are about to be called, so they are read with `isinstance` and `getattr`, which follows such a proxy. An object reached both ways, as a decorator's closure names the function it stores in `__wrapped__`, is read both ways, so the name does not turn the handed callable's wrappers into helpers that are skipped as library code or not followed through a proxy. The walk takes the routes through the fewest names first, and the error names that route. Helpers are checked but never rewritten, because a user's `def` may also be called outside LTSeq. Functions of `ltseq`, of the standard library and of installed packages (files under `site-packages` or `dist-packages`) are skipped: they test Python values with `is None` routinely (`ltseq.log(x, base=None)`), and checking them would refuse ordinary lambdas. A helper reached other than by name is not checked, and its `r.x is None` still runs as a Python bool: one called through an attribute (`helpers.missing(r)`, `self.check(r)`), or one a helper receives as a default value or as an argument a `functools.partial` binds, without reached code naming it. Nor are the methods of a class the function names checked. Without source the check cannot tell a column from a Python value, so it rejects an `is None` test on a Python value in such a function, and in any helper, too; a helper can test an optional argument against a sentinel object instead.
+This file also contains the limited AST transformation used for `is None` and `is not None` inside lambdas. Python cannot overload `is`, so `_transform_lambda_for_none_checks` locates the lambda in its module's AST (each lambda on the line is compiled in the same context as the original: the same free variables, the defining module's `from __future__` features, and the same enclosing class so private names mangle identically; the result is compared with the function's code object ignoring only the nesting flag, so several lambdas on one line, f-strings, multi-line lambdas, and module-scope lambdas are unambiguous), rewrites each `x is None` / `x is not None` into a call that yields `x.is_null()` / `x.is_not_null()` for expressions and a plain identity check otherwise, and rebuilds the function on the original `__globals__` and closure cells (a `functools.partial` of a lambda is rebuilt around the rewritten lambda with the same bound arguments). The rewrite is applied by `_invoke_row_lambda`, the single entry point through which every public API that accepts `lambda r: ...` (`filter`, `derive`, `select`, `delete`, `update`, `sort`, ...) runs the lambda against a `SchemaProxy`; a new API must call it rather than build its own proxy, and must capture the user's lambda itself rather than a wrapper lambda around it. A function whose null identity check was not rewritten (source unavailable in a REPL or `exec`/`eval` string, a plain `def`, or source that no longer matches the loaded lambda) is never run: `_invoke_row_lambda` reads its bytecode and raises a `TypeError` that points at `.is_null()` / `.is_not_null()`, because the unrewritten check is a Python bool that `and`, `or`, or a conditional expression would otherwise silently fold out of the captured expression. A check is an `is` / `is not` whose source span (from the code object's position table, so no source file is needed) encloses a load of the `None` constant, or the jump the compiler emits for `x is None` used as a branch condition; an identity test between other values (`flag is marker`) next to an unrelated `None` literal is not one. The check covers the function's own code, the functions nested in it, and the functions a wrapper forwards to (`functools.partial`, `staticmethod`, `functools.lru_cache`, and any wrapper that sets `__wrapped__`, since the ones written in C have no code of their own). It also covers the helpers the function calls by name (#185): `_called_code` resolves the globals each function loads and its closure cells, follows wrappers as above, and checks every user function it reaches, then the functions those name, and so on. A name counts whatever the code does with it: a function the code only passes to another one (`apply(missing, r)`) is checked like one it calls, because the code does not say whether the receiver calls it, so it is refused even when the receiver never does. The walk runs no code of the objects it reaches by name, which a helper may name only in a branch that never runs: it tells them apart by type and reads their attributes through the wrapper types' own slot descriptors and from the class namespaces, through the descriptors `type` itself reads them with (`inspect.getattr_static` runs a metaclass's `__getattribute__`), so a lazy or context-bound proxy that a helper names (werkzeug's `LocalProxy`) is neither resolved nor able to fail the capture, and a helper behind a forwarding proxy (wrapt's `FunctionWrapper`) is not checked. The callable handed to SeqFrame and the wrappers around it are about to be called, so they are read with `isinstance` and `getattr`, which follows such a proxy. An object reached both ways, as a decorator's closure names the function it stores in `__wrapped__`, is read both ways, so the name does not turn the handed callable's wrappers into helpers that are skipped as library code or not followed through a proxy. The walk takes the routes through the fewest names first, and the error names that route. Helpers are checked but never rewritten, because a user's `def` may also be called outside SeqFrame. Functions of `seqframe`, of the standard library and of installed packages (files under `site-packages` or `dist-packages`) are skipped: they test Python values with `is None` routinely (`seqframe.log(x, base=None)`), and checking them would refuse ordinary lambdas. A helper reached other than by name is not checked, and its `r.x is None` still runs as a Python bool: one called through an attribute (`helpers.missing(r)`, `self.check(r)`), or one a helper receives as a default value or as an argument a `functools.partial` binds, without reached code naming it. Nor are the methods of a class the function names checked. Without source the check cannot tell a column from a Python value, so it rejects an `is None` test on a Python value in such a function, and in any helper, too; a helper can test an optional argument against a sentinel object instead.
 
 Two-table condition lambdas (the `on=` of `join`, `semi_join`, `anti_join`, `asof_join` and `link`) go through `_invoke_condition_lambda` instead, which builds one `SchemaProxy` per table. It rewrites nothing: a null test selects rows rather than pairing them, so a condition that compares a value with `None` by identity (the same bytecode check as above) raises a `TypeError` that points to `filter` with `.is_null()` / `.is_not_null()`. It has the row-lambda check's reach and limits: it checks the helpers the condition calls by name, so with `def nonnull(x): return x is not None`, `lambda l, r: nonnull(r.x) and (l.id == r.id)` raises naming `nonnull` (#185), but not a helper called through an attribute; and it cannot tell a column from a Python value, so it rejects an `is None` test on a closure value too. These two helpers are the only code that constructs a `SchemaProxy`, and `test_join_condition_none_check.py` checks that.
 
@@ -184,7 +184,7 @@ Two-table condition lambdas (the `on=` of `join`, `semi_join`, `anti_join`, `aso
 
 ## Grouping and Nested Table Tour
 
-### `py-ltseq/ltseq/grouping/nested_table.py`
+### `py-seqframe/seqframe/grouping/nested_table.py`
 
 This is the main implementation of `NestedTable`.
 
@@ -196,7 +196,7 @@ Read it when working on:
 - flattening grouped results
 - internal grouping metadata semantics
 
-### `py-ltseq/ltseq/grouping/proxies/`
+### `py-seqframe/seqframe/grouping/proxies/`
 
 Group-proxy logic for expressions that operate at the grouped context level.
 
@@ -206,7 +206,7 @@ Read this if group filters or group derives are failing to translate correctly.
 
 ## Linking Tour
 
-### `py-ltseq/ltseq/linking.py`
+### `py-seqframe/seqframe/linking.py`
 
 Implements `LinkedTable`, the lazy relationship abstraction.
 
@@ -224,7 +224,7 @@ If the bug involves linked tables suddenly turning into flat tables or schema mi
 
 ## Partitioning Tour
 
-### `py-ltseq/ltseq/partitioning.py`
+### `py-seqframe/seqframe/partitioning.py`
 
 Implements partitioned views; each partition is a lazy filter on its key's values.
 
@@ -245,7 +245,7 @@ The Rust module boundary exposed to Python.
 Read this when you need to understand:
 
 - what methods Python can call directly
-- how `LTSeqTable` is constructed and returned
+- how `SeqFrameTable` is constructed and returned
 - where Rust execution starts
 
 Do not assume the logic lives here. Most interesting work is delegated elsewhere.
@@ -376,60 +376,60 @@ Constant folding and boolean identities are left to DataFusion's own simplifier;
 
 Read in this order:
 
-1. `py-ltseq/ltseq/expr/types.py`
-2. `py-ltseq/ltseq/expr/base.py`
+1. `py-seqframe/seqframe/expr/types.py`
+2. `py-seqframe/seqframe/expr/base.py`
 3. `src/types.rs`
 4. `src/transpiler/mod.rs`
-5. relevant tests in `py-ltseq/tests/test_expr*.py`
+5. relevant tests in `py-seqframe/tests/test_expr*.py`
 
 ### Change `derive()` behavior
 
 Read in this order:
 
-1. `py-ltseq/ltseq/transforms.py`
-2. `py-ltseq/ltseq/lookup.py` if lookups may be involved
+1. `py-seqframe/seqframe/transforms.py`
+2. `py-seqframe/seqframe/lookup.py` if lookups may be involved
 3. `src/ops/derive.rs`
 4. `src/ops/window.rs` if window expressions are involved
-5. `py-ltseq/tests/test_derive.py`
+5. `py-seqframe/tests/test_derive.py`
 
 ### Change sort or window semantics
 
 Read in this order:
 
-1. `py-ltseq/ltseq/transforms.py`
+1. `py-seqframe/seqframe/transforms.py`
 2. `src/ops/sort.rs`
 3. `src/ops/window.rs`
-4. `py-ltseq/tests/test_sort_tracking.py`
-5. `py-ltseq/tests/test_window_partition_by.py`
-6. `py-ltseq/tests/test_ranking.py`
+4. `py-seqframe/tests/test_sort_tracking.py`
+5. `py-seqframe/tests/test_window_partition_by.py`
+6. `py-seqframe/tests/test_ranking.py`
 
 ### Change linking behavior
 
 Read in this order:
 
-1. `py-ltseq/ltseq/linking.py`
+1. `py-seqframe/seqframe/linking.py`
 2. `src/ops/join.rs`
 3. `docs/LINKING_GUIDE.md`
-4. `py-ltseq/tests/test_linking_*.py`
+4. `py-seqframe/tests/test_linking_*.py`
 
 ### Change ordered grouping behavior
 
 Read in this order:
 
-1. `py-ltseq/ltseq/grouping/nested_table.py`
-2. grouping proxies in `py-ltseq/ltseq/grouping/proxies/`
+1. `py-seqframe/seqframe/grouping/nested_table.py`
+2. grouping proxies in `py-seqframe/seqframe/grouping/proxies/`
 3. `src/ops/grouping.rs`
-4. `py-ltseq/tests/test_group_ordered.py`
-5. `py-ltseq/tests/test_group_sorted.py`
+4. `py-seqframe/tests/test_group_ordered.py`
+5. `py-seqframe/tests/test_group_sorted.py`
 
 ### Change I/O behavior
 
 Read in this order:
 
-1. `py-ltseq/ltseq/io_ops.py`
+1. `py-seqframe/seqframe/io_ops.py`
 2. `src/lib.rs` read/write methods
 3. `src/ops/io.rs`
-4. `py-ltseq/tests/test_csv_io.py` and `test_parquet_io.py`
+4. `py-seqframe/tests/test_csv_io.py` and `test_parquet_io.py`
 
 ---
 
@@ -458,7 +458,7 @@ Common commands from `AGENTS.md`:
 
 ```bash
 maturin develop
-pytest py-ltseq/tests/ -v
+pytest py-seqframe/tests/ -v
 cargo check
 cargo test
 ```

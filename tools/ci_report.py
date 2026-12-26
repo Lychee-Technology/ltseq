@@ -124,7 +124,7 @@ PAGE = 100
 
 
 # --------------------------------------------------------------------------
-# Pure helpers (tested in py-ltseq/tests/test_ci_report.py)
+# Pure helpers (tested in py-seqframe/tests/test_ci_report.py)
 # --------------------------------------------------------------------------
 
 

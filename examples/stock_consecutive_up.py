@@ -8,8 +8,8 @@ Data source: StockRecords.csv (CODE, DT, CL)
 import csv
 from pathlib import Path
 
-from ltseq import LTSeq
-from ltseq.expr import if_else
+from seqframe import SeqFrame
+from seqframe.expr import if_else
 
 DATA_PATH = str(Path(__file__).resolve().with_name("StockRecords.csv"))
 THRESHOLD = 0.095
@@ -21,7 +21,7 @@ def _read_header(path: str) -> list[str]:
 
 
 def _analyze_multi_stock(path: str):
-    t = LTSeq.read_csv(path)
+    t = SeqFrame.read_csv(path)
     sorted_t = t.sort(lambda r: r.CODE, lambda r: r.DT)
 
     with_up = sorted_t.derive(

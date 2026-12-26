@@ -3,7 +3,7 @@
 //! This module provides:
 //! - Global Tokio runtime for async operations
 //! - Configured SessionContext factory for optimal performance
-//! - ltseq's optimizer rules (`FloatListZeros`, #245;
+//! - seqframe's optimizer rules (`FloatListZeros`, #245;
 //!   `KeepSortsAboveOffsets`, #339; `DropFloatStatistics`, #291)
 //! - Test-only overrides of the session layout (`LayoutOverrides`)
 
@@ -70,7 +70,7 @@ static BATCH_SIZE_OVERRIDE: AtomicUsize = AtomicUsize::new(0);
 /// every layout. The overrides are process-wide and read when a session is
 /// created: a table keeps the layout in effect at its reader or constructor
 /// call through every later transform and execution. Python sets them
-/// through `ltseq._testing`; they are not public API.
+/// through `seqframe._testing`; they are not public API.
 ///
 /// Each session carries the overrides it was created with as a config
 /// extension, so evaluators that bypass DataFusion (`parallel_scan`) follow
@@ -167,7 +167,7 @@ impl LayoutOverrides {
 /// - `LocalFiles`: The store of local files, so an execution that looks up
 ///   a file a reader listed fails if the file has disappeared (#262), and
 ///   reads its Parquet footer afresh (#359)
-/// - `QueryPlanner`: DataFusion's planner plus those of LTSeq's own plan
+/// - `QueryPlanner`: DataFusion's planner plus those of SeqFrame's own plan
 ///   nodes, such as the check under a lookup's join (#351)
 ///
 /// `LayoutOverrides` replaces the first two when a test has set them.
@@ -278,7 +278,7 @@ fn keep_unrated_rules_off(config: &mut SessionConfig) {
     options.execution.hash_join_buffering_capacity = 0;
 }
 
-/// DataFusion's planner, plus the planners of the plan nodes LTSeq adds.
+/// DataFusion's planner, plus the planners of the plan nodes SeqFrame adds.
 #[derive(Debug)]
 struct QueryPlanner;
 
@@ -343,7 +343,7 @@ impl PhysicalOptimizerRule for KeepSortsAboveOffsets {
     }
 
     fn name(&self) -> &str {
-        "ltseq_keep_sorts_above_offsets"
+        "seqframe_keep_sorts_above_offsets"
     }
 
     fn schema_check(&self) -> bool {

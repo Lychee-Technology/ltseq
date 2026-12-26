@@ -23,9 +23,9 @@
 3. 顺带思考：昨日有、今日无的商品（掉榜）该怎么找。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-sales = LTSeq.from_rows([
+sales = SeqFrame.from_rows([
     {"day": "d1", "product": "A", "gmv": 900},
     {"day": "d1", "product": "B", "gmv": 700},
     {"day": "d1", "product": "C", "gmv": 500},
@@ -73,7 +73,7 @@ sales.show(12)
 `partition_by=r.day` 让两个榜单互不干扰；`descending=True` 按 GMV 从大到小。
 
 ```python
-from ltseq import rank
+from seqframe import rank
 
 ranked = sales.derive(
     rk=lambda r: rank().over(
@@ -175,7 +175,7 @@ NULL 优先判断（新晋），再按 delta 符号分类——和案例 14 的 
 一致。
 
 ```python
-from ltseq import when
+from seqframe import when
 
 labeled = mig.derive(
     move=lambda r: when(r.prev_rank.is_null(), "新晋")

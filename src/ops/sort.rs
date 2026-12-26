@@ -1,4 +1,4 @@
-//! Sort operation for LTSeqTable
+//! Sort operation for SeqFrameTable
 //!
 //! `sort` orders rows by key columns in the order of contract §9.4 (#268):
 //! stable, NULL placed by `nulls_last` in either direction, and floats by
@@ -6,13 +6,13 @@
 //! equals `0.0`. `assume_sorted` declares such an order without sorting.
 
 use crate::engine::RUNTIME;
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::gil::detached;
 use crate::metadata::{sort_specs_to_file_sort_order, SortSpec};
 use crate::order_key::{float_order_key, order_key, ORDER_KEY_NAME};
 use crate::transpiler::{pyexpr_to_datafusion, Resolver};
 use crate::types::{dict_to_py_expr, PyExpr};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use async_trait::async_trait;
 use datafusion::arrow::array::{ArrayRef, RecordBatch, RecordBatchOptions, UInt64Array};
 use datafusion::arrow::datatypes::{DataType, Field, Schema as ArrowSchema, SchemaRef};
@@ -39,7 +39,7 @@ use std::sync::Arc;
 
 /// The name a stable sort's position column starts with: its last key
 /// (`sort_impl`). `rewrite_guard::KeepStableSorts` finds stable sorts by it.
-pub(crate) const POSITION_PREFIX: &str = "__ltseq_position_";
+pub(crate) const POSITION_PREFIX: &str = "__seqframe_position_";
 
 /// Sort `df` by `order` unless its plan already ends in that order: a sort
 /// whose keys start with `order`, under nothing but limits and projections
@@ -66,7 +66,7 @@ pub(crate) fn sort_unless_ordered(
 }
 
 /// `plan` with the sort it ends in moved above the filters and projections
-/// over it, when that sort's keys start with `order`: the order LTSeq
+/// over it, when that sort's keys start with `order`: the order SeqFrame
 /// reads, ties included, is then the sort's own (R2-F4 of #273).
 ///
 /// A stable sort orders by its keys and then by each row's position
@@ -143,7 +143,7 @@ fn hoist_stable_sort(
         .flat_map(|n| n.schema().fields().iter().map(|f| f.name().clone()))
         .collect();
     let mut free = (0..)
-        .map(|i| format!("__ltseq_hoisted_{i}"))
+        .map(|i| format!("__seqframe_hoisted_{i}"))
         .filter(|name| !taken.contains(name));
 
     // Under D10a a sort demands its keys on every row of its input, and a
@@ -405,14 +405,14 @@ fn flag(flags: &[bool], i: usize, default: bool) -> bool {
 /// (`sort_specs`), which carries both, so every read that re-imposes the
 /// order, and every window over it, orders the same way.
 pub fn sort_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     sort_exprs: Vec<Bound<'_, PyDict>>,
     desc_flags: Vec<bool>,
     nulls_last_flags: Vec<bool>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     // A never-loaded table yields another never-loaded table
     if table.dataframe.is_none() {
-        return Ok(LTSeqTable::unloaded(Arc::clone(&table.session)));
+        return Ok(SeqFrameTable::unloaded(Arc::clone(&table.session)));
     }
 
     let schema = table.require_schema()?;
@@ -422,19 +422,19 @@ pub fn sort_impl(
 
 /// [`sort_impl`] once its keys are deserialized.
 fn sort_parsed(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     schema: &ArrowSchema,
     keys: Vec<PyExpr>,
     desc_flags: &[bool],
     nulls_last_flags: &[bool],
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     // Capture full sort specs (column + direction + NULL placement) for
     // downstream window ops
     let mut captured_specs = Vec::new();
     let mut metadata_truncated = false;
 
     // Transpile each sort expression
-    let rx = Resolver::new(schema).map_err(LtseqError::Validation)?;
+    let rx = Resolver::new(schema).map_err(SeqFrameError::Validation)?;
     let mut order = Vec::new();
     for (i, py_expr) in keys.into_iter().enumerate() {
         let is_desc = flag(desc_flags, i, false);
@@ -445,7 +445,7 @@ fn sort_parsed(
         };
 
         let df_expr = pyexpr_to_datafusion(py_expr, schema)?;
-        let data_type = rx.data_type(&df_expr).map_err(LtseqError::Validation)?;
+        let data_type = rx.data_type(&df_expr).map_err(SeqFrameError::Validation)?;
 
         // Capture column name if this is a simple column reference. A
         // computed key cannot be represented in sort metadata — TRUNCATE
@@ -479,7 +479,7 @@ fn sort_parsed(
     // by the keys an `assume_sorted` Parquet table declares free.
     if !metadata_truncated && satisfies(&table.sort_specs, &captured_specs) {
         let in_order = table.ordered_df()?;
-        let result = LTSeqTable::from_df_with_schema(
+        let result = SeqFrameTable::from_df_with_schema(
             Arc::clone(&table.session),
             in_order,
             schema,
@@ -513,13 +513,13 @@ fn sort_parsed(
     let sorted_df = positioned
         .sort(order)
         .and_then(|df| df.select(columns))
-        .map_err(|e| LtseqError::Runtime(format!("Sort execution failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Sort execution failed: {}", e)))?;
 
-    // Return new LTSeqTable with sorted data and captured sort specs
+    // Return new SeqFrameTable with sorted data and captured sort specs
     // (schema unchanged). The physical sort defines a new row order, so the
     // raw-file fast-path token must not survive: the Parquet file's physical
     // order no longer matches the table's logical order.
-    Ok(LTSeqTable::from_df_with_schema(
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(&table.session),
         sorted_df,
         schema,
@@ -543,9 +543,9 @@ fn sort_parsed(
 /// `assume_sorted`'s collection does, and that a plan shows the stream
 /// rather than them.
 fn in_table_order_with_position(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     keys_can_fail: bool,
-) -> Result<(DataFrame, String), LtseqError> {
+) -> Result<(DataFrame, String), SeqFrameError> {
     let (state, plan) = in_table_order(table)?.into_parts();
     let input = Arc::clone(plan.schema().inner());
     let position = (0..)
@@ -567,7 +567,7 @@ fn in_table_order_with_position(
     let df = table
         .session
         .read_table(Arc::new(source))
-        .map_err(|e| LtseqError::with_context("Failed to read the table in order", e))?;
+        .map_err(|e| SeqFrameError::with_context("Failed to read the table in order", e))?;
     Ok((df, position))
 }
 
@@ -842,7 +842,7 @@ impl PartitionStream for Share {
 /// source is read in file-then-row order. An operator with several inputs
 /// can still return one partition per input: a union returns its inputs'
 /// partitions in their order.
-pub(crate) fn in_table_order(table: &LTSeqTable) -> Result<DataFrame, LtseqError> {
+pub(crate) fn in_table_order(table: &SeqFrameTable) -> Result<DataFrame, SeqFrameError> {
     let df = table.ordered_df()?;
     if !table.sort_specs.is_empty() {
         return Ok(df);
@@ -875,14 +875,14 @@ pub(crate) fn in_table_order(table: &LTSeqTable) -> Result<DataFrame, LtseqError
 /// functions and shift operations.
 pub fn assume_sorted_impl(
     py: Python<'_>,
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     sort_exprs: Vec<Bound<'_, PyDict>>,
     desc_flags: Vec<bool>,
     nulls_last_flags: Vec<bool>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     // A never-loaded table yields another never-loaded table
     if table.dataframe.is_none() {
-        return Ok(LTSeqTable::unloaded(Arc::clone(&table.session)));
+        return Ok(SeqFrameTable::unloaded(Arc::clone(&table.session)));
     }
 
     let (df, schema) = table.require_df_and_schema()?;
@@ -917,11 +917,11 @@ pub fn assume_sorted_impl(
     if table.source_parquet_path.is_some() {
         let declared = crate::source::with_file_sort_order(&table.session, df, sort_order.clone())
             .map_err(|e| {
-                LtseqError::Runtime(format!("Failed to declare the Parquet sort order: {}", e))
+                SeqFrameError::Runtime(format!("Failed to declare the Parquet sort order: {}", e))
             })?;
         if let Some(result_df) = declared {
-            let result_schema = LTSeqTable::schema_from_df(result_df.schema());
-            return Ok(LTSeqTable::from_df_with_schema(
+            let result_schema = SeqFrameTable::schema_from_df(result_df.schema());
+            return Ok(SeqFrameTable::from_df_with_schema(
                 Arc::clone(&table.session),
                 result_df,
                 result_schema,
@@ -939,7 +939,7 @@ pub fn assume_sorted_impl(
             .block_on(in_table_order(table)?.collect_partitioned())
             .map(|partitions| partitions.into_iter().flatten().collect::<Vec<_>>())
             .map_err(|e| {
-                LtseqError::Runtime(format!("Failed to collect data for assume_sorted: {}", e))
+                SeqFrameError::Runtime(format!("Failed to collect data for assume_sorted: {}", e))
             })
     })?;
 
@@ -949,7 +949,7 @@ pub fn assume_sorted_impl(
     // "No data loaded" on len()/cum_sum(). Keep a zero-row MemTable.
     let batch_schema = match batches.first() {
         Some(batch) => batch.schema(),
-        None => LTSeqTable::schema_from_df(df.schema()),
+        None => SeqFrameTable::schema_from_df(df.schema()),
     };
     let partitions = if batches.is_empty() {
         vec![Vec::new()]
@@ -957,15 +957,15 @@ pub fn assume_sorted_impl(
         vec![batches]
     };
     let mem_table = MemTable::try_new(Arc::clone(&batch_schema), partitions)
-        .map_err(|e| LtseqError::Runtime(format!("Failed to create MemTable: {}", e)))?
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to create MemTable: {}", e)))?
         .with_sort_order(sort_order);
 
     let result_df = table
         .session
         .read_table(Arc::new(mem_table))
-        .map_err(|e| LtseqError::Runtime(format!("Failed to read sorted MemTable: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to read sorted MemTable: {}", e)))?;
 
-    Ok(LTSeqTable::from_df_with_schema(
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(&table.session),
         result_df,
         batch_schema,

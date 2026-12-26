@@ -1,4 +1,4 @@
-# LTSeq 设计摘要
+# SeqFrame 设计摘要
 
 相关文档：
 
@@ -15,7 +15,7 @@
 
 ## 概览
 
-LTSeq 是一个混合式 Python-Rust 库，用于面向顺序语义的数据处理。它把 Python 风格的 lambda DSL 与 Rust/DataFusion 执行引擎结合起来，并把行顺序视为查询模型的一部分，而不是仅用于展示的元数据。
+SeqFrame 是一个混合式 Python-Rust 库，用于面向顺序语义的数据处理。它把 Python 风格的 lambda DSL 与 Rust/DataFusion 执行引擎结合起来，并把行顺序视为查询模型的一部分，而不是仅用于展示的元数据。
 
 设计建立在几点之上：懒执行、显式顺序保证、流畅的 Python 使用体验，以及由 Rust 侧执行带来的性能与一致性。
 
@@ -48,12 +48,12 @@ LTSeq 是一个混合式 Python-Rust 库，用于面向顺序语义的数据处�
 
 ### 1.1 Python-Rust 混合设计
 
-LTSeq 主要由两层组成。
+SeqFrame 主要由两层组成。
 
-- **Python 层** 位于 `py-ltseq/ltseq/`：负责公共 API、mixin 组织、lambda 捕获和高层对象包装；schema 与排序元数据从 Rust 内核读取（issue #93）
+- **Python 层** 位于 `py-seqframe/seqframe/`：负责公共 API、mixin 组织、lambda 捕获和高层对象包装；schema 与排序元数据从 Rust 内核读取（issue #93）
 - **Rust 层** 位于 `src/`：负责 PyO3 扩展模块、懒 DataFusion 计划处理、表达式转译、终结执行以及顺序相关的专用实现
 
-在当前代码中，主要的 Python 用户对象是 `LTSeq`，主要的 Rust 执行对象是 `LTSeqTable`。
+在当前代码中，主要的 Python 用户对象是 `SeqFrame`，主要的 Rust 执行对象是 `SeqFrameTable`。
 
 ### 1.2 懒执行模型
 
@@ -78,11 +78,11 @@ LTSeq 主要由两层组成。
 - `to_pandas()`
 - 文件写出
 
-这让 DataFusion 有机会优化逻辑计划，也让 LTSeq 保持统一的 query-first 模型。
+这让 DataFusion 有机会优化逻辑计划，也让 SeqFrame 保持统一的 query-first 模型。
 
 ### 1.3 Python API 组合方式
 
-`LTSeq` 是通过 mixin 组合构建的，而不是单一巨大类。
+`SeqFrame` 是通过 mixin 组合构建的，而不是单一巨大类。
 
 关键 Python 模块包括：
 
@@ -98,7 +98,7 @@ LTSeq 主要由两层组成。
 
 ### 1.4 Rust 执行壳层与模块化 Ops
 
-Rust 通过 `src/lib.rs` 中单一的 `#[pymethods]` 暴露 `LTSeqTable`，再把大部分实际工作委派给 `src/ops/*` 中的辅助模块。
+Rust 通过 `src/lib.rs` 中单一的 `#[pymethods]` 暴露 `SeqFrameTable`，再把大部分实际工作委派给 `src/ops/*` 中的辅助模块。
 
 采用这个模式有两个原因：
 
@@ -129,7 +129,7 @@ Rust 通过 `src/lib.rs` 中单一的 `#[pymethods]` 暴露 `LTSeqTable`，再�
 
 ### 2.1 基于 SchemaProxy 的 Lambda DSL
 
-Python lambda 在 LTSeq 中充当声明式 DSL。
+Python lambda 在 SeqFrame 中充当声明式 DSL。
 
 例如：
 
@@ -154,7 +154,7 @@ t.filter(lambda r: r.age > 18)
 
 在 Rust 侧，这些会在 `src/types.rs` 中被还原为 `PyExpr`。
 
-字面量在边界两侧都带类型（#145）。`LiteralExpr` 在捕获 lambda 时编码取值，不支持的值会在 lambda 内抛错。线上协议是一张表 `py-ltseq/tests/fixtures/literal_protocol.json`，它驱动编码器测试，并通过真实的解码器驱动解码器测试。`types.rs` 按这张表检查每个负载的字段并构造 `LiteralValue`，它是到 DataFusion `ScalarValue` 的唯一映射。使用方通过 `arg()` 和 `require_*` 读取字面量参数，二者区分“缺省”与“错误”，错误的参数不会退回到默认值。
+字面量在边界两侧都带类型（#145）。`LiteralExpr` 在捕获 lambda 时编码取值，不支持的值会在 lambda 内抛错。线上协议是一张表 `py-seqframe/tests/fixtures/literal_protocol.json`，它驱动编码器测试，并通过真实的解码器驱动解码器测试。`types.rs` 按这张表检查每个负载的字段并构造 `LiteralValue`，它是到 DataFusion `ScalarValue` 的唯一映射。使用方通过 `arg()` 和 `require_*` 读取字面量参数，二者区分“缺省”与“错误”，错误的参数不会退回到默认值。
 
 表达式的类型来自 DataFusion 自己的类型转换（#225）。`src/transpiler/resolve.rs` 按 DataFusion 分析器的方式转换每个降级后的表达式，因此 CASE 或 `coalesce` 的类型就是它执行时的类型，转译器中没有别处自行计算公共类型；`test_type_authority_rule.py` 检查这一点。字面量规则随后按字面量所遇到的值的类型理解字面量（`literal_policy.rs`），在 DataFusion 对这一对值的类型转换会转换列或对字面量取整的地方，改为把字面量放到列自身的取值之间比较（`literals.rs`、`exact.rs`）。
 
@@ -173,7 +173,7 @@ t.filter(lambda r: r.age > 18)
 
 ### 2.4 实际边界
 
-LTSeq 的表达式系统是有意受约束的。它非常擅长支持 Python 风格的列表达式，但不会尝试把任意 Python 逻辑逐行搬到执行引擎中。这种取舍保证了表达式可序列化、可在 Rust 侧执行。
+SeqFrame 的表达式系统是有意受约束的。它非常擅长支持 Python 风格的列表达式，但不会尝试把任意 Python 逻辑逐行搬到执行引擎中。这种取舍保证了表达式可序列化、可在 Rust 侧执行。
 
 ---
 
@@ -188,7 +188,7 @@ LTSeq 的表达式系统是有意受约束的。它非常擅长支持 Python 风
 - `rolling()`
 - 很多 ranking / window 工作流
 
-如果排序状态未知，LTSeq 会优先报错，而不是猜测。
+如果排序状态未知，SeqFrame 会优先报错，而不是猜测。
 
 ### 3.2 排序元数据传播
 
@@ -210,11 +210,11 @@ LTSeq 的表达式系统是有意受约束的。它非常擅长支持 Python 风
 
 `link()` 返回的是 `LinkedTable`，即一个延迟的前缀别名等值连接，而不是立刻拍平后的 join 结果表。
 
-每个变换都会构建惰性 join 计划并返回普通 `LTSeq`，其行数遵循 join 语义（含不匹配行与一对多扇出）；计划在终端操作前保持惰性。这是惰性 join，不是指针/take 结构。
+每个变换都会构建惰性 join 计划并返回普通 `SeqFrame`，其行数遵循 join 语义（含不匹配行与一对多扇出）；计划在终端操作前保持惰性。这是惰性 join，不是指针/take 结构。
 
 ### 4.2 Join 列冲突处理策略
 
-Join 执行要处理右表列名冲突或重复。LTSeq 的 join 实现在 join 前积极重命名右表列，再把它们别名恢复为用户可见的 schema 形状。正确性和可预测性都依赖这一步。
+Join 执行要处理右表列名冲突或重复。SeqFrame 的 join 实现在 join 前积极重命名右表列，再把它们别名恢复为用户可见的 schema 形状。正确性和可预测性都依赖这一步。
 
 ### 4.3 顺序分组上下文
 
@@ -244,7 +244,7 @@ group-aware 的 filter、derive 和 first/last 分析因此不必先 flatten。
 
 ### 5.3 专用 Rust 路径
 
-LTSeq 还包含针对有序工作负载的专用实现，在这些场景下通用规划并不是最佳选择。
+SeqFrame 还包含针对有序工作负载的专用实现，在这些场景下通用规划并不是最佳选择。
 
 例如：
 
@@ -255,7 +255,7 @@ LTSeq 还包含针对有序工作负载的专用实现，在这些场景下通�
 
 ### 5.4 No-Materialization Rule
 
-任何返回 `LTSeq`、`NestedTable`、`LinkedTable` 或 `PartitionedTable` 的 API，都应尽可能停留在惰性的 Rust/DataFusion 路径上。物化应仅发生在显式导出或终结 API 中。
+任何返回 `SeqFrame`、`NestedTable`、`LinkedTable` 或 `PartitionedTable` 的 API，都应尽可能停留在惰性的 Rust/DataFusion 路径上。物化应仅发生在显式导出或终结 API 中。
 
 这条约束由测试保护，架构的很多形态都由它决定。
 
@@ -265,7 +265,7 @@ LTSeq 还包含针对有序工作负载的专用实现，在这些场景下通�
 
 ### 6.1 按能力组织的测试
 
-`py-ltseq/tests/` 中的测试主要按行为和能力组织，而不是按源文件组织。
+`py-seqframe/tests/` 中的测试主要按行为和能力组织，而不是按源文件组织。
 
 主要类别包括：
 
@@ -296,7 +296,7 @@ Benchmark 用来验证架构选择在真实有序工作负载下是否站得住�
 
 ### 7.3 DataFusion 很强，但并不能解决一切
 
-DataFusion 已经覆盖了 LTSeq 大部分执行需求。某些序列型工作负载，专用逻辑仍然是合理的。
+DataFusion 已经覆盖了 SeqFrame 大部分执行需求。某些序列型工作负载，专用逻辑仍然是合理的。
 
 ### 7.4 Materialization 是最主要的架构成本中心
 

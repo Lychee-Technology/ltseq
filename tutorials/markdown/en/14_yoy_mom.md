@@ -25,7 +25,7 @@ A monthly GMV table `monthly(shop, month, gmv)` covering 2023-01 through
 3. Extend to multiple shops: each shop's MoM computed inside its own partition.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 gmv_2023 = [820, 750, 910, 880, 960, 1020, 990, 1050, 1100, 1080, 1150, 1600]
 gmv_2024 = [900, 830, 1000, 950, 1050, 1120, 1080, 1160, 1210, 1190, 1270, 1760]
@@ -38,7 +38,7 @@ rows = [
     for m, v in enumerate(gmv_2024, start=1)
 ]
 
-monthly = LTSeq.from_rows(rows).sort("month")
+monthly = SeqFrame.from_rows(rows).sort("month")
 
 monthly.head(3).show()
 ```
@@ -106,7 +106,7 @@ Growth rate = (current - base) / base. Read the code first, the explanation
 after.
 
 ```python
-from ltseq import when
+from seqframe import when
 
 rates = shifted.derive(
     mom=lambda r: (r.gmv - r.prev_month) / r.prev_month,
@@ -137,9 +137,9 @@ rates.slice(11, 3).show()
 **Notes**
 
 - **Integer division is true division**: `gmv` and `prev_month` are Int64, and
-  LTSeq's `/` divides two integers as Python does, into a `float64`:
+  SeqFrame's `/` divides two integers as Python does, into a `float64`:
   `(830 - 900) / 900` is `-0.0778`. SQL engines truncate it to `0`, and so did
-  LTSeq before issue #218; the `cast("float64")` older code carries for this is
+  SeqFrame before issue #218; the `cast("float64")` older code carries for this is
   no longer needed. A zero integer divisor raises, as in Python.
 - **NULL propagation**: when `prev_year` is NULL, `(x - NULL) / NULL` is NULL —
   SQL three-valued logic carries "no base" into the final metric with zero
@@ -164,7 +164,7 @@ rows2 = rows + [
 ]
 
 multi = (
-    LTSeq.from_rows(rows2)
+    SeqFrame.from_rows(rows2)
     .sort("shop", "month")
     .derive(prev_gmv=lambda r: r.gmv.shift(1, partition_by="shop"))
     .derive(
@@ -189,14 +189,14 @@ multi.filter(lambda r: r.shop == "S2").show()
 **Notes**
 
 - `shift(1, partition_by="shop")` returns NULL on **each shop's first row** — the
-  window resets at group boundaries. This is LTSeq's spelling of SQL's
+  window resets at group boundaries. This is SeqFrame's spelling of SQL's
   `LAG() OVER (PARTITION BY shop ORDER BY month)`.
 - Note `sort("shop", "month")`: the partitioned window orders each shop's rows
   by the declared sort, so `month` must be in it. Leading with `shop` lists each
   shop's rows together, because rows come back in the declared order.
 - Deriving `prev_gmv` first and referencing it in the next step avoids writing
   `shift` twice — new columns inside one `derive` cannot reference each other
-  (a hard LTSeq rule, see case 02).
+  (a hard SeqFrame rule, see case 02).
 
 ## Key takeaways
 

@@ -1,0 +1,375 @@
+"""Advanced operations for SeqFrame: search_first, pivot, set operations."""
+
+from typing import Any, Callable, TYPE_CHECKING, cast
+
+from ._draws import stage_draws, unstage
+from ._typing import SeqFrameLike
+from .exceptions import ColumnNotFoundError
+
+if TYPE_CHECKING:
+    from .core import SeqFrame
+
+
+def _resolve_set_op_key(on: "Callable | str | None", table: Any, other: Any) -> dict | None:
+    """Resolve a set-op key selector: None (all columns), a column-name string,
+    or a single-arg lambda. Strings and lambdas converge on the same dict shape.
+    A string must name a column of both tables."""
+    if on is None:
+        return None
+    if isinstance(on, str):
+        for schema, side in ((table._schema, "left"), (other._schema, "right")):
+            if on not in schema:
+                raise ColumnNotFoundError(
+                    f"Column '{on}' not found in {side} table. "
+                    f"Available columns: {list(schema)}"
+                )
+        return {"type": "Column", "name": on}
+    if callable(on):
+        return table._capture_expr(on)
+    raise TypeError(f"'on' must be a column name, callable, or None, got {type(on).__name__}")
+
+
+class SetOpsMixin(SeqFrameLike):
+    """Mixin class providing set operations for SeqFrame."""
+
+    def union(self, other: "SeqFrame") -> "SeqFrame":
+        """
+        Vertical concatenation of two tables (UNION ALL).
+
+        Args:
+            other: Another SeqFrame with same schema
+
+        Returns:
+            Combined SeqFrame
+
+        Example:
+            >>> combined = t1.union(t2)
+        """
+        from .core import SeqFrame
+
+        if not self._schema:
+            raise ValueError(
+                "Schema not initialized. Call read_csv() first to populate the schema."
+            )
+
+        if not isinstance(other, SeqFrame):
+            raise TypeError(
+                f"union() argument must be SeqFrame, got {type(other).__name__}"
+            )
+
+        if not other._schema:
+            raise ValueError("Other table schema not initialized.")
+
+        result_inner = self._inner.union(other._inner)
+
+        result = SeqFrame._from_inner(result_inner)
+        return result
+
+    # Alias: Pandas/Polars verb for vertical concatenation. Unlike SQL UNION,
+    # concat carries no dedup expectation, which matches the UNION ALL semantics.
+    concat = union
+
+    def intersect(self, other: "SeqFrame", on: "Callable | str | None" = None) -> "SeqFrame":
+        """
+        Intersection of two tables.
+
+        Args:
+            other: Another table
+            on: Key selector (None means all columns)
+
+        Returns:
+            Intersection SeqFrame
+
+        Example:
+            >>> common = t1.intersect(t2, on=lambda r: r.id)
+        """
+        from .core import SeqFrame
+
+        if not self._schema:
+            raise ValueError(
+                "Schema not initialized. Call read_csv() first to populate the schema."
+            )
+
+        if not isinstance(other, SeqFrame):
+            raise TypeError(
+                f"intersect() argument must be SeqFrame, got {type(other).__name__}"
+            )
+
+        on_expr = _resolve_set_op_key(on, self, other)
+
+        result_inner = self._inner.intersect(other._inner, on_expr)
+
+        result = SeqFrame._from_inner(result_inner)
+        return result
+
+    def except_(self, other: "SeqFrame", on: "Callable | str | None" = None) -> "SeqFrame":
+        """
+        Set difference: rows in left but not in right (SQL EXCEPT).
+
+        Args:
+            other: Another table
+            on: Key selector
+
+        Returns:
+            Difference SeqFrame
+
+        Example:
+            >>> only_left = t1.except_(t2, on=lambda r: r.id)
+        """
+        from .core import SeqFrame
+
+        if not self._schema:
+            raise ValueError(
+                "Schema not initialized. Call read_csv() first to populate the schema."
+            )
+
+        if not isinstance(other, SeqFrame):
+            raise TypeError(
+                f"except_() argument must be SeqFrame, got {type(other).__name__}"
+            )
+
+        on_expr = _resolve_set_op_key(on, self, other)
+
+        result_inner = self._inner.diff(other._inner, on_expr)
+
+        result = SeqFrame._from_inner(result_inner)
+        return result
+
+    # Alias: PySpark verb, avoids the trailing underscore of except_.
+    subtract = except_
+
+    def xunion(self, other: "SeqFrame", on: "Callable | str | None" = None) -> "SeqFrame":
+        """
+        Symmetric difference: rows in either table but not in both.
+
+        Equivalent to (self except other) union (other except self).
+
+        Args:
+            other: Another table
+            on: Key selector (None means all columns)
+
+        Returns:
+            Symmetric difference SeqFrame
+
+        Example:
+            >>> unique_to_either = t1.xunion(t2, on=lambda r: r.id)
+        """
+        self_table = cast("SeqFrame", self)
+        left = self_table.except_(other, on=on)
+        right = other.except_(cast("SeqFrame", self), on=on)
+        return left.union(right)
+
+    def rvs(self) -> "SeqFrame":
+        """
+        Reverse the row order of the table.
+
+        Returns:
+            New SeqFrame with rows in reversed order
+
+        Example:
+            >>> reversed_t = t.sort("date").rvs()
+        """
+        from .core import SeqFrame
+
+        if not self._schema:
+            raise ValueError(
+                "Schema not initialized. Call read_csv() first to populate the schema."
+            )
+
+        result_inner = self._inner.rvs()
+
+        result = SeqFrame._from_inner(result_inner)
+        return result
+
+    def step(self, n: int) -> "SeqFrame":
+        """
+        Take every nth row (0-based: rows 0, n, 2n, ...).
+
+        Args:
+            n: Step size (must be >= 1)
+
+        Returns:
+            New SeqFrame with every nth row
+
+        Example:
+            >>> every_other = t.step(2)  # rows 0, 2, 4, ...
+            >>> every_tenth = t.step(10)
+        """
+        from .core import SeqFrame
+
+        if not self._schema:
+            raise ValueError(
+                "Schema not initialized. Call read_csv() first to populate the schema."
+            )
+
+        if n < 1:
+            raise ValueError(f"step() n must be >= 1, got {n}")
+
+        result_inner = self._inner.step(n)
+
+        result = SeqFrame._from_inner(result_inner)
+        return result
+
+    def contain(self, key_col: str, *values) -> bool:
+        """
+        Check if all given values are present in key_col.
+
+        Args:
+            key_col: Column name to search in
+            *values: Values to look for
+
+        Returns:
+            True if all values are found in the column
+
+        Example:
+            >>> t.contain("status", "active", "pending")
+            >>> t.contain("id", 1, 2, 3)
+        """
+        if key_col not in self._schema:
+            raise AttributeError(
+                f"Column '{key_col}' not found in schema. "
+                f"Available columns: {list(self._schema.keys())}"
+            )
+        if not values:
+            return True
+
+        pa_table = self.to_arrow()
+        col_values = set(pa_table.column(key_col).to_pylist())
+        return all(v in col_values for v in values)
+
+    def is_subset(self, other: "SeqFrame", on: "Callable | str | None" = None) -> bool:
+        """
+        Check if this table is a subset of another.
+
+        Args:
+            other: Another table
+            on: Key selector
+
+        Returns:
+            True if this table is a subset
+
+        Example:
+            >>> flag = t_small.is_subset(t_big, on=lambda r: r.id)
+        """
+        if not self._schema:
+            raise ValueError(
+                "Schema not initialized. Call read_csv() first to populate the schema."
+            )
+
+        from .core import SeqFrame
+
+        if not isinstance(other, SeqFrame):
+            raise TypeError(
+                f"is_subset() argument must be SeqFrame, got {type(other).__name__}"
+            )
+
+        on_expr = _resolve_set_op_key(on, self, other)
+
+        return self._inner.is_subset(other._inner, on_expr)
+
+
+class AdvancedOpsMixin(SeqFrameLike):
+    """Mixin class providing advanced operations for SeqFrame."""
+
+    def search_first(self, predicate: Callable) -> "SeqFrame":
+        """
+        Return the first matching row.
+
+        Args:
+            predicate: Lambda returning boolean expression
+
+        Returns:
+            Single-row SeqFrame (empty if not found)
+
+        Example:
+            >>> first_big = t.sort("price").search_first(lambda r: r.price > 100)
+        """
+        from .core import SeqFrame
+
+        if not self._schema:
+            raise ValueError(
+                "Schema not initialized. Call read_csv() first to populate the schema."
+            )
+
+        if not callable(predicate):
+            raise TypeError(
+                f"predicate must be callable, got {type(predicate).__name__}"
+            )
+
+        expr_dict = self._capture_expr(predicate)
+        # One value per row for each rand(), as in filter() (R1-F2 of #413's
+        # review).
+        staged, (expr_dict,), draws = stage_draws(self._inner, [expr_dict])
+
+        try:
+            result_inner = unstage(staged.search_first(expr_dict), draws)
+        except RuntimeError as e:
+            raise RuntimeError(
+                f"search_first() failed: {e}. "
+                f"The predicate could not be transpiled to a DataFusion expression. "
+                f"Use simpler expressions (column comparisons, boolean logic) that the "
+                f"expression system can handle."
+            ) from e
+
+        result = SeqFrame._from_inner(result_inner)
+        return result
+
+    def pivot(
+        self,
+        index: str | list[str],
+        columns: str,
+        values: str,
+        agg_fn: str = "sum",
+    ) -> "SeqFrame":
+        """
+        Pivot table from long to wide format.
+
+        **Execution**: the distinct values of ``columns`` name the output
+        columns, so ``pivot()`` executes the input when called to find
+        them, and an error in that step is raised by ``pivot()``. The
+        aggregate is not run then: the result is a lazy plan, and the
+        aggregate runs each time the result is read (``to_arrow()``,
+        ``count()``, ``show()`` and the other terminals), so reading the
+        result twice runs it twice. An error the aggregate raises at
+        execution is raised by that read, not by ``pivot()`` (#155).
+
+        Args:
+            index: Row index column(s)
+            columns: Column to pivot
+            values: Value field
+            agg_fn: Aggregation function
+
+        Returns:
+            Pivoted SeqFrame, whose aggregate has not run yet
+
+        Example:
+            >>> pivoted = t.pivot(index="date", columns="region", values="amount")
+        """
+        from .core import SeqFrame
+
+        if not self._schema:
+            raise ValueError(
+                "Schema not initialized. Call read_csv() first to populate the schema."
+            )
+
+        index_cols = [index] if isinstance(index, str) else list(index)
+
+        for col in index_cols:
+            if col not in self._schema:
+                raise ColumnNotFoundError(
+                    f"Index column '{col}' not found. Available: {list(self._schema.keys())}"
+                )
+
+        if columns not in self._schema:
+            raise ColumnNotFoundError(
+                f"Columns column '{columns}' not found. Available: {list(self._schema.keys())}"
+            )
+
+        if values not in self._schema:
+            raise ColumnNotFoundError(
+                f"Values column '{values}' not found. Available: {list(self._schema.keys())}"
+            )
+
+        result_inner = self._inner.pivot(index_cols, columns, values, agg_fn)
+
+        return SeqFrame._from_inner(result_inner)

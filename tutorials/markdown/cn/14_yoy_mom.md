@@ -23,7 +23,7 @@
 3. 扩展到多店铺：每店铺内部各自做环比。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 gmv_2023 = [820, 750, 910, 880, 960, 1020, 990, 1050, 1100, 1080, 1150, 1600]
 gmv_2024 = [900, 830, 1000, 950, 1050, 1120, 1080, 1160, 1210, 1190, 1270, 1760]
@@ -36,7 +36,7 @@ rows = [
     for m, v in enumerate(gmv_2024, start=1)
 ]
 
-monthly = LTSeq.from_rows(rows).sort("month")
+monthly = SeqFrame.from_rows(rows).sort("month")
 
 monthly.head(3).show()
 ```
@@ -99,7 +99,7 @@ shifted.slice(11, 3).show()
 增长率 = (本期 - 基期) / 基期。先看代码，再看解析。
 
 ```python
-from ltseq import when
+from seqframe import when
 
 rates = shifted.derive(
     mom=lambda r: (r.gmv - r.prev_month) / r.prev_month,
@@ -129,9 +129,9 @@ rates.slice(11, 3).show()
 
 **解析**
 
-- **整数除法是真除法**：`gmv` 与 `prev_month` 都是 Int64 列，LTSeq 的 `/` 像
+- **整数除法是真除法**：`gmv` 与 `prev_month` 都是 Int64 列，SeqFrame 的 `/` 像
   Python 一样把两个整数相除为 `float64`：`(830 - 900) / 900` 得 `-0.0778`。
-  SQL 引擎会截断为 `0`，issue #218 之前的 LTSeq 也是如此；旧代码为此写的
+  SQL 引擎会截断为 `0`，issue #218 之前的 SeqFrame 也是如此；旧代码为此写的
   `cast("float64")` 已不再需要。整数除数为零时报错，与 Python 相同。
 - **NULL 的传播**：`prev_year` 为 NULL 时，`(x - NULL) / NULL` 结果为 NULL——
   SQL 三值逻辑自动帮你把"无基期"传导到最终指标，不用写特判。
@@ -154,7 +154,7 @@ rows2 = rows + [
 ]
 
 multi = (
-    LTSeq.from_rows(rows2)
+    SeqFrame.from_rows(rows2)
     .sort("shop", "month")
     .derive(prev_gmv=lambda r: r.gmv.shift(1, partition_by="shop"))
     .derive(
@@ -180,12 +180,12 @@ multi.filter(lambda r: r.shop == "S2").show()
 
 - `shift(1, partition_by="shop")` 在**每个店铺的第一行**返回 NULL——窗口在组
   边界重置，这正是 SQL `LAG() OVER (PARTITION BY shop ORDER BY month)` 的
-  LTSeq 写法。
+  SeqFrame 写法。
 - 注意 `sort("shop", "month")`：分区窗口按声明的排序给每个店铺内部的行排序，
   所以排序键里必须有 `month`。把 `shop` 放在最前，每个店铺的行就会列在一起，
   因为行总是按声明的顺序返回。
 - 先 derive 出 `prev_gmv` 再在下一步引用，避免 `shift` 写两遍——同一 derive 内
-  的新列不能互相引用，这是 LTSeq 的硬规则（案例 02 讲过）。
+  的新列不能互相引用，这是 SeqFrame 的硬规则（案例 02 讲过）。
 
 ## 关键点解析
 

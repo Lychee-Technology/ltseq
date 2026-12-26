@@ -1,4 +1,4 @@
-# Linking 指南（LTSeq.link）
+# Linking 指南（SeqFrame.link）
 
 相关文档：
 
@@ -10,7 +10,7 @@
 
 ## 概览
 
-`LTSeq.link()` 把外键关系表达为一个延迟的、前缀别名的等值连接。它记录连接条件
+`SeqFrame.link()` 把外键关系表达为一个延迟的、前缀别名的等值连接。它记录连接条件
 与目标别名，并预先算出 joined schema，但在你物化结果之前不执行任何计算。这是惰性
 join，不是指针/take 结构，也没有廉价的逐行导航。
 
@@ -19,15 +19,15 @@ join，不是指针/take 结构，也没有廉价的逐行导航。
 - 惰性：访问数据（collect / to_pandas / len ...）前不执行 join
 - 前缀别名：目标列变为 `{alias}_{col}`，源表列保留原名
 - 支持 `INNER`、`LEFT`、`RIGHT`、`FULL` 四种 join 类型
-- 变换返回普通 `LTSeq`，其行数遵循 join 语义
+- 变换返回普通 `SeqFrame`，其行数遵循 join 语义
 
 ## 快速开始
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-orders = LTSeq.read_csv("orders.csv")          # id, product_id, quantity
-products = LTSeq.read_csv("products.csv")      # product_id, name, price
+orders = SeqFrame.read_csv("orders.csv")          # id, product_id, quantity
+products = SeqFrame.read_csv("products.csv")      # product_id, name, price
 
 # 建立 link（尚未 join，只记录条件 + schema）
 linked = orders.link(
@@ -39,7 +39,7 @@ linked = orders.link(
 # 显示 joined 数据（为展示而执行 join）
 linked.show()
 
-# 取惰性 joined 表（普通 LTSeq）
+# 取惰性 joined 表（普通 SeqFrame）
 joined = linked.to_ltseq()
 
 # 或执行并把结果缓存到内存
@@ -54,14 +54,14 @@ result = linked.collect()
 | 2  | 102        | 3        | 102             | Gadget    | 75         |
 ```
 
-### 变换返回 LTSeq
+### 变换返回 SeqFrame
 
-`LinkedTable` 上的每个变换都会构建惰性 join 计划并在其上执行，返回普通 `LTSeq`：
+`LinkedTable` 上的每个变换都会构建惰性 join 计划并在其上执行，返回普通 `SeqFrame`：
 
 ```python
 # filter 可引用源列（原名）与 linked 列（{alias}_col），两者都在 joined schema 中
-cheap = linked.filter(lambda r: r.prod_price < 10)     # -> LTSeq
-picked = linked.select("id", "quantity", "prod_name")  # -> LTSeq
+cheap = linked.filter(lambda r: r.prod_price < 10)     # -> SeqFrame
+picked = linked.select("id", "quantity", "prod_name")  # -> SeqFrame
 ```
 
 因为变换作用在 join **之后**，其行数遵循 join 语义：inner/right/full 会丢弃或
@@ -85,7 +85,7 @@ full  = orders.link(products, on=..., as_="prod", join_type="full")   # 两表�
 
 - **`link()`** 把整个目标表命名为 `{alias}_col`，让多跳链式 join 不产生歧义，并
   提供 `LinkedTable` 链式糖。用于事实表→维表的富化。
-- **`join()`** 使用 Polars 风格的仅冲突时加后缀，直接返回 `LTSeq`。用于一次性的
+- **`join()`** 使用 Polars 风格的仅冲突时加后缀，直接返回 `SeqFrame`。用于一次性的
   关系连接。
 
 两者都在结果被消费前不物化。
@@ -119,9 +119,9 @@ linked.select("id", "quantity", "prod_name")
 
 ### to_ltseq() 与 collect()
 
-- `to_ltseq()` 返回**惰性** joined 表（普通 `LTSeq`，不执行），用它继续用完整的
-  `LTSeq` API 组合。
-- `collect()` **执行** join 并返回内存中的 `LTSeq`（语义同 `LTSeq.collect`）。
+- `to_ltseq()` 返回**惰性** joined 表（普通 `SeqFrame`，不执行），用它继续用完整的
+  `SeqFrame` API 组合。
+- `collect()` **执行** join 并返回内存中的 `SeqFrame`（语义同 `SeqFrame.collect`）。
 
 惰性计划只构建一次并缓存，重复变换复用同一个 join 节点。
 
@@ -133,7 +133,7 @@ linked.select("id", "quantity", "prod_name")
 linked = orders.link(
     products, on=lambda o, p: o.product_id == p.product_id, as_="prod"
 )
-expensive = linked.filter(lambda r: r.prod_price > 500)  # -> LTSeq
+expensive = linked.filter(lambda r: r.prod_price > 500)  # -> SeqFrame
 expensive.show()
 ```
 
@@ -146,7 +146,7 @@ chained = (
     orders.link(products, on=lambda o, p: o.product_id == p.product_id, as_="prod")
           .link(customers, on=lambda r, c: r.prod_customer_id == c.id, as_="cust")
 )
-high_value = chained.filter(lambda r: r.prod_price > 100)  # -> LTSeq
+high_value = chained.filter(lambda r: r.prod_price > 100)  # -> SeqFrame
 high_value.show()
 ```
 
@@ -176,11 +176,11 @@ linked.show()
 
 ## API 参考
 
-### `LTSeq.link()`
+### `SeqFrame.link()`
 
 ```python
 linked = table.link(
-    target,              # 目标表（LTSeq）
+    target,              # 目标表（SeqFrame）
     on,                  # 连接条件（双参数 lambda，仅等值）
     as_,                 # 给每个目标列加的前缀（str）
     join_type="inner",   # "inner" | "left" | "right" | "full"
@@ -191,15 +191,15 @@ linked = table.link(
 
 ### LinkedTable 方法
 
-- `to_ltseq() -> LTSeq`：惰性 joined 表（不执行）。
-- `collect() -> LTSeq`：执行 join，返回内存中的 LTSeq。
+- `to_ltseq() -> SeqFrame`：惰性 joined 表（不执行）。
+- `collect() -> SeqFrame`：执行 join，返回内存中的 SeqFrame。
 - `show(n=10)`：显示至多 `n` 行 joined 数据。
-- `filter(predicate) -> LTSeq`：在 joined 行上过滤。
-- `select(*cols) -> LTSeq`：从 joined 表投影列。
-- `derive(*args, **kwargs) -> LTSeq`：新增列（可引用 linked 列）。
-- `sort(*keys, **kwargs) -> LTSeq`：对 joined 行排序。
-- `slice(offset, length) -> LTSeq`：对 joined 行切片。
-- `distinct(key_fn=None) -> LTSeq`：对 joined 行去重。
+- `filter(predicate) -> SeqFrame`：在 joined 行上过滤。
+- `select(*cols) -> SeqFrame`：从 joined 表投影列。
+- `derive(*args, **kwargs) -> SeqFrame`：新增列（可引用 linked 列）。
+- `sort(*keys, **kwargs) -> SeqFrame`：对 joined 行排序。
+- `slice(offset, length) -> SeqFrame`：对 joined 行切片。
+- `distinct(key_fn=None) -> SeqFrame`：对 joined 行去重。
 - `link(target, on, as_, join_type="inner") -> LinkedTable`：继续链式 link。
 
 ## 排错
@@ -230,7 +230,7 @@ print(linked.to_ltseq().columns)   # id, ..., prod_name, prod_price, ...
 1. 交给优化器下推。谓词与投影下推是查询优化器的职责：写你真正想要的变换，它会在
    joined 计划上执行。“先过滤源表提速”的捷径已经没有了，因为它对不匹配/扇出 join
    会给出错误的行。
-2. 晚物化。在 `to_ltseq()` 的惰性 `LTSeq` 上继续组合，只在需要把结果缓存到内存时
+2. 晚物化。在 `to_ltseq()` 的惰性 `SeqFrame` 上继续组合，只在需要把结果缓存到内存时
    才 `collect()`。
 3. 选对 join 类型：只要匹配用 INNER，要保留全部源行用 LEFT，依此类推。join 类型烧
    进计划，会在所有下游变换中保留。
@@ -238,9 +238,9 @@ print(linked.to_ltseq().columns)   # id, ..., prod_name, prod_price, ...
 
 ## 小结
 
-`LTSeq.link()` 提供：
+`SeqFrame.link()` 提供：
 - 惰性、前缀别名的等值连接
 - 四种 join 类型（INNER、LEFT、RIGHT、FULL）与复合键
-- 返回普通 `LTSeq` 的变换，其行数遵循 join
+- 返回普通 `SeqFrame` 的变换，其行数遵循 join
 - 多跳链式，每跳建立在上一跳 join 的真实计划之上
 - `to_ltseq()`（惰性）与 `collect()`（执行）离开 LinkedTable 表面

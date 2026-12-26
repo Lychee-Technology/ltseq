@@ -1,6 +1,6 @@
 # Cross-version benchmarks
 
-`benchmarks/crossver` compares LTSeq builds with each other: a tag with a
+`benchmarks/crossver` compares SeqFrame builds with each other: a tag with a
 commit, a commit with a wheel, a build with itself (#599). It says which
 builds ran, whether their results were right, and when a ratio between them
 means something. It sets no threshold and approves nothing.
@@ -64,14 +64,14 @@ install, give the published wheel, not its tag.
 
 Each wheel gets an environment of its own with the dependencies locked in
 `crossver/requirements.txt`. Each measured process starts with `python -I`
-outside the checkout. Before importing `ltseq` it compares every file of the
-installed package with the wheel and looks for a second `ltseq` on
+outside the checkout. Before importing `seqframe` it compares every file of the
+installed package with the wheel and looks for a second `seqframe` on
 `sys.path`; afterwards it checks where the loaded modules, the extension
 included, came from. A difference is an environment mismatch, and nothing is
 timed.
 
 **Deleting the store also deletes every baseline and its history under the
-default root.** The store (`--store`, normally `~/.cache/ltseq-bench`) holds
+default root.** The store (`--store`, normally `~/.cache/seqframe-bench`) holds
 `baselines/`, copies of runs and unvalidated measurements, as well as wheels,
 build records, environments and generated datasets. Use the same durable
 `--root` outside the cache for `baseline save`, `baseline history` and
@@ -92,7 +92,7 @@ A suite is a module in `crossver/suites` that defines `SUITE`; `api.py`
 documents the types. A workload has a **contract**, which names what its result
 means, and **adapters**, each a way to get that result from a build. A build
 runs the first adapter it supports. A contract comes with an independent
-answer, computed with numpy and pyarrow in an environment without LTSeq.
+answer, computed with numpy and pyarrow in an environment without SeqFrame.
 
 Before it chooses an adapter, every process runs the same small query, whatever
 the build, lane and workload, and waits 50 ms for the engine's threads to start.
@@ -114,7 +114,7 @@ of every run. After any edit to them, earlier runs are no longer comparable
 and baselines must be measured again.
 
 `foundation` has six workloads at 1,000,000 and 10,000 rows. They cover the
-execution shapes the harness must handle, not LTSeq's operators, which BENCH-02
+execution shapes the harness must handle, not SeqFrame's operators, which BENCH-02
 to BENCH-05 add. `public` has three workloads on public data, at 100,000 and
 3,066,766 rows.
 
@@ -185,7 +185,7 @@ when replaying a saved plan. The worker checks the assignment before import.
 | Metric | Meaning |
 |---|---|
 | `setup_s` | Opening the input and declaring its order, once per process |
-| `plan_s` | The LTSeq calls that build the query. Includes whatever a build executes at the call |
+| `plan_s` | The SeqFrame calls that build the query. Includes whatever a build executes at the call |
 | `execute_s` | Draining the Arrow C stream, or the call that returns the scalar. Includes DataFusion's own planning |
 | `wall_s` | `plan_s` + `execute_s` |
 | `cpu_s` | CPU time of all threads over the same region |
@@ -218,7 +218,7 @@ sum is about 1e-10, so a correct engine that adds in an unlucky order could
 in principle be called wrong; look at the size of the deviation first. `results` in the run says which trials returned what, and
 the verdict.
 
-The report (`ltseq-crossver-diff/3`) shows the trial median and quartiles
+The report (`seqframe-crossver-diff/3`) shows the trial median and quartiles
 for each side, and the highest `other_cpu_cores` seen on each side. For
 interleaved measurements it divides the candidate median by the base median
 **within each block**, then takes the median of those ratios. This pairs
@@ -417,7 +417,7 @@ plan; omit `--suite`, `--workload`, `--lane`, layout and repetition options.
 ## Using the results elsewhere (#230)
 
 `cli.py export DIR/run.json` prints one flat record per subject, lane and
-workload (`ltseq-crossver-flat/2`): identity, data and where it is pinned, contract, adapter, status, the subjects
+workload (`seqframe-crossver-flat/2`): identity, data and where it is pinned, contract, adapter, status, the subjects
 that contradict it (`contradicted_by`), the median of each metric, and under `missing` the reason for each metric that is
 null. The format was designed from the epic's description in
 [ADR 0019](adr/0019-pipeline-compilation.md), not from #230's own

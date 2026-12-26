@@ -3,13 +3,13 @@
 
 Returns, 5- and 20-day moving averages, 20-day volatility, the running peak
 and drawdown, and golden-cross events (the 5-day average crossing above the
-20-day one), per symbol, in one lazy LTSeq pipeline. The page next to this
+20-day one), per symbol, in one lazy SeqFrame pipeline. The page next to this
 script, time_series.md, shows the pandas equivalent.
 """
 
 import random
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 
 def make_prices(n_days=250, syms=("AAA", "BBB", "CCC"), seed=7):
@@ -26,7 +26,7 @@ def make_prices(n_days=250, syms=("AAA", "BBB", "CCC"), seed=7):
     return cols
 
 
-def indicators(prices: LTSeq) -> LTSeq:
+def indicators(prices: SeqFrame) -> SeqFrame:
     """One row per (sym, day) with the indicators, in (sym, day) order."""
     return (
         prices.sort("sym", "day")
@@ -46,13 +46,13 @@ def indicators(prices: LTSeq) -> LTSeq:
     )
 
 
-def golden_crosses(ind: LTSeq) -> LTSeq:
+def golden_crosses(ind: SeqFrame) -> SeqFrame:
     """Days the 5-day average closed above the 20-day one for the first time
     in a run. The rows keep the (sym, day) order sort() declared: no re-sort."""
     return ind.filter(lambda r: r.golden).select("sym", "day", "close", "ma_5", "ma_20")
 
 
-def summary(ind: LTSeq) -> LTSeq:
+def summary(ind: SeqFrame) -> SeqFrame:
     """One row per symbol. group_by() returns groups in no particular order,
     so the result is sorted by symbol."""
     return (
@@ -67,12 +67,12 @@ def summary(ind: LTSeq) -> LTSeq:
     )
 
 
-def report(prices: LTSeq):
+def report(prices: SeqFrame):
     ind = indicators(prices)
     return ind, golden_crosses(ind), summary(ind)
 
 
-def rounded(table: LTSeq, digits: int = 4) -> LTSeq:
+def rounded(table: SeqFrame, digits: int = 4) -> SeqFrame:
     """Round every float column for display. A moving average computed with a
     sliding sum can differ from the exact value in its last digits."""
     floats = [name for name, kind in table.schema.items() if kind.startswith("float")]
@@ -80,7 +80,7 @@ def rounded(table: LTSeq, digits: int = 4) -> LTSeq:
 
 
 if __name__ == "__main__":
-    ind, crosses, per_sym = report(LTSeq.from_dict(make_prices()))
+    ind, crosses, per_sym = report(SeqFrame.from_dict(make_prices()))
     print("last three days of CCC:")
     rounded(ind.select("sym", "day", "close", "ret", "ma_5", "vol_20", "dd").tail(3)).show()
     print("golden crosses:", crosses.count())

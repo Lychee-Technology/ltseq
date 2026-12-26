@@ -13,13 +13,13 @@ issue 的评审意见为决策划定了两条边界："零拷贝"指 Rust/Python
 
 ## 决策
 
-**数据以共享的 Arrow buffer 经 C Data Interface 跨越边界，永不以 IPC 字节形式传输。** 内核中不再有 IPC reader/writer；`py-ltseq/tests/test_arrow_boundary.py` 守卫源码，防止它们回来。
+**数据以共享的 Arrow buffer 经 C Data Interface 跨越边界，永不以 IPC 字节形式传输。** 内核中不再有 IPC reader/writer；`py-seqframe/tests/test_arrow_boundary.py` 守卫源码，防止它们回来。
 
 三种形态跨越边界（`src/arrow_ffi.rs`、`src/ops/io.rs`、`src/cursor.rs`）：
 
-1. **导出·已收集（`to_arrow()`）。** `LTSeqTable.to_arrow_reader` 在 detach 下执行计划（ADR 0016），把批次包成 `RecordBatchReader`，以 `pyarrow.RecordBatchReader` 交给 pyarrow；Python 调 `read_all()`。reader 的 schema 取第一个批次的 schema（没有批次时才用逻辑 schema），使 nullability 与 metadata 与 pyarrow 逐批看到的一致。错误仍映射为 `RuntimeError`。未加载的表导出带自身 schema 的空 reader，`LTSeq().to_arrow()` 不再依赖 Python 侧产生无类型列的兜底逻辑。
-2. **导出·惰性（`__arrow_c_stream__`）。** `LTSeqTable.__arrow_c_stream__` 在 detach 下运行 `execute_stream`，用 `DataFrameBatchReader` 包住 DataFusion 流，返回 `arrow_array_stream` capsule。语义：计划在调用时准备，规划错误立即抛出；批次由消费者在其 `get_next` 回调中拉取；每次调用重新执行计划，表本身不变；capsule（或导入它的消费者）持有执行流，丢弃即取消执行；`requested_schema` 只校验、不满足：协议允许无法提供所请求表示的生产者按自己的 schema 返回（本生产者一律如此），但要求对并非同一数据之表示的请求抛出异常，因此请求的字段与表不同（数量、名称或顺序不同）时在执行开始前即抛 `ValueError`；执行错误经 C 接口报告，以消费者的 Arrow 错误类型（`pyarrow.ArrowInvalid`）抛出；DataFusion 内部的 panic 被捕获并作为错误报告，不会跨 C ABI 展开。导出方既不获取也不释放 GIL，执行期间解释器是否空闲取决于消费者（pyarrow 的 `read_all` / `read_next_batch` 会释放）。
-3. **导入（`from_arrow`）。** `LTSeqTable.from_arrow` 持 GIL 调用源对象的 `__arrow_c_stream__`，并从 capsule 中取出流（`ImportedStream`）；拉取流与构建 `MemTable` 在 detach 下运行（该流是 `Send`；pyarrow 导出的流不需要 GIL，Python 实现的 reader 会自行重新获取）。任何实现该协议的对象都可接受（`pyarrow.Table`、`RecordBatch`、`RecordBatchReader`、polars、duckdb 等），其余由 Python 抛 `TypeError`。有 schema 但零批次的流变成一个空批次，使表保有真实计划与带类型的 schema，与 IPC 路径在 Python 侧合成空批次的效果一致。流中的每个数组都是 struct，其字段即各列。整行为 NULL 的行（struct `ChunkedArray` 以这种方式导出其 NULL 行）在调用时抛 `ValueError`，与 pyarrow 的 `pa.table` 拒绝它一致。LTSeq 自行读取该流，而不经 arrow-rs 的 `ArrowArrayStreamReader`：后者在 59.2 中丢弃 struct 的有效位，把这样的行读成其字段在该位置下的值，即零和空字符串（#255，2026-10-12）。
+1. **导出·已收集（`to_arrow()`）。** `SeqFrameTable.to_arrow_reader` 在 detach 下执行计划（ADR 0016），把批次包成 `RecordBatchReader`，以 `pyarrow.RecordBatchReader` 交给 pyarrow；Python 调 `read_all()`。reader 的 schema 取第一个批次的 schema（没有批次时才用逻辑 schema），使 nullability 与 metadata 与 pyarrow 逐批看到的一致。错误仍映射为 `RuntimeError`。未加载的表导出带自身 schema 的空 reader，`SeqFrame().to_arrow()` 不再依赖 Python 侧产生无类型列的兜底逻辑。
+2. **导出·惰性（`__arrow_c_stream__`）。** `SeqFrameTable.__arrow_c_stream__` 在 detach 下运行 `execute_stream`，用 `DataFrameBatchReader` 包住 DataFusion 流，返回 `arrow_array_stream` capsule。语义：计划在调用时准备，规划错误立即抛出；批次由消费者在其 `get_next` 回调中拉取；每次调用重新执行计划，表本身不变；capsule（或导入它的消费者）持有执行流，丢弃即取消执行；`requested_schema` 只校验、不满足：协议允许无法提供所请求表示的生产者按自己的 schema 返回（本生产者一律如此），但要求对并非同一数据之表示的请求抛出异常，因此请求的字段与表不同（数量、名称或顺序不同）时在执行开始前即抛 `ValueError`；执行错误经 C 接口报告，以消费者的 Arrow 错误类型（`pyarrow.ArrowInvalid`）抛出；DataFusion 内部的 panic 被捕获并作为错误报告，不会跨 C ABI 展开。导出方既不获取也不释放 GIL，执行期间解释器是否空闲取决于消费者（pyarrow 的 `read_all` / `read_next_batch` 会释放）。
+3. **导入（`from_arrow`）。** `SeqFrameTable.from_arrow` 持 GIL 调用源对象的 `__arrow_c_stream__`，并从 capsule 中取出流（`ImportedStream`）；拉取流与构建 `MemTable` 在 detach 下运行（该流是 `Send`；pyarrow 导出的流不需要 GIL，Python 实现的 reader 会自行重新获取）。任何实现该协议的对象都可接受（`pyarrow.Table`、`RecordBatch`、`RecordBatchReader`、polars、duckdb 等），其余由 Python 抛 `TypeError`。有 schema 但零批次的流变成一个空批次，使表保有真实计划与带类型的 schema，与 IPC 路径在 Python 侧合成空批次的效果一致。流中的每个数组都是 struct，其字段即各列。整行为 NULL 的行（struct `ChunkedArray` 以这种方式导出其 NULL 行）在调用时抛 `ValueError`，与 pyarrow 的 `pa.table` 拒绝它一致。SeqFrame 自行读取该流，而不经 arrow-rs 的 `ArrowArrayStreamReader`：后者在 59.2 中丢弃 struct 的有效位，把这样的行读成其字段在该位置下的值，即零和空字符串（#255，2026-10-12）。
 
 cursor 的 `next_batch` 把拉到的 `RecordBatch` 以 `pyarrow.RecordBatch`（`PyArrowType<RecordBatch>`）返回，仍在 detach 下拉取、在 detach 段内取锁（ADR 0016）。导入与导出的 buffer 由接口的 release 回调跨边界引用计数，两个方向的结果都比其来源对象活得更久。
 
@@ -46,7 +46,7 @@ cursor 的 `next_batch` 把拉到的 `RecordBatch` 以 `pyarrow.RecordBatch`（`
 
   已 collect 的路径现在只剩指针交接的成本。惰性 Parquet 导出剩余的增量是解码结果本身（返回表持有的约 883 MB Arrow buffer）加上解码工作区；两侧的 IPC 拷贝都已消失。
 
-- `LTSeq` 作为生产者加入 Arrow 生态：`pa.table(t)`、`pa.RecordBatchReader.from_stream(t)`、`pl.from_arrow(t)`、`duckdb.sql("... FROM t")` 无需 `to_arrow()` 即可工作。作为消费者，`from_arrow` 接受任何带 `__arrow_c_stream__` 的对象，消除了对 pyarrow IPC 格式与版本的隐性耦合。
+- `SeqFrame` 作为生产者加入 Arrow 生态：`pa.table(t)`、`pa.RecordBatchReader.from_stream(t)`、`pl.from_arrow(t)`、`duckdb.sql("... FROM t")` 无需 `to_arrow()` 即可工作。作为消费者，`from_arrow` 接受任何带 `__arrow_c_stream__` 的对象，消除了对 pyarrow IPC 格式与版本的隐性耦合。
 - 两个方向上的空结果都保留带类型的 schema。
 - `Cursor` 仍是每次拉一个批次。cursor 上的整流 `__arrow_c_stream__`（把剩余的 DataFusion 流交给消费者，这会消耗掉 cursor）是独立的设计，见 #143 关联的后续 issue。
 - 新增边界路径时，detach 的那一半返回 `RecordBatchReader` 或 `RecordBatch`，持 GIL 时用 `arrow_pyarrow` 转换；`src/` 中出现 `ipc::`、`StreamWriter` 会让守卫测试失败。
@@ -55,5 +55,5 @@ cursor 的 `next_batch` 把拉到的 `RecordBatch` 以 `pyarrow.RecordBatch`（`
 
 - Issue #143 及其评审意见（"零拷贝"的范围、cursor 分离、验收矩阵）
 - `src/arrow_ffi.rs`、`src/ops/io.rs`、`src/cursor.rs`、`src/lib.rs`
-- `py-ltseq/tests/test_arrow_boundary.py`、`benchmarks/bench_arrow_boundary.py`
+- `py-seqframe/tests/test_arrow_boundary.py`、`benchmarks/bench_arrow_boundary.py`
 - [ADR 0016](0016-gil-release-execution-boundary.cn.md)（边界路径遵循的 GIL 契约）、[ADR 0004](0004-lazy-execution-immutable-tables.cn.md)（终端边界）

@@ -1,4 +1,4 @@
-# LTSeq Design Summary
+# SeqFrame Design Summary
 
 Related documents:
 
@@ -15,7 +15,7 @@ Related documents:
 
 ## Overview
 
-LTSeq is a hybrid Python-Rust library for sequence-oriented data processing. It combines a Pythonic lambda-based DSL with a Rust/DataFusion execution engine and treats row order as part of the query model rather than as display-only metadata.
+SeqFrame is a hybrid Python-Rust library for sequence-oriented data processing. It combines a Pythonic lambda-based DSL with a Rust/DataFusion execution engine and treats row order as part of the query model rather than as display-only metadata.
 
 The design rests on lazy evaluation, explicit ordering guarantees, fluent Python ergonomics, and Rust-side execution for performance and consistency.
 
@@ -48,12 +48,12 @@ For deeper reading:
 
 ### 1.1 Hybrid Python-Rust Design
 
-LTSeq is split into two primary layers.
+SeqFrame is split into two primary layers.
 
-- **Python layer** in `py-ltseq/ltseq/`: public API, mixin organization, lambda capture, and high-level wrapper objects; schema and sort metadata are read from the Rust kernel (issue #93)
+- **Python layer** in `py-seqframe/seqframe/`: public API, mixin organization, lambda capture, and high-level wrapper objects; schema and sort metadata are read from the Rust kernel (issue #93)
 - **Rust layer** in `src/`: PyO3 extension module, lazy DataFusion plan handling, expression transpilation, terminal execution, and specialized sequence implementations
 
-In current code, the main user-facing Python object is `LTSeq`, and the main Rust execution object is `LTSeqTable`.
+In current code, the main user-facing Python object is `SeqFrame`, and the main Rust execution object is `SeqFrameTable`.
 
 ### 1.2 Lazy Evaluation Model
 
@@ -78,11 +78,11 @@ Execution happens at terminal boundaries such as:
 - `to_pandas()`
 - file writes
 
-This allows DataFusion to optimize logical plans and lets LTSeq preserve a consistent query-first model.
+This allows DataFusion to optimize logical plans and lets SeqFrame preserve a consistent query-first model.
 
 ### 1.3 Python API Composition
 
-`LTSeq` is built through mixin composition rather than a single oversized class.
+`SeqFrame` is built through mixin composition rather than a single oversized class.
 
 Key Python modules include:
 
@@ -98,7 +98,7 @@ The public surface stays broad, and responsibilities stay reasonably separated.
 
 ### 1.4 Rust Execution Shell + Modular Ops
 
-Rust exposes `LTSeqTable` through a single `#[pymethods]` block in `src/lib.rs`, then delegates most real work to `src/ops/*` helper modules.
+Rust exposes `SeqFrameTable` through a single `#[pymethods]` block in `src/lib.rs`, then delegates most real work to `src/ops/*` helper modules.
 
 Two reasons for that pattern: PyO3 favors a centralized method exposure surface, and the implementation stays maintainable only if execution logic is split by capability.
 
@@ -151,7 +151,7 @@ Examples:
 
 On the Rust side, these become `PyExpr` values in `src/types.rs`.
 
-Literals are typed on both sides of the boundary (#145). `LiteralExpr` encodes a value when the lambda is captured, so an unsupported value raises inside the lambda. The wire contract is one table, `py-ltseq/tests/fixtures/literal_protocol.json`, which drives the encoder tests and, through the real decoder, the decoder tests. `types.rs` checks each payload's fields against it and builds `LiteralValue`, the only mapping to DataFusion's `ScalarValue`. Consumers read literal arguments through `arg()` and `require_*`, which separate "absent" from "wrong", so a wrong argument cannot fall back to a default.
+Literals are typed on both sides of the boundary (#145). `LiteralExpr` encodes a value when the lambda is captured, so an unsupported value raises inside the lambda. The wire contract is one table, `py-seqframe/tests/fixtures/literal_protocol.json`, which drives the encoder tests and, through the real decoder, the decoder tests. `types.rs` checks each payload's fields against it and builds `LiteralValue`, the only mapping to DataFusion's `ScalarValue`. Consumers read literal arguments through `arg()` and `require_*`, which separate "absent" from "wrong", so a wrong argument cannot fall back to a default.
 
 Expression types come from DataFusion's own coercion (#225). `src/transpiler/resolve.rs` coerces each lowered expression the way DataFusion's analyzer will, so a CASE or a `coalesce` has the type it executes as, and nothing else in the transpiler computes a common type; `test_type_authority_rule.py` checks that. The literal rules then read a literal against the type of the value it meets (`literal_policy.rs`) and, where DataFusion's coercion of the pair would cast the column or round the literal, compare it with the column's own values instead (`literals.rs`, `exact.rs`).
 
@@ -170,7 +170,7 @@ Key files:
 
 ### 2.4 Practical Boundaries
 
-LTSeq's expression system is deliberately constrained. It handles Pythonic column expressions well, and it does not try to execute arbitrary Python logic row by row. That tradeoff keeps expressions serializable and Rust-executable.
+SeqFrame's expression system is deliberately constrained. It handles Pythonic column expressions well, and it does not try to execute arbitrary Python logic row by row. That tradeoff keeps expressions serializable and Rust-executable.
 
 ---
 
@@ -185,7 +185,7 @@ Sequence-dependent operations require an explicit order.
 - `rolling()`
 - many ranking/window workflows
 
-If sort order is unknown, LTSeq prefers to raise instead of guessing.
+If sort order is unknown, SeqFrame prefers to raise instead of guessing.
 
 ### 3.2 Sort Metadata Preservation
 
@@ -207,11 +207,11 @@ Sort metadata also enables optimized execution paths for specific workloads, esp
 
 `link()` returns a `LinkedTable`, a deferred prefix-aliased equi-join rather than an immediately joined flat table.
 
-Every transform builds the lazy join plan and returns a plain `LTSeq`, so its rows follow the join (unmatched rows and one-to-many fan-out included); the plan stays lazy until a terminal operation. This is a lazy join, not a pointer/take structure.
+Every transform builds the lazy join plan and returns a plain `SeqFrame`, so its rows follow the join (unmatched rows and one-to-many fan-out included); the plan stays lazy until a terminal operation. This is a lazy join, not a pointer/take structure.
 
 ### 4.2 Join Column Conflict Strategy
 
-Join execution has to handle duplicate or conflicting right-side column names. LTSeq's join implementation renames right-side columns aggressively before joining, then aliases them back into the user-visible schema shape. Correctness and predictability both depend on it.
+Join execution has to handle duplicate or conflicting right-side column names. SeqFrame's join implementation renames right-side columns aggressively before joining, then aliases them back into the user-visible schema shape. Correctness and predictability both depend on it.
 
 ### 4.3 Grouped Sequential Context
 
@@ -241,7 +241,7 @@ Historically, some grouped or window-heavy transformations used generated SQL an
 
 ### 5.3 Specialized Rust Paths
 
-LTSeq also contains specialized implementations for ordered workloads where generic planning is not the best fit.
+SeqFrame also contains specialized implementations for ordered workloads where generic planning is not the best fit.
 
 Examples include:
 
@@ -252,7 +252,7 @@ Examples include:
 
 ### 5.4 No-Materialization Rule
 
-Any API that returns `LTSeq`, `NestedTable`, `LinkedTable`, or `PartitionedTable` should stay on the lazy Rust/DataFusion path whenever possible. Materialization is reserved for explicit export or terminal APIs.
+Any API that returns `SeqFrame`, `NestedTable`, `LinkedTable`, or `PartitionedTable` should stay on the lazy Rust/DataFusion path whenever possible. Materialization is reserved for explicit export or terminal APIs.
 
 Tests enforce this one; it defines much of the architecture.
 
@@ -262,7 +262,7 @@ Tests enforce this one; it defines much of the architecture.
 
 ### 6.1 Capability-Oriented Tests
 
-The test suite in `py-ltseq/tests/` is organized primarily by behavior and capability rather than by source file.
+The test suite in `py-seqframe/tests/` is organized primarily by behavior and capability rather than by source file.
 
 Major categories include:
 
@@ -293,7 +293,7 @@ The original combination of Python-side schema tracking and Rust-side Arrow sche
 
 ### 7.3 DataFusion Is Strong, but Not Sufficient for Everything
 
-DataFusion handles most of LTSeq's execution needs well. Sequence-specific workloads still justify dedicated logic in some paths.
+DataFusion handles most of SeqFrame's execution needs well. Sequence-specific workloads still justify dedicated logic in some paths.
 
 ### 7.4 Materialization Is the Main Architectural Cost Center
 

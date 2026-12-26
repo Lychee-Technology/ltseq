@@ -1,12 +1,12 @@
-# LTSeq API 文档
+# SeqFrame API 文档
 
 [English](api.md) | 中文
 
-本页是 LTSeq API 文档的入口。它本身不规定任何 API 行为，只说明各份文档分别管什么，以及它们在多大程度上描述你安装的包。
+本页是 SeqFrame API 文档的入口。它本身不规定任何 API 行为，只说明各份文档分别管什么，以及它们在多大程度上描述你安装的包。
 
 ## 已安装的包
 
-要了解你安装的 `ltseq`，先看下面三页。它们描述的是你所读提交构建出的包；某个发布版本请在该版本的标签下阅读。
+要了解你安装的 `seqframe`，先看下面三页。它们描述的是你所读提交构建出的包；某个发布版本请在该版本的标签下阅读。
 
 - [已安装 API 参考](reference/api.md)：每个公开名称的签名、一句话说明，以及 v0.5 如何处理它。它由包本身、`.pyi` 存根和 v0.5 API 清单生成，内容过期时 CI 会失败。
 - [支持矩阵](reference/support.md)：平台、Python 版本和安装方式，以及每一项的依据。
@@ -71,7 +71,7 @@
 [api.md](api.md) 是本页的英文版。v0.5 之前的 API 参考也有英文版：[archive/pre-v0.5-api.md](archive/pre-v0.5-api.md)。已安装 API 参考、支持矩阵和已知限制只有英文版。
 
 [index]: proposals/v0.5/README.md
-[review-status]: proposals/v0.5/README.md#ltseq-v05-api-review
+[review-status]: proposals/v0.5/README.md#seqframe-v05-api-review
 [section-map]: proposals/v0.5/README.md#section-map
 [rule-ownership]: proposals/v0.5/README.md#rule-ownership
 [review-modules]: proposals/v0.5/README.md#review-modules
@@ -100,7 +100,7 @@
 [trade-offs]: proposals/v0.5/review/trade-offs.md#trade-off-record
 [Deliverable G]: proposals/v0.5/review/impact-map.md#g-implementation-impact-map
 [Deliverable Q]: proposals/v0.5/review/history/owner-decision-closure.md#q-owner-decision-closure
-[api-3041b44]: https://github.com/Lychee-Technology/ltseq/blob/3041b444094321b3795e24faa7858e09195e8ef6/docs/api.md
-[PR #250]: https://github.com/Lychee-Technology/ltseq/pull/250
-[PR #279]: https://github.com/Lychee-Technology/ltseq/pull/279
-[#527]: https://github.com/Lychee-Technology/ltseq/issues/527
+[api-3041b44]: https://github.com/seqframe/seqframe/blob/3041b444094321b3795e24faa7858e09195e8ef6/docs/api.md
+[PR #250]: https://github.com/seqframe/seqframe/pull/250
+[PR #279]: https://github.com/seqframe/seqframe/pull/279
+[#527]: https://github.com/seqframe/seqframe/issues/527

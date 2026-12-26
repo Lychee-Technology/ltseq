@@ -28,7 +28,7 @@ Service log `logs(ts, svc, level, latency_ms)`. Tasks:
 ```python
 import random
 
-from ltseq import LTSeq, if_else
+from seqframe import SeqFrame, if_else
 
 rng = random.Random(21)
 levels = (
@@ -46,7 +46,7 @@ for i, lv in enumerate(levels):
         "latency_ms": 80 + (i % 7) * 15 + (900 if lv == "ERROR" else 0),
     })
 
-logs = LTSeq.from_rows(rows).sort("ts")
+logs = SeqFrame.from_rows(rows).sort("ts")
 print(len(logs), "log rows")
 ```
 
@@ -62,7 +62,7 @@ Two chained derives: first the `is_err` 0/1 column (the next derive needs it),
 then the rolling means.
 
 ```python
-from ltseq import when
+from seqframe import when
 
 staged = (
     logs

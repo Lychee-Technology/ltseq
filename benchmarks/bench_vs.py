@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-LTSeq vs DuckDB: ClickBench Benchmark
+SeqFrame vs DuckDB: ClickBench Benchmark
 ======================================
 
-Compares LTSeq and DuckDB on three categories of queries using
+Compares SeqFrame and DuckDB on three categories of queries using
 the ClickBench hits.parquet dataset (~100M rows):
 
   Round 1: Basic aggregation (Top URLs by count)
@@ -27,7 +27,7 @@ Usage:
 Requirements:
     duckdb + psutil (in the optional ``bench`` group; activate with
     ``uv run --group bench``)
-    maturin develop --release   # Build LTSeq with optimizations
+    maturin develop --release   # Build SeqFrame with optimizations
 """
 
 import argparse
@@ -41,16 +41,16 @@ from datetime import datetime
 import duckdb
 import psutil
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 
-def make_validation(status, detail, duckdb_result, ltseq_result, **extra):
+def make_validation(status, detail, duckdb_result, seqframe_result, **extra):
     """Build machine-readable validation metadata for a benchmark round."""
     validation = {
         "status": status,
         "detail": detail,
         "duckdb_result": duckdb_result,
-        "ltseq_result": ltseq_result,
+        "seqframe_result": seqframe_result,
     }
     validation.update(extra)
     return validation
@@ -185,8 +185,8 @@ def duckdb_top_url(data_file):
     """).fetchall()
 
 
-def ltseq_top_url(t):
-    """LTSeq: agg by url, sort descending, slice top 10.
+def seqframe_top_url(t):
+    """SeqFrame: agg by url, sort descending, slice top 10.
 
     Use Arrow materialization instead of pandas so benchmark validation does not
     depend on an optional pandas install.
@@ -224,8 +224,8 @@ def duckdb_session(data_file):
     """).fetchone()[0]
 
 
-def ltseq_session(t_sorted):
-    """LTSeq: group_ordered on user/time boundary, count groups via first()."""
+def seqframe_session(t_sorted):
+    """SeqFrame: group_ordered on user/time boundary, count groups via first()."""
 
     def cond(r):
         return (r.userid != r.userid.shift(1)) | (
@@ -237,8 +237,8 @@ def ltseq_session(t_sorted):
     return grouped.first().count()
 
 
-def ltseq_session_v2(t_sorted):
-    """LTSeq: derive session boundary flag, then count.
+def seqframe_session_v2(t_sorted):
+    """SeqFrame: derive session boundary flag, then count.
 
     Uses partition_by="userid" on shift so DataFusion can process each user
     independently. The first row per user gets NULL from shift, and we treat
@@ -269,7 +269,7 @@ def duckdb_funnel(data_file, p1, p2, p3):
     hits_sorted.parquet is sorted by (userid, eventtime, watchid): for the
     ~5M rows that share the same (userid, eventtime), watchid is the
     tiebreaker.  Without watchid the ORDER BY is non-deterministic for those
-    rows, producing a different count than LTSeq's physical-order scan.
+    rows, producing a different count than SeqFrame's physical-order scan.
     """
     return duckdb.sql(f"""
         SELECT count(*)
@@ -286,8 +286,8 @@ def duckdb_funnel(data_file, p1, p2, p3):
     """).fetchone()[0]
 
 
-def ltseq_funnel(t_sorted, p1, p2, p3):
-    """LTSeq: streaming pattern matcher for consecutive URL matching.
+def seqframe_funnel(t_sorted, p1, p2, p3):
+    """SeqFrame: streaming pattern matcher for consecutive URL matching.
 
     Uses search_pattern_count for single-pass evaluation — only collects
     the columns needed for predicate evaluation, never computes LEAD/shift.
@@ -311,7 +311,7 @@ def print_results_table(results):
     print("RESULTS")
     print("=" * 80)
 
-    header = f"{'Round':<25} | {'DuckDB (s)':>11} | {'LTSeq (s)':>11} | {'Speedup':>8} | {'LOC SQL':>7} | {'LOC Py':>6}"
+    header = f"{'Round':<25} | {'DuckDB (s)':>11} | {'SeqFrame (s)':>11} | {'Speedup':>8} | {'LOC SQL':>7} | {'LOC Py':>6}"
     print(header)
     print("-" * len(header))
 
@@ -324,14 +324,14 @@ def print_results_table(results):
     for r in results:
         name = r["round_name"]
         duck_t = r.get("duckdb", {}).get("median_s")
-        ltseq_t = r.get("ltseq", {}).get("median_s")
+        seqframe_t = r.get("seqframe", {}).get("median_s")
         if (
-            isinstance(ltseq_t, (int, float))
+            isinstance(seqframe_t, (int, float))
             and isinstance(duck_t, (int, float))
-            and ltseq_t > 0
+            and seqframe_t > 0
             and duck_t > 0
         ):
-            speedup = duck_t / ltseq_t
+            speedup = duck_t / seqframe_t
             speedup_str = f"{speedup:.1f}x"
             if speedup > 1:
                 speedup_str += " LT"
@@ -342,9 +342,9 @@ def print_results_table(results):
 
         loc_sql, loc_py = loc_data.get(name, (0, 0))
         duck_display = f"{duck_t:>10.3f}s" if isinstance(duck_t, (int, float)) else f"{'n/a':>11}"
-        ltseq_display = f"{ltseq_t:>10.3f}s" if isinstance(ltseq_t, (int, float)) else f"{'n/a':>11}"
+        seqframe_display = f"{seqframe_t:>10.3f}s" if isinstance(seqframe_t, (int, float)) else f"{'n/a':>11}"
         print(
-            f"{name:<25} | {duck_display} | {ltseq_display} | {speedup_str:>8} | {loc_sql:>7} | {loc_py:>6}"
+            f"{name:<25} | {duck_display} | {seqframe_display} | {speedup_str:>8} | {loc_sql:>7} | {loc_py:>6}"
         )
 
     print()
@@ -385,7 +385,7 @@ def save_results(results, data_file, warmup, iterations):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="LTSeq vs DuckDB ClickBench Benchmark")
+    parser = argparse.ArgumentParser(description="SeqFrame vs DuckDB ClickBench Benchmark")
     parser.add_argument(
         "--sample",
         action="store_true",
@@ -439,20 +439,20 @@ def main():
     )
     print(f"Config: warmup={warmup}, iterations={iterations}")
 
-    # Pre-load data for LTSeq
-    print("\nLoading data for LTSeq...")
+    # Pre-load data for SeqFrame
+    print("\nLoading data for SeqFrame...")
     t0 = time.perf_counter()
-    t_ltseq = LTSeq.read_parquet(data_file)
+    t_seqframe = SeqFrame.read_parquet(data_file)
     load_time = time.perf_counter() - t0
-    print(f"  LTSeq load time: {load_time:.3f}s")
+    print(f"  SeqFrame load time: {load_time:.3f}s")
 
-    print("Sorting for LTSeq (declaring sort order)...")
+    print("Sorting for SeqFrame (declaring sort order)...")
     t0 = time.perf_counter()
     # hits_sorted.parquet is sorted by (userid, eventtime, watchid).
     # watchid is the tiebreaker for the ~5M rows with the same (userid, eventtime).
-    t_ltseq_sorted = t_ltseq.assume_sorted("userid", "eventtime", "watchid")
+    t_seqframe_sorted = t_seqframe.assume_sorted("userid", "eventtime", "watchid")
     sort_time = time.perf_counter() - t0
-    print(f"  LTSeq assume_sorted time: {sort_time:.3f}s")
+    print(f"  SeqFrame assume_sorted time: {sort_time:.3f}s")
 
     results = []
 
@@ -464,12 +464,12 @@ def main():
         r1 = make_round_result("r1_top_urls", "R1: Top URLs")
         try:
             duck_r1 = bench("DuckDB", lambda: duckdb_top_url(data_file))
-            ltseq_r1 = bench("LTSeq", lambda: ltseq_top_url(t_ltseq))
+            seqframe_r1 = bench("SeqFrame", lambda: seqframe_top_url(t_seqframe))
 
             duck_urls = [row[0] for row in duckdb_top_url(data_file)]
-            ltseq_urls = [row["url"] for row in ltseq_top_url(t_ltseq)]
-            if set(duck_urls) == set(ltseq_urls):
-                if duck_urls == ltseq_urls:
+            seqframe_urls = [row["url"] for row in seqframe_top_url(t_seqframe)]
+            if set(duck_urls) == set(seqframe_urls):
+                if duck_urls == seqframe_urls:
                     detail = "same top 10 URLs, same order"
                 else:
                     detail = "same top 10 URLs, different tie-breaking order"
@@ -478,23 +478,23 @@ def main():
                     "pass",
                     detail,
                     duck_urls,
-                    ltseq_urls,
+                    seqframe_urls,
                     compared_metric="top_10_urls",
                 )
             else:
                 detail = "different top 10 URL sets"
                 print(f"  Validation: FAIL ({detail})")
                 print(f"    DuckDB:  {duck_urls[:3]}...")
-                print(f"    LTSeq:   {ltseq_urls[:3]}...")
+                print(f"    SeqFrame:   {seqframe_urls[:3]}...")
                 validation = make_validation(
                     "fail",
                     detail,
                     duck_urls,
-                    ltseq_urls,
+                    seqframe_urls,
                     compared_metric="top_10_urls",
                 )
 
-            r1.update({"duckdb": duck_r1, "ltseq": ltseq_r1, "validation": validation})
+            r1.update({"duckdb": duck_r1, "seqframe": seqframe_r1, "validation": validation})
         except Exception as e:
             print(f"  Benchmark: INFRA FAILURE ({e})")
             mark_infra_failure(r1, e)
@@ -511,40 +511,40 @@ def main():
             duck_r2 = bench("DuckDB", lambda: duckdb_session(data_file))
 
             try:
-                ltseq_r2 = bench("LTSeq", lambda: ltseq_session(t_ltseq_sorted))
+                seqframe_r2 = bench("SeqFrame", lambda: seqframe_session(t_seqframe_sorted))
             except Exception as e:
-                print(f"  LTSeq primary approach failed: {e}")
+                print(f"  SeqFrame primary approach failed: {e}")
                 print("  Falling back to v2 (derive + filter)...")
-                ltseq_r2 = bench("LTSeq-v2", lambda: ltseq_session_v2(t_ltseq_sorted))
+                seqframe_r2 = bench("SeqFrame-v2", lambda: seqframe_session_v2(t_seqframe_sorted))
 
             duck_count = duckdb_session(data_file)
             try:
-                ltseq_count = ltseq_session(t_ltseq_sorted)
+                seqframe_count = seqframe_session(t_seqframe_sorted)
             except Exception:
-                ltseq_count = ltseq_session_v2(t_ltseq_sorted)
+                seqframe_count = seqframe_session_v2(t_seqframe_sorted)
 
-            if duck_count == ltseq_count:
+            if duck_count == seqframe_count:
                 detail = f"both engines returned {duck_count:,} sessions"
                 print(f"  Validation: PASS ({detail})")
                 validation = make_validation(
                     "pass",
                     detail,
                     duck_count,
-                    ltseq_count,
+                    seqframe_count,
                     compared_metric="session_count",
                 )
             else:
-                detail = f"DuckDB={duck_count:,}, LTSeq={ltseq_count:,}"
+                detail = f"DuckDB={duck_count:,}, SeqFrame={seqframe_count:,}"
                 print(f"  Validation: FAIL ({detail})")
                 validation = make_validation(
                     "fail",
                     detail,
                     duck_count,
-                    ltseq_count,
+                    seqframe_count,
                     compared_metric="session_count",
                 )
 
-            r2.update({"duckdb": duck_r2, "ltseq": ltseq_r2, "validation": validation})
+            r2.update({"duckdb": duck_r2, "seqframe": seqframe_r2, "validation": validation})
         except Exception as e:
             print(f"  Benchmark: INFRA FAILURE ({e})")
             mark_infra_failure(r2, e)
@@ -568,41 +568,41 @@ def main():
                     data_file, FUNNEL_PATTERN_1, FUNNEL_PATTERN_2, FUNNEL_PATTERN_3
                 ),
             )
-            ltseq_r3 = bench(
-                "LTSeq",
-                lambda: ltseq_funnel(
-                    t_ltseq_sorted, FUNNEL_PATTERN_1, FUNNEL_PATTERN_2, FUNNEL_PATTERN_3
+            seqframe_r3 = bench(
+                "SeqFrame",
+                lambda: seqframe_funnel(
+                    t_seqframe_sorted, FUNNEL_PATTERN_1, FUNNEL_PATTERN_2, FUNNEL_PATTERN_3
                 ),
             )
 
             duck_funnel = duckdb_funnel(
                 data_file, FUNNEL_PATTERN_1, FUNNEL_PATTERN_2, FUNNEL_PATTERN_3
             )
-            ltseq_funnel_count = ltseq_funnel(
-                t_ltseq_sorted, FUNNEL_PATTERN_1, FUNNEL_PATTERN_2, FUNNEL_PATTERN_3
+            seqframe_funnel_count = seqframe_funnel(
+                t_seqframe_sorted, FUNNEL_PATTERN_1, FUNNEL_PATTERN_2, FUNNEL_PATTERN_3
             )
-            if duck_funnel == ltseq_funnel_count:
+            if duck_funnel == seqframe_funnel_count:
                 detail = f"both engines returned {duck_funnel:,} matches"
                 print(f"  Validation: PASS ({detail})")
                 validation = make_validation(
                     "pass",
                     detail,
                     duck_funnel,
-                    ltseq_funnel_count,
+                    seqframe_funnel_count,
                     compared_metric="funnel_match_count",
                 )
             else:
-                detail = f"DuckDB={duck_funnel:,}, LTSeq={ltseq_funnel_count:,}"
+                detail = f"DuckDB={duck_funnel:,}, SeqFrame={seqframe_funnel_count:,}"
                 print(f"  Validation: FAIL ({detail})")
                 validation = make_validation(
                     "fail",
                     detail,
                     duck_funnel,
-                    ltseq_funnel_count,
+                    seqframe_funnel_count,
                     compared_metric="funnel_match_count",
                 )
 
-            r3.update({"duckdb": duck_r3, "ltseq": ltseq_r3, "validation": validation})
+            r3.update({"duckdb": duck_r3, "seqframe": seqframe_r3, "validation": validation})
         except Exception as e:
             print(f"  Benchmark: INFRA FAILURE ({e})")
             mark_infra_failure(r3, e)

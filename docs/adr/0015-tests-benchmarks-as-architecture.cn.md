@@ -11,7 +11,7 @@
 
 ## 决策
 
-把系统建模为四层：在 API、编排、执行之外，加上**验证与性能层**（`py-ltseq/tests/`、`benchmarks/`、baseline/candidate 评估工作流）。
+把系统建模为四层：在 API、编排、执行之外，加上**验证与性能层**（`py-seqframe/tests/`、`benchmarks/`、baseline/candidate 评估工作流）。
 
 ### 测试组织
 
@@ -21,7 +21,7 @@
 
 ### 基准协议
 
-- 共同原则：计时前先预热（默认 1 + 3 轮）；LTSeq 的数据加载与 `assume_sorted` 声明发生在计时轮**之前**并单独报告；结果输出为机器可读 JSON；适用可复现规则（同机低负载、重建 `maturin develop --release`、“把抽样结果当作冒烟测试证据，而非全量数据集上的性能决策依据”）。
+- 共同原则：计时前先预热（默认 1 + 3 轮）；SeqFrame 的数据加载与 `assume_sorted` 声明发生在计时轮**之前**并单独报告；结果输出为机器可读 JSON；适用可复现规则（同机低负载、重建 `maturin develop --release`、“把抽样结果当作冒烟测试证据，而非全量数据集上的性能决策依据”）。
 - 当前实际是**两套协议**而非一套：**ClickBench 对比**（`bench_vs.py`）报告**中位数**、记录 RSS 内存增量、且**每轮用 DuckDB 校验**正确性；**核心套件**（`bench_core.py`）报告各轮**平均值**，不记录逐样本数据、RSS 或校验结果。commit/工具链版本记录在核心套件的 host info 中，ClickBench 的 system info 反而没有。操作性参数（轮次、阈值、结果 schema）以 `BENCHMARK.md` 为准。
 - 工作负载检验序列论题：Top-URL 聚合、用户会话切分、顺序 URL 漏斗匹配，外加 10K/100K/1M 行的核心套件。
 

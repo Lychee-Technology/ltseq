@@ -27,9 +27,9 @@ within 30 minutes of its most recent fired alert → suppress**. Goals:
    wrong on alert chains.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-alerts = LTSeq.from_rows([
+alerts = SeqFrame.from_rows([
     {"rule": "cpu", "ts": 0},
     {"rule": "cpu", "ts": 10},
     {"rule": "cpu", "ts": 35},
@@ -71,7 +71,7 @@ cpu@35**: only 25 since the previous record (10), but 35 since the last
 until you run the cpu chain.
 
 ```python
-from ltseq import if_else
+from seqframe import if_else
 
 naive = (
     alerts
@@ -173,10 +173,10 @@ fired.filter(lambda r: r.rule == "cpu").show()
 
 ## Step 3 · Summary: fired/suppressed per rule
 
-`fired` is an ordinary LTSeq; `count_if` conditional counting closes it.
+`fired` is an ordinary SeqFrame; `count_if` conditional counting closes it.
 
 ```python
-from ltseq import count_if
+from seqframe import count_if
 
 summary = (
     fired

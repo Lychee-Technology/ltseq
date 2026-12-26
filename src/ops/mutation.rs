@@ -2,13 +2,13 @@
 //!
 //! GIL layering (issue #142): the Python dict → Arrow conversion happens
 //! under the GIL; the full-table collect and batch splicing (`*_exec`) run
-//! through `gil::detached` and return `LtseqError`. `conditional_update`
+//! through `gil::detached` and return `SeqFrameError`. `conditional_update`
 //! only builds a plan and never executes.
 
 use crate::engine::RUNTIME;
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::gil::detached;
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::array::*;
 use datafusion::arrow::datatypes::*;
 use datafusion::common::ScalarValue;
@@ -22,10 +22,10 @@ use std::sync::Arc;
 
 pub fn insert_row_impl(
     py: Python<'_>,
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     pos: i64,
     row_dict: &Bound<'_, PyDict>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     // Same error precedence as before: a table without data fails before
     // the row is even converted.
     let (_, schema) = table.require_df_and_schema()?;
@@ -35,10 +35,10 @@ pub fn insert_row_impl(
 
 /// Collect the table and splice `new_batch` in at `pos` (GIL released).
 fn insert_row_exec(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     pos: i64,
     new_batch: RecordBatch,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let (df, schema) = table.require_df_and_schema()?;
 
     let batches = collect_all(table)?;
@@ -50,7 +50,7 @@ fn insert_row_exec(
     // only data, and its schema is the one the result carries.
     let (batches, splice_schema) = align_for_splice(batches, df, schema)?;
     let new_batch = RecordBatch::try_new(Arc::clone(&splice_schema), new_batch.columns().to_vec())
-        .map_err(|e| LtseqError::with_context("Failed to splice the inserted row", e))?;
+        .map_err(|e| SeqFrameError::with_context("Failed to splice the inserted row", e))?;
 
     let mut result_batches = Vec::new();
     let mut row_offset = 0usize;
@@ -85,7 +85,7 @@ fn insert_row_exec(
         result_batches.push(new_batch);
     }
 
-    LTSeqTable::from_batches(
+    SeqFrameTable::from_batches(
         Arc::clone(&table.session),
         result_batches,
         splice_schema,
@@ -98,7 +98,7 @@ fn insert_row_exec(
 // ============================================================================
 
 /// Runs with the GIL released (`lib.rs::delete_rows` wraps it in `gil::detached`).
-pub fn delete_rows_impl(table: &LTSeqTable, pos: i64) -> Result<LTSeqTable, LtseqError> {
+pub fn delete_rows_impl(table: &SeqFrameTable, pos: i64) -> Result<SeqFrameTable, SeqFrameError> {
     let (df, schema) = table.require_df_and_schema()?;
 
     let batches = collect_all(table)?;
@@ -106,7 +106,7 @@ pub fn delete_rows_impl(table: &LTSeqTable, pos: i64) -> Result<LTSeqTable, Ltse
     let num_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
 
     if pos < 0 || pos as usize >= num_rows {
-        return Ok(LTSeqTable::from_df_with_schema(
+        return Ok(SeqFrameTable::from_df_with_schema(
             Arc::clone(&table.session),
             (**df).clone(),
             Arc::clone(schema),
@@ -143,7 +143,7 @@ pub fn delete_rows_impl(table: &LTSeqTable, pos: i64) -> Result<LTSeqTable, Ltse
 
     // Deleting the only row leaves no batches: the result is then a zero-row
     // table with the plan's schema (which carries the collected metadata).
-    LTSeqTable::from_batches(
+    SeqFrameTable::from_batches(
         Arc::clone(&table.session),
         result_batches,
         Arc::clone(df.schema().inner()),
@@ -156,14 +156,14 @@ pub fn delete_rows_impl(table: &LTSeqTable, pos: i64) -> Result<LTSeqTable, Ltse
 // ============================================================================
 
 pub fn conditional_update_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     expr_dict: &Bound<'_, PyDict>,
     updates: &Bound<'_, PyDict>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     let (df, schema) = table.require_df_and_schema()?;
 
     if updates.is_empty() {
-        return Ok(LTSeqTable::from_df_with_schema(
+        return Ok(SeqFrameTable::from_df_with_schema(
             Arc::clone(&table.session),
             (**df).clone(),
             Arc::clone(schema),
@@ -182,12 +182,12 @@ pub fn conditional_update_impl(
 
 /// [`conditional_update_impl`] once its predicate and values are deserialized.
 fn conditional_update_parsed(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     df: &Arc<datafusion::dataframe::DataFrame>,
     schema: &Arc<Schema>,
     predicate: crate::types::PyExpr,
     update_map: std::collections::HashMap<String, ScalarValue>,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let predicate_expr = crate::transpiler::pyexpr_to_datafusion(predicate, schema)?;
 
     // Plan building only; nothing executes here.
@@ -207,7 +207,7 @@ fn conditional_update_parsed(
                     .when(lit(true), lit(scalar.clone()))
                     .otherwise(col_expr.clone())
                     .map_err(|e| {
-                        LtseqError::Runtime(format!(
+                        SeqFrameError::Runtime(format!(
                             "Failed to build CASE for '{}': {}",
                             col_name, e
                         ))
@@ -220,11 +220,11 @@ fn conditional_update_parsed(
         }
 
         (**df).clone().select(select_exprs).map_err(|e| {
-            LtseqError::Runtime(format!("Conditional update execution failed: {}", e))
+            SeqFrameError::Runtime(format!("Conditional update execution failed: {}", e))
         })?
     };
 
-    Ok(LTSeqTable::from_df_with_schema(
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(&table.session),
         result_df,
         Arc::clone(schema),
@@ -239,10 +239,10 @@ fn conditional_update_parsed(
 
 pub fn modify_row_impl(
     py: Python<'_>,
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     pos: i64,
     updates: &Bound<'_, PyDict>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     let (_, schema) = table.require_df_and_schema()?;
     let update_map = column_values(updates, schema)?;
     detached(py, || modify_row_exec(table, pos, &update_map))
@@ -250,10 +250,10 @@ pub fn modify_row_impl(
 
 /// Collect the table and rewrite the row at `pos` (GIL released).
 fn modify_row_exec(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     pos: i64,
     update_map: &[(String, ScalarValue)],
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let (df, schema) = table.require_df_and_schema()?;
 
     let batches = collect_all(table)?;
@@ -261,7 +261,7 @@ fn modify_row_exec(
     let num_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
 
     if pos < 0 || pos as usize >= num_rows || update_map.is_empty() {
-        return Ok(LTSeqTable::from_df_with_schema(
+        return Ok(SeqFrameTable::from_df_with_schema(
             Arc::clone(&table.session),
             (**df).clone(),
             Arc::clone(schema),
@@ -293,23 +293,23 @@ fn modify_row_exec(
 
                 if let Some((_, scalar)) = update_map.iter().find(|(c, _)| c == col_name) {
                     let new_val: ArrayRef = scalar.to_array_of_size(1).map_err(|e| {
-                        LtseqError::with_context("Failed to create scalar array", e)
+                        SeqFrameError::with_context("Failed to create scalar array", e)
                     })?;
                     let updated_col = compute_replace_at(&col, local_pos, &new_val.slice(0, 1))
-                        .map_err(|e| LtseqError::with_context("replace_at failed", e))?;
+                        .map_err(|e| SeqFrameError::with_context("replace_at failed", e))?;
                     new_columns.push(updated_col);
                 } else {
                     new_columns.push(col);
                 }
             }
             let new_batch = RecordBatch::try_new(Arc::clone(&splice_schema), new_columns)
-                .map_err(|e| LtseqError::with_context("Failed to create batch", e))?;
+                .map_err(|e| SeqFrameError::with_context("Failed to create batch", e))?;
             result_batches.push(new_batch);
         }
         row_offset += batch_len;
     }
 
-    LTSeqTable::from_batches(
+    SeqFrameTable::from_batches(
         Arc::clone(&table.session),
         result_batches,
         splice_schema,
@@ -323,10 +323,10 @@ fn modify_row_exec(
 
 /// Full-table collect for the copy-on-write mutations, in table order: the
 /// positional ones count rows in it.
-fn collect_all(table: &LTSeqTable) -> Result<Vec<RecordBatch>, LtseqError> {
+fn collect_all(table: &SeqFrameTable) -> Result<Vec<RecordBatch>, SeqFrameError> {
     RUNTIME
         .block_on(table.ordered_df()?.collect())
-        .map_err(|e| LtseqError::with_context("Failed to collect data", e))
+        .map_err(|e| SeqFrameError::with_context("Failed to collect data", e))
 }
 
 /// Rebase the collected batches onto the one schema `insert` / `modify` splice
@@ -351,7 +351,7 @@ fn align_for_splice(
     batches: Vec<RecordBatch>,
     df: &datafusion::dataframe::DataFrame,
     table_schema: &Schema,
-) -> Result<(Vec<RecordBatch>, SchemaRef), LtseqError> {
+) -> Result<(Vec<RecordBatch>, SchemaRef), SeqFrameError> {
     let collected = batches
         .first()
         .map(|batch| batch.schema())
@@ -377,7 +377,7 @@ fn align_for_splice(
         .into_iter()
         .map(|batch| batch.with_schema(Arc::clone(&schema)))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| LtseqError::with_context("Failed to align the collected batches", e))?;
+        .map_err(|e| SeqFrameError::with_context("Failed to align the collected batches", e))?;
     Ok((batches, schema))
 }
 
@@ -399,12 +399,12 @@ fn column_values(
         .map(|(key, payload)| {
             let name: String = key
                 .extract()
-                .map_err(|e| LtseqError::with_context("Invalid column name", e))?;
+                .map_err(|e| SeqFrameError::with_context("Invalid column name", e))?;
             let field = schema
                 .field_with_name(&name)
-                .map_err(|_| LtseqError::ColumnNotFound(name.clone()))?;
+                .map_err(|_| SeqFrameError::ColumnNotFound(name.clone()))?;
             let payload = payload.cast::<PyDict>().map_err(|_| {
-                LtseqError::Validation(format!(
+                SeqFrameError::Validation(format!(
                     "the value for column '{name}' must be a Literal payload dict"
                 ))
             })?;
@@ -414,7 +414,7 @@ fn column_values(
                 field.data_type(),
                 &format!("column '{name}'"),
             )
-            .map_err(LtseqError::Validation)?;
+            .map_err(SeqFrameError::Validation)?;
             Ok((name, value))
         })
         .collect()
@@ -428,16 +428,17 @@ fn row_batch(values: &[(String, ScalarValue)], schema: &Arc<Schema>) -> PyResult
         let scalar = match values.iter().find(|(name, _)| name == field.name()) {
             Some((_, value)) => value.clone(),
             None => ScalarValue::try_from(field.data_type())
-                .map_err(|e| LtseqError::with_context("Failed to create null scalar", e))?,
+                .map_err(|e| SeqFrameError::with_context("Failed to create null scalar", e))?,
         };
         let arr: ArrayRef = scalar
             .to_array_of_size(1)
-            .map_err(|e| LtseqError::with_context("Failed to create array from scalar", e))?;
+            .map_err(|e| SeqFrameError::with_context("Failed to create array from scalar", e))?;
         arrays.push(arr);
     }
 
-    RecordBatch::try_new(Arc::clone(schema), arrays)
-        .map_err(|e| LtseqError::with_context("Failed to create record batch for insert", e).into())
+    RecordBatch::try_new(Arc::clone(schema), arrays).map_err(|e| {
+        SeqFrameError::with_context("Failed to create record batch for insert", e).into()
+    })
 }
 
 fn compute_replace_at(

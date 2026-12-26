@@ -17,12 +17,12 @@
 事件表 `events(user, ts, event)`，`event ∈ {view, cart, order, pay}`。运营要
 "浏览 → 加购 → 下单"三步漏斗的转化人数与转化率。
 
-**关键口径**：LTSeq 的 `search_pattern` 匹配的是**相邻行**——step1 在第 i 行，
+**关键口径**：SeqFrame 的 `search_pattern` 匹配的是**相邻行**——step1 在第 i 行，
 step2 必须在第 i+1 行，step3 在第 i+2 行；`partition_by` 保证三步不跨用户。
 下面的示例数据特意设计了几种典型形态，帮你看清口径：
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 plans = {
     "u1": ["view", "cart", "order"],                    # 完整命中
@@ -42,7 +42,7 @@ for u, seq_ in plans.items():
         rows.append({"user": u, "ts": uts, "event": ev})
     ts += 1000
 
-events = LTSeq.from_rows(rows).sort("user", "ts")     # 先按 (user, ts) 排序
+events = SeqFrame.from_rows(rows).sort("user", "ts")     # 先按 (user, ts) 排序
 events.select("user", "ts", "event").head(6).show()
 ```
 

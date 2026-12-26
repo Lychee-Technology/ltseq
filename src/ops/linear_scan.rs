@@ -31,9 +31,9 @@
 //! with DataFusion's own comparison, so `-0.0` equals `0.0` here too.
 
 use crate::engine::RUNTIME;
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::types::{LiteralValue, PyExpr};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::array::{
     Array, ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array, StringArray, UInt32Array,
     UInt64Array,
@@ -1019,19 +1019,19 @@ pub(crate) fn build_sort_exprs(sort_specs: &[crate::SortSpec]) -> Vec<SortExpr> 
 /// only from `group_ordered_count_impl` inside `gil::detached`), so it takes
 /// only plain Rust values.
 pub fn linear_scan_group_id(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     predicate: &PyExpr,
-) -> Result<LTSeqTable, LtseqError> {
-    let df = table.dataframe.as_ref().ok_or(LtseqError::NoData)?;
+) -> Result<SeqFrameTable, SeqFrameError> {
+    let df = table.dataframe.as_ref().ok_or(SeqFrameError::NoData)?;
 
     let sorted_projected = build_boundary_scan_df(df, &table.sort_specs, predicate)?;
 
-    // A failed execution is the `LtseqError::collect` every terminal raises
+    // A failed execution is the `SeqFrameError::collect` every terminal raises
     // (R3-F2 of #422's review), so the count and the materialized first rows
     // raise one class for it.
     let proj_batches = RUNTIME
         .block_on(sorted_projected.collect())
-        .map_err(LtseqError::collect)?;
+        .map_err(SeqFrameError::collect)?;
 
     let total_rows: usize = proj_batches.iter().map(|b| b.num_rows()).sum();
     if total_rows == 0 {
@@ -1040,7 +1040,7 @@ pub fn linear_scan_group_id(
 
     let schema = proj_batches[0].schema();
     let concat_batch = concat_batches(&schema, &proj_batches).map_err(|e| {
-        LtseqError::Runtime(format!("Failed to concatenate projected batches: {}", e))
+        SeqFrameError::Runtime(format!("Failed to concatenate projected batches: {}", e))
     })?;
 
     let mut name_to_idx: HashMap<String, usize> = HashMap::new();
@@ -1050,10 +1050,10 @@ pub fn linear_scan_group_id(
 
     // A failure evaluating the boundary, such as a division by zero, is an
     // execution failure, which the materialized first rows raise for the same
-    // rows as the `ValueError` of `LtseqError::collect`; it raised
+    // rows as the `ValueError` of `SeqFrameError::collect`; it raised
     // `RuntimeError` here (R6-F3 of #422's review).
     let boundaries = boundary_flags(predicate, &concat_batch, &name_to_idx).map_err(|e| {
-        LtseqError::with_context(
+        SeqFrameError::with_context(
             "Failed to evaluate the group boundary",
             datafusion::common::DataFusionError::Execution(e),
         )
@@ -1080,7 +1080,7 @@ fn build_boundary_scan_df(
     df: &datafusion::dataframe::DataFrame,
     sort_specs: &[crate::metadata::SortSpec],
     predicate: &PyExpr,
-) -> Result<datafusion::dataframe::DataFrame, LtseqError> {
+) -> Result<datafusion::dataframe::DataFrame, SeqFrameError> {
     let mut needed_cols: HashSet<String> = HashSet::new();
     extract_referenced_columns(predicate, &mut needed_cols);
 
@@ -1102,7 +1102,7 @@ fn build_boundary_scan_df(
         df.clone()
     } else {
         df.clone().select(col_exprs).map_err(|e| {
-            LtseqError::Runtime(format!("Failed to project columns for linear scan: {}", e))
+            SeqFrameError::Runtime(format!("Failed to project columns for linear scan: {}", e))
         })?
     };
 
@@ -1111,15 +1111,15 @@ fn build_boundary_scan_df(
     } else {
         projected_df
             .sort(sort_exprs)
-            .map_err(|e| LtseqError::Runtime(format!("Failed to sort projected data: {}", e)))
+            .map_err(|e| SeqFrameError::Runtime(format!("Failed to sort projected data: {}", e)))
     }
 }
 
 /// Build group metadata arrays from per-row boundary flags.
 fn build_group_metadata_from_boundaries(
     boundaries: &[bool],
-    table: &LTSeqTable,
-) -> Result<LTSeqTable, LtseqError> {
+    table: &SeqFrameTable,
+) -> Result<SeqFrameTable, SeqFrameError> {
     let total_rows = boundaries.len();
 
     // Compute group IDs from boundaries via prefix sum
@@ -1151,13 +1151,13 @@ fn build_group_metadata_from_boundaries(
     build_metadata_table(group_ids, count_values, rn_values, table)
 }
 
-/// Build the metadata LTSeqTable from group_id, count, and rn arrays.
+/// Build the metadata SeqFrameTable from group_id, count, and rn arrays.
 fn build_metadata_table(
     group_ids: Vec<i64>,
     count_values: Vec<i64>,
     rn_values: Vec<i64>,
-    table: &LTSeqTable,
-) -> Result<LTSeqTable, LtseqError> {
+    table: &SeqFrameTable,
+) -> Result<SeqFrameTable, SeqFrameError> {
     // ── Phase B: Return metadata as MemTable ────────────────────────────
     //
     // Instead of JOINing with the original data (expensive sort + ROW_NUMBER),
@@ -1181,10 +1181,10 @@ fn build_metadata_table(
         Arc::clone(&meta_schema),
         vec![group_id_array, group_count_array, rn_array],
     )
-    .map_err(|e| LtseqError::Runtime(format!("Failed to create group metadata batch: {}", e)))?;
+    .map_err(|e| SeqFrameError::Runtime(format!("Failed to create group metadata batch: {}", e)))?;
 
-    // Return as LTSeqTable from the metadata batch
-    LTSeqTable::from_batches(
+    // Return as SeqFrameTable from the metadata batch
+    SeqFrameTable::from_batches(
         Arc::clone(&table.session),
         vec![meta_batch],
         meta_schema,
@@ -1419,7 +1419,7 @@ mod tests {
     /// An empty input must yield the zero-row METADATA table, whose columns
     /// group_ordered_count filters on, not a stub carrying the input schema
     /// (issue #161).
-    fn assert_empty_metadata_table(result: &LTSeqTable) {
+    fn assert_empty_metadata_table(result: &SeqFrameTable) {
         let names: Vec<&str> = result
             .require_schema()
             .expect("metadata schema")
@@ -1436,7 +1436,7 @@ mod tests {
     /// The general path (in-memory input).
     #[test]
     fn group_id_on_empty_input_is_empty_metadata_table() {
-        let table = LTSeqTable::from_batches(
+        let table = SeqFrameTable::from_batches(
             crate::engine::create_session_context(),
             Vec::new(),
             sample_batch().schema(),
@@ -1455,7 +1455,7 @@ mod tests {
         use datafusion::datasource::file_format::options::ParquetReadOptions;
 
         let path = std::env::temp_dir().join(format!(
-            "ltseq_issue161_empty_{}.parquet",
+            "seqframe_issue161_empty_{}.parquet",
             std::process::id()
         ));
         let schema = sample_batch().schema();
@@ -1469,7 +1469,7 @@ mod tests {
         let df = RUNTIME
             .block_on(session.read_parquet(&path_str, ParquetReadOptions::default()))
             .expect("read parquet");
-        let table = LTSeqTable::from_df_with_schema(
+        let table = SeqFrameTable::from_df_with_schema(
             Arc::clone(&session),
             df,
             schema,

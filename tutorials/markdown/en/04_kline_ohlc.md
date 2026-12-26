@@ -29,7 +29,7 @@ grouping** is for.
 import random
 from datetime import datetime, timedelta
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 rng = random.Random(11)
 start = datetime(2026, 9, 1, 9, 30)
@@ -47,7 +47,7 @@ while sec < 3600:                                   # one hour from 09:30:00
             })
     sec += rng.randint(8, 25)
 
-ticks = LTSeq.from_rows(rows)
+ticks = SeqFrame.from_rows(rows)
 print(len(ticks), "ticks")
 ```
 
@@ -73,7 +73,7 @@ Convert `HH:MM` into "minute of day", then integer-divide by 5 for the bucket
 id; derive an `HH:MM` label back from the bucket id (used as the pivot row key).
 
 ```python
-from ltseq.expr import concat_ws
+from seqframe.expr import concat_ws
 
 staged = (
     ticks
@@ -110,7 +110,7 @@ staged.select("ts", "symbol", "bucket", "kline").head(3).show()
   (exact for integers) and `%` is the remainder — bucketing is one expression.
 - `.s.pad_left(2, "0")` zero-pads to a fixed width; it works on strings only,
   so `cast("string")` the integer first. `concat_ws(":", a, b)` concatenates
-  (from `ltseq.expr`, SQL `CONCAT_WS` equivalent).
+  (from `seqframe.expr`, SQL `CONCAT_WS` equivalent).
 
 ## Step 2 · Per-symbol candles: partition + group_sorted
 
@@ -230,7 +230,7 @@ wide.show()
    only stats matter → `group_by`.
 3. **Split, model, stack**: `partition → per-group computation → concat` is the
    universal recipe for per-category modeling — more readable than a giant
-   SQL and closer to LTSeq's sequence semantics.
+   SQL and closer to SeqFrame's sequence semantics.
 4. **A candle is ordered aggregation**: `g.first()/g.last()` are row proxies
    (attribute access); `g.max()/g.min()/g.sum()/g.count()` are aggregate
    proxies (string column names) — do not mix the styles.

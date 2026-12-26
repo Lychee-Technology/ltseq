@@ -1,15 +1,15 @@
-//! Pivot operation for LTSeqTable
+//! Pivot operation for SeqFrameTable
 //!
 //! Transforms table from long to wide format using native DataFusion
 //! conditional aggregation (no SQL string construction).
 //!
 //! Runs with the GIL released (`lib.rs::pivot` wraps `pivot_impl` in
-//! `gil::detached`): plain Rust arguments, `LtseqError` results.
+//! `gil::detached`): plain Rust arguments, `SeqFrameError` results.
 
 use crate::engine::RUNTIME;
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::transpiler::Resolver;
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::array::{Array, ArrayRef};
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::DataType;
@@ -36,15 +36,15 @@ type PivotColumns = BTreeMap<String, Vec<ScalarValue>>;
 ///   pivot(index="year", columns="region", values="amount", agg_fn="sum")
 ///   Output: year, West, East, Central
 pub fn pivot_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     index_cols: Vec<String>,
     pivot_col: String,
     value_col: String,
     agg_fn: String,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     // Validate inputs
     if table.dataframe.is_none() {
-        return Err(LtseqError::Validation("Cannot pivot empty table".into()));
+        return Err(SeqFrameError::Validation("Cannot pivot empty table".into()));
     }
 
     // SAFETY: dataframe.is_none() is checked above
@@ -63,7 +63,7 @@ pub fn pivot_impl(
 
     for col in &index_cols {
         if !col_names.contains(col) {
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "Index column '{}' not found in table",
                 col
             )));
@@ -71,14 +71,14 @@ pub fn pivot_impl(
     }
 
     if !col_names.contains(&pivot_col) {
-        return Err(LtseqError::Validation(format!(
+        return Err(SeqFrameError::Validation(format!(
             "Pivot column '{}' not found in table",
             pivot_col
         )));
     }
 
     if !col_names.contains(&value_col) {
-        return Err(LtseqError::Validation(format!(
+        return Err(SeqFrameError::Validation(format!(
             "Value column '{}' not found in table",
             value_col
         )));
@@ -89,7 +89,7 @@ pub fn pivot_impl(
     match agg_fn_upper.as_str() {
         "SUM" | "MEAN" | "COUNT" | "MIN" | "MAX" => {}
         _ => {
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "Invalid aggregation function '{}'. Must be one of: sum, mean, count, min, max",
                 agg_fn
             )));
@@ -107,7 +107,7 @@ pub fn pivot_impl(
     // AGG(CASE WHEN pivot_col IN (values) THEN value_col END), resolved as an
     // expression is, so a decimal32/64 value column is summed and averaged
     // as decimal128 (#241).
-    let rx = Resolver::new(schema).map_err(LtseqError::Validation)?;
+    let rx = Resolver::new(schema).map_err(SeqFrameError::Validation)?;
     let agg_exprs: Vec<Expr> = pivot_columns
         .iter()
         .map(|(name, values)| {
@@ -116,7 +116,7 @@ pub fn pivot_impl(
             Ok(agg_expr.alias(name))
         })
         .collect::<Result<_, String>>()
-        .map_err(LtseqError::Validation)?;
+        .map_err(SeqFrameError::Validation)?;
 
     // The result is the aggregate's plan, executed by whatever reads it
     // (#155): its schema is known without running it, so pivot executes
@@ -124,9 +124,9 @@ pub fn pivot_impl(
     let agg_df = (**df)
         .clone()
         .aggregate(group_exprs, agg_exprs)
-        .map_err(|e| LtseqError::Runtime(format!("Aggregate failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Aggregate failed: {}", e)))?;
 
-    Ok(LTSeqTable::from_df(
+    Ok(SeqFrameTable::from_df(
         Arc::clone(&table.session),
         agg_df,
         Vec::new(),
@@ -139,31 +139,33 @@ pub fn pivot_impl(
 ///
 /// This is pivot's one execution, and the only one it needs: the values
 /// become the output columns, which a plan must know before it runs.
-fn discover_pivot_columns(df: &DataFrame, pivot_col: &str) -> Result<PivotColumns, LtseqError> {
+fn discover_pivot_columns(df: &DataFrame, pivot_col: &str) -> Result<PivotColumns, SeqFrameError> {
     RUNTIME
         .block_on(async {
             let distinct_df = df
                 .clone()
                 .select(vec![ident(pivot_col)])
-                .map_err(|e| LtseqError::Runtime(format!("Failed to select pivot column: {}", e)))?
+                .map_err(|e| {
+                    SeqFrameError::Runtime(format!("Failed to select pivot column: {}", e))
+                })?
                 .distinct()
                 .map_err(|e| {
-                    LtseqError::Runtime(format!("Failed to get distinct values: {}", e))
+                    SeqFrameError::Runtime(format!("Failed to get distinct values: {}", e))
                 })?;
 
             let batches = distinct_df.collect().await.map_err(|e| {
-                LtseqError::Runtime(format!("Failed to collect distinct pivot values: {}", e))
+                SeqFrameError::Runtime(format!("Failed to collect distinct pivot values: {}", e))
             })?;
 
             let mut columns = PivotColumns::new();
             for batch in &batches {
                 collect_pivot_values(batch.column(0), &mut columns).map_err(|e| {
-                    LtseqError::Runtime(format!("Failed to extract pivot values: {}", e))
+                    SeqFrameError::Runtime(format!("Failed to extract pivot values: {}", e))
                 })?;
             }
-            Ok::<_, LtseqError>(columns)
+            Ok::<_, SeqFrameError>(columns)
         })
-        .map_err(|e| LtseqError::Runtime(format!("Failed to discover pivot values: {}", e)))
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to discover pivot values: {}", e)))
 }
 
 /// Build `CASE WHEN pivot_col IN (v1, v2, ...) THEN value_col END` for the
@@ -214,14 +216,14 @@ fn build_agg_expr(agg_fn: &str, expr: Expr) -> Expr {
 
 /// Add the non-null values of `arr`, the discovered distinct pivot values, to
 /// `columns`, each under the name of the output column it becomes.
-fn collect_pivot_values(arr: &ArrayRef, columns: &mut PivotColumns) -> Result<(), LtseqError> {
+fn collect_pivot_values(arr: &ArrayRef, columns: &mut PivotColumns) -> Result<(), SeqFrameError> {
     match arr.data_type() {
         // A dictionary-encoded column pivots on its value type. Casting
         // decodes only the entries the keys reference, so an unused dictionary
         // value (a pandas category with no rows) does not become a column.
         DataType::Dictionary(_, value_type) => {
             let decoded = cast(arr, value_type).map_err(|e| {
-                LtseqError::with_context("Failed to decode dictionary pivot column", e)
+                SeqFrameError::with_context("Failed to decode dictionary pivot column", e)
             })?;
             return collect_pivot_values(&decoded, columns);
         }
@@ -235,7 +237,7 @@ fn collect_pivot_values(arr: &ArrayRef, columns: &mut PivotColumns) -> Result<()
         | DataType::Float32
         | DataType::Float64 => {}
         _ => {
-            return Err(LtseqError::Validation(
+            return Err(SeqFrameError::Validation(
                 "Pivot column must be string, int, or float type".into(),
             ));
         }
@@ -245,7 +247,7 @@ fn collect_pivot_values(arr: &ArrayRef, columns: &mut PivotColumns) -> Result<()
             continue;
         }
         let value = ScalarValue::try_from_array(arr, i)
-            .map_err(|e| LtseqError::with_context("Failed to read pivot value", e))?;
+            .map_err(|e| SeqFrameError::with_context("Failed to read pivot value", e))?;
         columns
             .entry(pivot_column_name(&value))
             .or_default()

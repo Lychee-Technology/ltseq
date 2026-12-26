@@ -23,9 +23,9 @@
 3. 重点看清：为什么"与上一条记录比较"的 naive 解法在告警链上是错的。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-alerts = LTSeq.from_rows([
+alerts = SeqFrame.from_rows([
     {"rule": "cpu", "ts": 0},
     {"rule": "cpu", "ts": 10},
     {"rule": "cpu", "ts": 35},
@@ -65,7 +65,7 @@ disk 发出 5、抑制 20；mem 发出 15。**关键在 cpu@35**：它与上一�
 `shift(1)` 拿上一条 ts，间隔 > 30 就发——看起来天衣无缝，跑一遍 cpu 链。
 
 ```python
-from ltseq import if_else
+from seqframe import if_else
 
 naive = (
     alerts
@@ -161,10 +161,10 @@ fired.filter(lambda r: r.rule == "cpu").show()
 
 ## 第三步 · 汇总：每条 rule 的发出/抑制数
 
-fired 表是普通 LTSeq，`count_if` 条件计数收尾。
+fired 表是普通 SeqFrame，`count_if` 条件计数收尾。
 
 ```python
-from ltseq import count_if
+from seqframe import count_if
 
 summary = (
     fired

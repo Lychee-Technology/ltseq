@@ -1,6 +1,6 @@
 """Executing a notebook (``notebook_run.py``, #319, R1-F3).
 
-These run a small notebook in a Python kernel, without the LTSeq extension:
+These run a small notebook in a Python kernel, without the SeqFrame extension:
 no cell tag may excuse a code cell from running or from raising.
 """
 

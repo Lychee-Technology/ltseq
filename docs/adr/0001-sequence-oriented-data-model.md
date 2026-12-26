@@ -7,7 +7,7 @@
 
 ## Context
 
-Traditional dataframe and SQL systems (pandas, relational databases) treat a table as an unordered set of rows; row order is display metadata at best. The workloads LTSeq targets (time series, event streams, streak/run detection, funnel analysis, state-machine style computations) are about *ordered* data: "the previous row", "a run of consecutive equal values", and "the first row matching a condition after this one" are first-class questions.
+Traditional dataframe and SQL systems (pandas, relational databases) treat a table as an unordered set of rows; row order is display metadata at best. The workloads SeqFrame targets (time series, event streams, streak/run detection, funnel analysis, state-machine style computations) are about *ordered* data: "the previous row", "a run of consecutive equal values", and "the first row matching a condition after this one" are first-class questions.
 
 ## Decision
 
@@ -22,7 +22,7 @@ This single choice drives the rest of the architecture:
 
 ## Alternatives Considered
 
-Set-based semantics as in pandas/SQL were rejected as the core model. The `README.md` FAQ states this explicitly as the differentiator: LTSeq exists precisely because order-dependent computations are awkward or unreliable when order is not part of the model.
+Set-based semantics as in pandas/SQL were rejected as the core model. The `README.md` FAQ states this explicitly as the differentiator: SeqFrame exists precisely because order-dependent computations are awkward or unreliable when order is not part of the model.
 
 ## Consequences
 
@@ -33,7 +33,7 @@ Set-based semantics as in pandas/SQL were rejected as the core model. The `READM
 ## Sources
 
 - `docs/ARCHITECTURE.md`: Overview, Design Goals
-- `docs/USER_MODEL.md`: "What LTSeq Is Not"
+- `docs/USER_MODEL.md`: "What SeqFrame Is Not"
 - `docs/DESIGN_SUMMARY.md`: §Overview
 - `README.md`: Design Philosophy, FAQ
 - `AGENTS.md`: Architecture overview

@@ -20,10 +20,10 @@
 //! # Architecture: Helper Function Delegation Pattern
 //!
 //! This module exists to work around a PyO3 constraint: only ONE `#[pymethods]` impl
-//! block is allowed per struct. Since LTSeqTable needs 14 methods exposed to Python,
+//! block is allowed per struct. Since SeqFrameTable needs 14 methods exposed to Python,
 //! we use a **Logical Modularization** approach:
 //!
-//! 1. **LTSeqTable definition & #[pymethods]**: In lib.rs
+//! 1. **SeqFrameTable definition & #[pymethods]**: In lib.rs
 //!    - Struct definition for Python compatibility
 //!    - Single `#[pymethods]` impl block with method stubs
 //!    - Each method delegates to an ops/ helper function (1-3 lines)

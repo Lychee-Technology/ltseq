@@ -8,7 +8,7 @@
 
 **Learning goals**
 
-- Learn LTSeq's signature trio: **flip flag → cum_sum numbering → group_ordered**
+- Learn SeqFrame's signature trio: **flip flag → cum_sum numbering → group_ordered**
 - Upgrade "point signals" into "interval views": turn any per-row test into runs
 - Use `search_first` for find-first-then-stop lookups
 
@@ -39,7 +39,7 @@ seg_id:   1 1 2 2 2 3 3 4 4 4 4     ← cum_sum of flips = segment id
 ```python
 import random
 
-from ltseq import LTSeq, if_else
+from seqframe import SeqFrame, if_else
 
 rng = random.Random(11)
 price, closes = 50.0, []
@@ -48,7 +48,7 @@ for _ in range(40):
     closes.append(round(price, 2))
 
 t = (
-    LTSeq.from_dict({"date": [f"D{i:02d}" for i in range(1, 41)], "close": closes})
+    SeqFrame.from_dict({"date": [f"D{i:02d}" for i in range(1, 41)], "close": closes})
     .sort("date")
     .derive(lambda r: {
         "ma_5":  r.close.rolling(5).mean().round(2),
@@ -175,7 +175,7 @@ best.show()
 
 **Notes**
 
-- `search_first(predicate)` returns a single-row `LTSeq` (zero rows if no
+- `search_first(predicate)` returns a single-row `SeqFrame` (zero rows if no
   match) — perfect for "first cross above the line / first big order / first
   alert" lookups.
 - Calibration reminder: `ma_20` uses partial frames for the first 19 days.
@@ -184,7 +184,7 @@ best.show()
 
 ## Key takeaways
 
-1. **The run trio is LTSeq's soul**: `flip flag → cum_sum numbering →
+1. **The run trio is SeqFrame's soul**: `flip flag → cum_sum numbering →
    group_ordered`. Consecutive rises, sessions, alert episodes, badge pairing —
    all the same skeleton with different skin.
 2. **group_ordered ≠ group_by**: the former groups **consecutive equal** keys

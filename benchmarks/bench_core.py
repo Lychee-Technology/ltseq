@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LTSeq Core Benchmarks
+SeqFrame Core Benchmarks
 
 Measures performance of key operations at different scales.
 Run with: uv run python benchmarks/bench_core.py
@@ -46,11 +46,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
-# Add py-ltseq to path
-sys.path.insert(0, str(Path(__file__).parent.parent / "py-ltseq"))
+# Add py-seqframe to path
+sys.path.insert(0, str(Path(__file__).parent.parent / "py-seqframe"))
 
-from ltseq import LTSeq  # type: ignore
-from ltseq._testing import current_engine_config, pinned_engine  # type: ignore
+from seqframe import SeqFrame  # type: ignore
+from seqframe._testing import current_engine_config, pinned_engine  # type: ignore
 
 OPERATOR = "operator"
 IO = "io"
@@ -94,7 +94,7 @@ def timer():
 def consume(result: object) -> None:
     """Execute what a timed call returned, so the timed region includes the work.
 
-    A table-returning LTSeq call only builds a plan; ``collect()`` executes it
+    A table-returning SeqFrame call only builds a plan; ``collect()`` executes it
     and produces every output column. ``len()`` is not enough: its
     ``count(*)`` lets DataFusion drop derived columns and sorts that cannot
     change the row count, and answer a Parquet row count from file metadata.
@@ -104,11 +104,11 @@ def consume(result: object) -> None:
     this harness cannot execute, and is rejected instead of being timed as a
     no-op.
     """
-    if isinstance(result, LTSeq):
+    if isinstance(result, SeqFrame):
         result.collect()
     elif result is not None and not isinstance(result, int):
         raise TypeError(
-            f"benchmark op returned {type(result).__name__}; return an LTSeq "
+            f"benchmark op returned {type(result).__name__}; return a SeqFrame "
             "(the harness executes it) or the result of a terminal call"
         )
 
@@ -171,12 +171,12 @@ def generate_join_csv(path: str, num_rows: int, key_range: int) -> None:
 # two differ only in where the input comes from.
 
 
-def filter_query(t: LTSeq) -> LTSeq:
+def filter_query(t: SeqFrame) -> SeqFrame:
     """Keep ~50% of rows."""
     return t.filter(lambda r: r.value > 500)
 
 
-def chain_query(t: LTSeq) -> LTSeq:
+def chain_query(t: SeqFrame) -> SeqFrame:
     """A typical filter -> derive -> select -> filter workflow."""
     return (
         t.filter(lambda r: r.value > 100)
@@ -192,7 +192,7 @@ class Benchmarks:
     def __init__(self, temp_dir: str):
         self.temp_dir = temp_dir
         self.results: list[BenchmarkResult] = []
-        self._tables: dict[int, LTSeq] = {}
+        self._tables: dict[int, SeqFrame] = {}
 
     def run_benchmark(
         self,
@@ -235,7 +235,7 @@ class Benchmarks:
             generate_test_csv(path, num_rows)
         return path
 
-    def table(self, num_rows: int) -> LTSeq:
+    def table(self, num_rows: int) -> SeqFrame:
         """The synthetic table, parsed and held in memory.
 
         ``read_csv`` is a lazy scan: a table that is not collected parses the
@@ -243,10 +243,10 @@ class Benchmarks:
         put CSV parsing inside the operator's timed region.
         """
         if num_rows not in self._tables:
-            self._tables[num_rows] = LTSeq.read_csv(self.csv_path(num_rows)).collect()
+            self._tables[num_rows] = SeqFrame.read_csv(self.csv_path(num_rows)).collect()
         return self._tables[num_rows]
 
-    def sorted_table(self, num_rows: int, *keys: str) -> LTSeq:
+    def sorted_table(self, num_rows: int, *keys: str) -> SeqFrame:
         """``table()`` physically sorted by ``keys``, with that order declared.
 
         ``collect()`` alone keeps the sort keys but does not tell DataFusion
@@ -321,7 +321,7 @@ class Benchmarks:
         generate_join_csv(right_path, right_rows, key_range=left_rows)
 
         left = self.table(left_rows)
-        right = LTSeq.read_csv(right_path).collect()
+        right = SeqFrame.read_csv(right_path).collect()
 
         def run():
             return left.join(right, on=lambda l, r: l.id == r.foreign_key)
@@ -496,7 +496,7 @@ class Benchmarks:
         """Benchmark CSV reading (all columns parsed)."""
         path = self.csv_path(num_rows)
         return self.run_benchmark(
-            f"read_csv_{num_rows}", num_rows, lambda: LTSeq.read_csv(path), group=IO
+            f"read_csv_{num_rows}", num_rows, lambda: SeqFrame.read_csv(path), group=IO
         )
 
     def bench_write_parquet(self, num_rows: int) -> BenchmarkResult:
@@ -517,7 +517,7 @@ class Benchmarks:
         return self.run_benchmark(
             f"read_parquet_{num_rows}",
             num_rows,
-            lambda: LTSeq.read_parquet(pq_path),
+            lambda: SeqFrame.read_parquet(pq_path),
             group=IO,
         )
 
@@ -531,7 +531,7 @@ class Benchmarks:
         return self.run_benchmark(
             f"e2e_csv_filter_{num_rows}",
             num_rows,
-            lambda: filter_query(LTSeq.read_csv(path)),
+            lambda: filter_query(SeqFrame.read_csv(path)),
             group=END_TO_END,
         )
 
@@ -541,7 +541,7 @@ class Benchmarks:
         return self.run_benchmark(
             f"e2e_csv_chain_{num_rows}",
             num_rows,
-            lambda: chain_query(LTSeq.read_csv(path)),
+            lambda: chain_query(SeqFrame.read_csv(path)),
             group=END_TO_END,
         )
 
@@ -737,7 +737,7 @@ def save_results(results: list[BenchmarkResult], path: str) -> None:
 # A slice of a sorted table keeps K = offset + length rows of the sort, which
 # DataFusion plans as a TopK (a sort with a fetch of K). For small K that
 # avoids sorting every row; for K near the row count the heap may cost more
-# than the full sort. This suite measures where the two cross for LTSeq,
+# than the full sort. This suite measures where the two cross for SeqFrame,
 # whose sort adds a position key for stability (#268). tail() was such a
 # slice, after counting the rows (len()); since #582 it reads the full sort
 # once. Every case times the call and the collect() of its result, so work
@@ -782,7 +782,7 @@ class SliceCase:
     """
 
     name: str
-    op: Callable[[LTSeq], object]
+    op: Callable[[SeqFrame], object]
     offset: int | None = None
     length: int | None = None
 
@@ -794,7 +794,7 @@ class SliceCase:
         return self.offset + self.length
 
 
-def sorted_by_key(t: LTSeq) -> LTSeq:
+def sorted_by_key(t: SeqFrame) -> SeqFrame:
     return t.sort(TOPK_KEY)
 
 
@@ -861,7 +861,7 @@ def plan_outline(physical: str) -> str:
     return " <- ".join(parts)
 
 
-def input_partitions(t: LTSeq) -> int:
+def input_partitions(t: SeqFrame) -> int:
     """The partitions of the scan under ``t``'s plan: the leaf operator's."""
     operators = t._explain_pipeline()["operators"]
     return operators[-1]["partitions"]
@@ -967,7 +967,7 @@ def run_topk_layout(
     """
     n = data.num_rows
     with pinned_engine(target_partitions=target_partitions, batch_size=batch_size) as engine:
-        t = LTSeq.from_arrow(data)
+        t = SeqFrame.from_arrow(data)
         partitions = input_partitions(t)
         if partitions != 1:
             raise RuntimeError(f"the input should be one partition, the scan has {partitions}")
@@ -980,7 +980,7 @@ def run_topk_layout(
         for case in cases:
             samples = time_op(lambda: case.op(t), warmup=warmup, iterations=iterations)
             result = case.op(t)
-            plan = result.explain_plan()[1] if isinstance(result, LTSeq) else None
+            plan = result.explain_plan()[1] if isinstance(result, SeqFrame) else None
             row = {
                 "name": case.name,
                 "offset": case.offset,
@@ -1076,7 +1076,7 @@ DEFAULT_OUTPUT = Path(__file__).parent / "results.json"
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """The command line's options. ``argv`` defaults to the command line's arguments."""
     defaults = current_engine_config()
-    parser = argparse.ArgumentParser(description="LTSeq core benchmarks")
+    parser = argparse.ArgumentParser(description="SeqFrame core benchmarks")
     parser.add_argument(
         "--target-partitions",
         type=int,
@@ -1163,12 +1163,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     """Run all benchmarks. ``argv`` defaults to the command line's arguments."""
     args = parse_args(argv)
     if args.suite == "topk":
-        print("LTSeq sorted-slice benchmarks (#580)")
+        print("SeqFrame sorted-slice benchmarks (#580)")
         print("=" * 70)
         run_topk_suite(args)
         return
 
-    print("LTSeq Performance Benchmarks")
+    print("SeqFrame Performance Benchmarks")
     print("=" * 70)
 
     with (

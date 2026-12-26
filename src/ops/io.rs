@@ -1,4 +1,4 @@
-//! I/O operations for LTSeqTable
+//! I/O operations for SeqFrameTable
 //!
 //! This module contains helper functions for file I/O operations including:
 //! - CSV writing (via Arrow's CSV writer)
@@ -8,7 +8,7 @@
 //!
 //! Every entry point here runs with the GIL released (`lib.rs` wraps them in
 //! `gil::detached`): they take only plain Rust values and report failures as
-//! `LtseqError`.
+//! `SeqFrameError`.
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -36,8 +36,8 @@ use crate::arrow_ffi::{
     ImportedStream,
 };
 use crate::engine::RUNTIME;
-use crate::error::LtseqError;
-use crate::LTSeqTable;
+use crate::error::SeqFrameError;
+use crate::SeqFrameTable;
 
 /// The file a writer fills for `path` (#259).
 ///
@@ -180,7 +180,7 @@ fn temporary(dir: &Path, replaces: bool) -> io::Result<NamedTempFile> {
     // extension, so that a reader listing the directory for `.csv` or
     // `.parquet` files skips it.
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".ltseq-").suffix(".tmp");
+    builder.prefix(".seqframe-").suffix(".tmp");
     #[cfg(target_os = "macos")]
     if replaces {
         return builder.make_in(dir, acl::create_uninherited);
@@ -503,8 +503,9 @@ fn destination(path: &str) -> io::Result<Option<Destination>> {
 }
 
 impl Output {
-    fn create(path: &str) -> Result<Self, LtseqError> {
-        let fail = |e: io::Error| LtseqError::io(&format!("Failed to create file '{}'", path), e);
+    fn create(path: &str) -> Result<Self, SeqFrameError> {
+        let fail =
+            |e: io::Error| SeqFrameError::io(&format!("Failed to create file '{}'", path), e);
 
         // Each write that replaces `path` while it is checked leaves a
         // whole file there, so looking again settles it. Writes that keep
@@ -541,11 +542,11 @@ impl Output {
     }
 
     /// Make what was written the contents of `path`.
-    fn commit(self, path: &str) -> Result<(), LtseqError> {
+    fn commit(self, path: &str) -> Result<(), SeqFrameError> {
         let Output::Replace { tmp, dest } = self else {
             return Ok(());
         };
-        let fail = |e: io::Error| LtseqError::io(&format!("Failed to replace '{}'", path), e);
+        let fail = |e: io::Error| SeqFrameError::io(&format!("Failed to replace '{}'", path), e);
         // On disk before the rename, so that a crash cannot leave `path`
         // naming a file whose data was never written.
         sync(tmp.as_file()).map_err(fail)?;
@@ -559,16 +560,16 @@ impl Output {
 /// The write is atomic (see [`Output`]).
 ///
 /// Args:
-///     table: Reference to LTSeqTable
+///     table: Reference to SeqFrameTable
 ///     path: Path to the output CSV file
-pub fn write_csv_impl(table: &LTSeqTable, path: String) -> Result<(), LtseqError> {
+pub fn write_csv_impl(table: &SeqFrameTable, path: String) -> Result<(), SeqFrameError> {
     let df = table.ordered_df()?;
     let mut output = Output::create(&path)?;
 
     RUNTIME.block_on(async {
         use datafusion::arrow::csv::WriterBuilder;
 
-        let batches = df.collect().await.map_err(LtseqError::collect)?;
+        let batches = df.collect().await.map_err(SeqFrameError::collect)?;
 
         let builder = WriterBuilder::new().with_header(true);
         let mut writer = builder.build(output.file());
@@ -576,10 +577,10 @@ pub fn write_csv_impl(table: &LTSeqTable, path: String) -> Result<(), LtseqError
         for batch in &batches {
             writer
                 .write(batch)
-                .map_err(|e| LtseqError::io("Failed to write CSV batch", e))?;
+                .map_err(|e| SeqFrameError::io("Failed to write CSV batch", e))?;
         }
 
-        Ok::<_, LtseqError>(())
+        Ok::<_, SeqFrameError>(())
     })?;
 
     output.commit(&path)
@@ -589,10 +590,10 @@ pub fn write_csv_impl(table: &LTSeqTable, path: String) -> Result<(), LtseqError
 /// `struct` without fields, which the parquet crate rejects only once the
 /// destination is open, and a `fixed_size_binary(0)`, on which it panics
 /// (#259). Both are refused at any depth of nesting.
-fn check_parquet_types(schema: &Schema) -> Result<(), LtseqError> {
+fn check_parquet_types(schema: &Schema) -> Result<(), SeqFrameError> {
     for field in schema.fields() {
         if let Some(reason) = unwritable_in_parquet(field.data_type()) {
-            return Err(LtseqError::TypeMismatch(format!(
+            return Err(SeqFrameError::TypeMismatch(format!(
                 "write_parquet cannot write column '{}' ({}): Parquet cannot store {}",
                 field.name(),
                 field.data_type(),
@@ -660,7 +661,7 @@ impl ParquetUnits {
         Some(Self { schema, columns })
     }
 
-    fn convert(&self, batch: &RecordBatch) -> Result<RecordBatch, LtseqError> {
+    fn convert(&self, batch: &RecordBatch) -> Result<RecordBatch, SeqFrameError> {
         let schema = batch.schema();
         let columns = batch
             .columns()
@@ -669,14 +670,14 @@ impl ParquetUnits {
             .zip(schema.fields())
             .map(|((column, to), field)| match to {
                 Some(to) => in_milliseconds(column, to).map_err(|e| match e {
-                    ArrowError::ArithmeticOverflow(_) => LtseqError::Validation(format!(
+                    ArrowError::ArithmeticOverflow(_) => SeqFrameError::Validation(format!(
                         "write_parquet cannot write column '{}' ({}): Parquet has no \
                          second unit, so it is written in milliseconds: {}",
                         field.name(),
                         column.data_type(),
                         e
                     )),
-                    e => LtseqError::runtime("Failed to convert a Parquet batch", e),
+                    e => SeqFrameError::runtime("Failed to convert a Parquet batch", e),
                 }),
                 None => Ok(Arc::clone(column)),
             })
@@ -685,7 +686,7 @@ impl ParquetUnits {
         // a batch to match the plan's schema exactly (in a nested field's
         // nullability, say), and `try_new` checks each column against it.
         RecordBatch::try_new(with_types(&schema, &self.columns), columns)
-            .map_err(|e| LtseqError::runtime("Failed to convert a Parquet batch", e))
+            .map_err(|e| SeqFrameError::runtime("Failed to convert a Parquet batch", e))
     }
 }
 
@@ -1174,14 +1175,14 @@ fn selected(array: &ArrayRef, slots: &[Range<usize>]) -> Result<ArrayRef, ArrowE
 /// Columns in seconds are written in milliseconds ([`ParquetUnits`]).
 ///
 /// Args:
-///     table: Reference to LTSeqTable
+///     table: Reference to SeqFrameTable
 ///     path: Path to the output Parquet file
 ///     compression: Compression algorithm name (e.g. "snappy", "zstd", "gzip", "lz4", "none")
 pub fn write_parquet_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     path: String,
     compression: Option<String>,
-) -> Result<(), LtseqError> {
+) -> Result<(), SeqFrameError> {
     let df = table.ordered_df()?;
 
     RUNTIME.block_on(async {
@@ -1204,7 +1205,7 @@ pub fn write_parquet_impl(
             Some("lz4") => Compression::LZ4,
             Some("none") | None => Compression::UNCOMPRESSED,
             Some(other) => {
-                return Err(LtseqError::Validation(format!(
+                return Err(SeqFrameError::Validation(format!(
                     "Unknown compression '{}'. Use 'snappy', 'zstd', 'gzip', 'lz4', or 'none'.",
                     other
                 )));
@@ -1218,18 +1219,18 @@ pub fn write_parquet_impl(
         // Stream batches from DataFusion directly into the Parquet writer
         // Executing the plan fails as a terminal's collect does; only the
         // file's own failures are I/O.
-        let mut stream = df.execute_stream().await.map_err(LtseqError::collect)?;
+        let mut stream = df.execute_stream().await.map_err(SeqFrameError::collect)?;
 
         let units = ParquetUnits::of(&schema);
         let written = units
             .as_ref()
             .map_or(schema, |units| Arc::clone(&units.schema));
         let mut writer = ArrowWriter::try_new(output.file(), written, Some(props))
-            .map_err(|e| LtseqError::io("Failed to create Parquet writer", e))?;
+            .map_err(|e| SeqFrameError::io("Failed to create Parquet writer", e))?;
 
         let mut wrote_any = false;
         while let Some(batch_result) = stream.next().await {
-            let batch = batch_result.map_err(LtseqError::collect)?;
+            let batch = batch_result.map_err(SeqFrameError::collect)?;
             let batch = match &units {
                 Some(units) => units.convert(&batch)?,
                 None => batch,
@@ -1237,18 +1238,18 @@ pub fn write_parquet_impl(
             if batch.num_rows() > 0 {
                 writer
                     .write(&batch)
-                    .map_err(|e| LtseqError::io("Failed to write Parquet batch", e))?;
+                    .map_err(|e| SeqFrameError::io("Failed to write Parquet batch", e))?;
                 wrote_any = true;
             }
         }
 
         if !wrote_any {
-            return Err(LtseqError::Validation("No data to write".into()));
+            return Err(SeqFrameError::Validation("No data to write".into()));
         }
 
         writer
             .close()
-            .map_err(|e| LtseqError::io("Failed to close Parquet writer", e))?;
+            .map_err(|e| SeqFrameError::io("Failed to close Parquet writer", e))?;
 
         output.commit(&path)
     })
@@ -1261,18 +1262,18 @@ pub fn write_parquet_impl(
 /// Its buffers are shared, not copied. A stream with a schema but no batches
 /// yields a table backed by one empty batch, so the result has a real plan
 /// and the schema survives (matching a `pyarrow.Table` with zero rows).
-pub fn from_arrow_impl(stream: ImportedStream) -> Result<LTSeqTable, LtseqError> {
+pub fn from_arrow_impl(stream: ImportedStream) -> Result<SeqFrameTable, SeqFrameError> {
     use crate::engine::create_session_context;
 
     let (schema, mut batches) = stream.read_all()?;
     if batches.is_empty() {
         batches.push(RecordBatch::new_empty(Arc::clone(&schema)));
     }
-    LTSeqTable::from_batches(create_session_context(), batches, schema, Vec::new())
+    SeqFrameTable::from_batches(create_session_context(), batches, schema, Vec::new())
 }
 
-/// Schema of a table that may have no plan (an unloaded `LTSeq()` has neither).
-fn schema_or_empty(table: &LTSeqTable) -> SchemaRef {
+/// Schema of a table that may have no plan (an unloaded `SeqFrame()` has neither).
+fn schema_or_empty(table: &SeqFrameTable) -> SchemaRef {
     table
         .schema
         .clone()
@@ -1284,7 +1285,7 @@ fn schema_or_empty(table: &LTSeqTable) -> SchemaRef {
 /// This is the `to_arrow()` path: it materializes (ADR 0004 terminal
 /// boundary) and hands the batches to pyarrow without re-encoding them. A
 /// table with no plan yields an empty reader carrying its schema, if any.
-pub fn collect_arrow_reader_impl(table: &LTSeqTable) -> Result<BoxedBatchReader, LtseqError> {
+pub fn collect_arrow_reader_impl(table: &SeqFrameTable) -> Result<BoxedBatchReader, SeqFrameError> {
     if table.dataframe.is_none() {
         return Ok(collected_reader(schema_or_empty(table), Vec::new()));
     }
@@ -1303,7 +1304,7 @@ pub fn collect_arrow_reader_impl(table: &LTSeqTable) -> Result<BoxedBatchReader,
             let batches = datafusion::physical_plan::collect(plan, task_ctx).await?;
             Ok::<_, datafusion::error::DataFusionError>((schema, batches))
         })
-        .map_err(LtseqError::collect)?;
+        .map_err(SeqFrameError::collect)?;
     // Batches from one execution share a schema; prefer it over the plan's
     // so nullability/metadata match exactly what pyarrow will see per batch.
     let schema = batches.first().map(|b| b.schema()).unwrap_or(schema);
@@ -1323,9 +1324,9 @@ pub fn collect_arrow_reader_impl(table: &LTSeqTable) -> Result<BoxedBatchReader,
 /// support; a request for different fields is rejected against the logical
 /// schema before the plan is executed (see `arrow_ffi::check_requested_schema`).
 pub fn arrow_stream_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     requested_schema: Option<&Schema>,
-) -> Result<BoxedBatchReader, LtseqError> {
+) -> Result<BoxedBatchReader, SeqFrameError> {
     let schema = schema_or_empty(table);
     if let Some(requested) = requested_schema {
         check_requested_schema(&schema, requested)?;
@@ -1335,7 +1336,7 @@ pub fn arrow_stream_impl(
     }
     let stream = RUNTIME
         .block_on(table.ordered_df()?.execute_stream())
-        .map_err(|e| LtseqError::with_context("Failed to execute plan", e))?;
+        .map_err(|e| SeqFrameError::with_context("Failed to execute plan", e))?;
     Ok(Box::new(DataFrameBatchReader::new(stream)))
 }
 
@@ -1449,7 +1450,7 @@ mod tests {
         let (batch, _) = run_end_encoded_seconds();
         let schema = batch.schema();
         let table =
-            LTSeqTable::from_batches(create_session_context(), vec![batch], schema, Vec::new())
+            SeqFrameTable::from_batches(create_session_context(), vec![batch], schema, Vec::new())
                 .expect("table");
         let dir = tempfile::tempdir().expect("temporary directory");
         let path = dir.path().join("out.parquet");

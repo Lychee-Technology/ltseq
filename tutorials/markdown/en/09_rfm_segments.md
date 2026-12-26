@@ -26,10 +26,10 @@ Score R / F / M into quartiles (1-4), then label the classic segments:
 Champion / Potential / Loyal / At-risk / General.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 orders = (
-    LTSeq.from_rows([
+    SeqFrame.from_rows([
         {"user": "u1", "order_id": "o1",  "date": "2026-09-28", "amount": 1200.0},
         {"user": "u1", "order_id": "o2",  "date": "2026-09-30", "amount": 380.0},
         {"user": "u2", "order_id": "o3",  "date": "2026-06-15", "amount": 90.0},
@@ -91,7 +91,7 @@ real dates first with `cast("date32")` (`read_csv` already reads ISO dates as
 
 ```python
 from datetime import date
-from ltseq.expr import LiteralExpr
+from seqframe.expr import LiteralExpr
 
 rfm = (
     rfm
@@ -123,7 +123,7 @@ rfm.select("user", "last_date", "recency", "freq", "monetary").show()
 
 - `derive(snap=lambda r: LiteralExpr(date(2026, 10, 1)))`: a `derive` lambda
   must return an expression, so a bare `date` raises `TypeError`; `LiteralExpr`
-  (from `ltseq.expr`) turns the value into a constant column — parameterize
+  (from `seqframe.expr`) turns the value into a constant column — parameterize
   the snapshot in one place.
 - `dt.diff(other)` = `self - other`; `unit` defaults to `"day"` and date-minus-
   date returns whole days (float). Also supports
@@ -137,7 +137,7 @@ Ranking windows declare their own order — **no table sort required**. Unify
 the direction to "higher is better" with `5 - bucket`.
 
 ```python
-from ltseq import ntile
+from seqframe import ntile
 
 # ntile cuts by row position, so each key breaks ties by spend (see the notes)
 rfm = rfm.derive(lambda r: {
@@ -194,7 +194,7 @@ Classic rules (R/F/M view):
 - everything else → General.
 
 ```python
-from ltseq import when
+from seqframe import when
 
 rfm = rfm.derive(
     segment=lambda r: when(
@@ -258,7 +258,7 @@ the customer.)
 - Deciles: `ntile(10)` for 1-10 scores; segment on the R+F+M sum.
 - Add a `channel` column and `.over(partition_by=r.channel, ...)`: independent
   quartiles per channel.
-- Replace the constant snapshot with `today()` (`from ltseq import today`)
+- Replace the constant snapshot with `today()` (`from seqframe import today`)
   to auto-align with the run date (the UTC date).
 
 ---

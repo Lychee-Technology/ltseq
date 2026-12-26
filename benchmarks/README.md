@@ -1,23 +1,23 @@
-# LTSeq Benchmarks
+# SeqFrame Benchmarks
 
-本目录存放 LTSeq 的性能基准：核心算子微基准、与 DuckDB 的 ClickBench 对比，以及评估一次性能改动的 baseline/candidate 对比与 keep/discard 评估工具（`autoresearch/`）。
+本目录存放 SeqFrame 的性能基准：核心算子微基准、与 DuckDB 的 ClickBench 对比，以及评估一次性能改动的 baseline/candidate 对比与 keep/discard 评估工具（`autoresearch/`）。
 
-This directory holds LTSeq's performance benchmarks: core-operation micro-benchmarks, a ClickBench comparison against DuckDB, and tools that judge one performance change by comparing a baseline with a candidate and giving a keep/discard decision (`autoresearch/`).
+This directory holds SeqFrame's performance benchmarks: core-operation micro-benchmarks, a ClickBench comparison against DuckDB, and tools that judge one performance change by comparing a baseline with a candidate and giving a keep/discard decision (`autoresearch/`).
 
 ## 文件速览 / Files at a glance
 
 | 文件 / File | 用途 / Purpose | 需要数据 / Needs data |
 |---|---|---|
 | `run_all.py` | 一键编排：按序运行 build → 核心基准 → ClickBench 对比，并打印 PASS/SKIP/FAIL 摘要 | 否（自带门控）/ No (gated) |
-| `bench_core.py` | LTSeq 单引擎核心基准，10K/100K/1M 三档，分三组：算子（输入先解析进内存，计时区只含算子的构建与执行）、I/O、端到端（`e2e_csv_*`，含 CSV 解析）；`--suite topk` 另测已排序表的 `tail`/`head`/`slice` 与全排序在各 TopK fetch 大小下的对比（#580，`--sweep` 扫描 K） / Core suite in three groups: operators on in-memory input, I/O, and end-to-end CSV pipelines (`e2e_csv_*`); `--suite topk` times sorted `tail`/`head`/`slice` against the full sort across TopK fetch sizes (#580; `--sweep` sweeps K) | 否（内部生成临时数据）/ No |
+| `bench_core.py` | SeqFrame 单引擎核心基准，10K/100K/1M 三档，分三组：算子（输入先解析进内存，计时区只含算子的构建与执行）、I/O、端到端（`e2e_csv_*`，含 CSV 解析）；`--suite topk` 另测已排序表的 `tail`/`head`/`slice` 与全排序在各 TopK fetch 大小下的对比（#580，`--sweep` 扫描 K） / Core suite in three groups: operators on in-memory input, I/O, and end-to-end CSV pipelines (`e2e_csv_*`); `--suite topk` times sorted `tail`/`head`/`slice` against the full sort across TopK fetch sizes (#580; `--sweep` sweeps K) | 否（内部生成临时数据）/ No |
 | `bench_arrow_boundary.py` | Python↔Rust Arrow 边界：`from_arrow` / `to_arrow` / `pa.table(t)` / cursor 的耗时与峰值 RSS 增量，每项在独立子进程中测量（#143） / Arrow boundary transfer time and peak-RSS growth, one subprocess per op | 否（内部生成）/ No |
 | `bench_fold.py` | `fold` 把 Arrow 行转换成 Python 对象的方式对比：整表一次、按批，以及保证转换错误先于回调出现的几种做法；每项在独立子进程中测量耗时、峰值 RSS 增量与 `tracemalloc` 峰值（#552） / Ways for `fold` to convert its Arrow rows to Python: the whole table at once, in batches, and variants that keep conversion errors ahead of the callback; time, peak-RSS growth and `tracemalloc` peak, in fresh subprocesses | 否（内部生成）/ No |
 | `bench_partition_keys.py` | 多列 `partition()` 的键构造：逐行按下标取值与 `zip` 的对比，以及当前代码从 distinct 查询到键列表的端到端耗时（#548） / Building multi-column `partition()` keys: indexing each row against `zip`, and the checkout's end-to-end key discovery | 否（内部生成）/ No |
 | `boundary_inputs.py` | 有序边界内核（#557）基准的输入：均匀、交替、偏斜、含 NULL 与碎片化五种数据及其已知的段起点；只生成数据，不计时（#597、#158） / Inputs for benchmarks of the ordered boundary kernel (#557): uniform, alternating, skewed, nullable and fragmented data with the known starts of their runs; builds data and times nothing (#597, #158) | 否（内部生成）/ No |
 | `bench_materialization.py` | #155 改动的算子：`show(10)`、`pivot` 的构建与读取、位置操作（`rvs`/`step`/带键 `distinct`）的快照与 `asof_join`；在一个提交上运行，两个提交的结果用 `--compare` 对比；每项在独立子进程中测耗时中位数与峰值 RSS 增量 / The operations #155 changes: `show(10)`, building and reading a `pivot`, the snapshot of the positional operations (`rvs`, `step`, keyed `distinct`) and `asof_join`; run on one commit, compare two with `--compare`; median time and peak RSS growth, in fresh subprocesses | 否（内部生成）/ No |
 | `bench_writer_fsync.py` | 写出器在重命名前刷盘（`fsync`，macOS 为 `F_FULLFSYNC`）的开销，三档输出大小，中位数与 p95；Linux 下 `--shim` 在写出器内部计时并给出不刷盘的对照（#259） / Cost of the writers' flush before the rename at three output sizes, median and p95; on Linux `--shim` times it inside the writer and gives a no-flush baseline | 否（内部生成）/ No |
-| `crossver/` | 跨版本对比（#599）：把标签、提交或 wheel 解析为不可变的发布构建，在相互隔离的环境与进程中交错运行同一套件，独立校验结果后才给出比值；不设阈值。说明见 `docs/BENCHMARK_CROSS_VERSION.md`，已提交的示例在 `crossver/results/` / Comparison of LTSeq builds (#599): resolves tags, commits and wheels to immutable release builds, runs one suite over them interleaved in isolated environments and processes, and gives a ratio only between independently validated results; no threshold. See `docs/BENCHMARK_CROSS_VERSION.md`; committed examples are in `crossver/results/` | 否（内部生成，或按固定提交与摘要取自 `ltseq-benchmark-datasets`）/ No (generated, or taken from `ltseq-benchmark-datasets` at a pinned commit and digest) |
-| `bench_vs.py` | LTSeq vs DuckDB 的 ClickBench 三轮对比（Top URLs / Sessionization / Funnel）；R2/R3 的 LTSeq 耗时来自只对特定查询形状生效的快路径 / R2 and R3 LTSeq timings come from shape-specific fast paths | 是 / Yes |
+| `crossver/` | 跨版本对比（#599）：把标签、提交或 wheel 解析为不可变的发布构建，在相互隔离的环境与进程中交错运行同一套件，独立校验结果后才给出比值；不设阈值。说明见 `docs/BENCHMARK_CROSS_VERSION.md`，已提交的示例在 `crossver/results/` / Comparison of SeqFrame builds (#599): resolves tags, commits and wheels to immutable release builds, runs one suite over them interleaved in isolated environments and processes, and gives a ratio only between independently validated results; no threshold. See `docs/BENCHMARK_CROSS_VERSION.md`; committed examples are in `crossver/results/` | 否（内部生成，或按固定提交与摘要取自 `ltseq-benchmark-datasets`）/ No (generated, or taken from `ltseq-benchmark-datasets` at a pinned commit and digest) |
+| `bench_vs.py` | SeqFrame vs DuckDB 的 ClickBench 三轮对比（Top URLs / Sessionization / Funnel）；R2/R3 的 SeqFrame 耗时来自只对特定查询形状生效的快路径 / R2 and R3 SeqFrame timings come from shape-specific fast paths | 是 / Yes |
 | `prepare_data.py` | 下载 ClickBench `hits.parquet`（约 14GB）并生成预排序数据集与 1M 采样 | — |
 | `verify_parquet_order.py` | 校验 parquet 文件是否按指定列物理有序 | 传入的 parquet |
 | `CLICKBENCH_MAPPING.md` | 三轮设计与标准 ClickBench（43 条查询）的对应关系及 R2/R3 快路径的适用条件 | — |

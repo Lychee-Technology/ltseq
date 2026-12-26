@@ -1,6 +1,6 @@
 //! Table-level sort metadata: the `SortSpec` type and conversion helpers.
 //!
-//! `LTSeqTable.sort_specs` records the declared row order (column, direction,
+//! `SeqFrameTable.sort_specs` records the declared row order (column, direction,
 //! nulls placement). Every downstream consumer that rebuilds an ORDER BY —
 //! window functions, group boundary detection, linear scans, Parquet
 //! file_sort_order declarations — must derive it from
@@ -15,7 +15,7 @@
 //! cannot scan stale raw data.
 //!
 //! Declared order is also delivered order (#311): every path that reads
-//! rows in table order executes `LTSeqTable::ordered_df`, which requires
+//! rows in table order executes `SeqFrameTable::ordered_df`, which requires
 //! `sort_specs` at the plan's root. A spec that no longer describes the
 //! rows therefore reorders them, so an op keeps a spec only while the
 //! column's values are unchanged. A projection that drops or replaces a

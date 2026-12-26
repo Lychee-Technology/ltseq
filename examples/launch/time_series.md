@@ -6,7 +6,7 @@ running peak and drawdown, and the days the 5-day average crosses above the
 20-day one (a "golden cross"). It then summarizes each symbol.
 
 This is familiar ground. pandas and Polars express the same pipeline in about
-as many lines, shown below. What the demo shows is that LTSeq does it
+as many lines, shown below. What the demo shows is that SeqFrame does it
 correctly: the order is declared once with `sort("sym", "day")`, each window
 stays inside its symbol through `partition_by="sym"`, and the filtered golden
 crosses come back in that order without a second sort.
@@ -14,7 +14,7 @@ crosses come back in that order without a second sort.
 ## The pipeline
 
 ```python
-def indicators(prices: LTSeq) -> LTSeq:
+def indicators(prices: SeqFrame) -> SeqFrame:
     return (
         prices.sort("sym", "day")
         .derive(lambda r: {
@@ -92,8 +92,8 @@ showing or comparing them for equality.
 
 ## pandas and Polars
 
-The same indicators in pandas. `py-ltseq/tests/test_launch_demos.py` checks
-LTSeq against the same computation in pandas, row for row, to 1e-9 relative:
+The same indicators in pandas. `py-seqframe/tests/test_launch_demos.py` checks
+SeqFrame against the same computation in pandas, row for row, to 1e-9 relative:
 
 ```python
 df = prices.sort_values(["sym", "day"]).reset_index(drop=True)
@@ -129,6 +129,6 @@ ind = (
 ```
 
 Both give the same 21 golden crosses and the same summary on this data
-(pandas 3, Polars 2.2). Neither is longer than the LTSeq version, and
-both read more naturally to someone who already knows them; LTSeq has no
+(pandas 3, Polars 2.2). Neither is longer than the SeqFrame version, and
+both read more naturally to someone who already knows them; SeqFrame has no
 advantage here beyond keeping the order it was given.

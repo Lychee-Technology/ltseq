@@ -222,7 +222,7 @@ tune the rule, fetch the summaries and build the trend locally:
 
 ```bash
 export GH_TOKEN=...   # read access to Actions, e.g. `gh auth token`
-python tools/ci_report.py fetch --repo Lychee-Technology/ltseq --out summaries/ --limit 300
+python tools/ci_report.py fetch --repo seqframe/seqframe --out summaries/ --limit 300
 python tools/ci_report.py trend summaries/ --current summaries/RUN_ID/run.json --out trend/
 ```
 
@@ -260,7 +260,7 @@ amend; nothing here was decided elsewhere.
 ## What is not verified yet
 
 The tool's arithmetic is tested on hand-written API records, logs and JUnit
-reports (`py-ltseq/tests/test_ci_report.py`), including `run` end to end
+reports (`py-seqframe/tests/test_ci_report.py`), including `run` end to end
 against a fake API. It has not run on GitHub: the change was made without a
 GitHub credential. The pull request's own run is the first test of what the
 tests assume about the API, namely that a job still running is listed as

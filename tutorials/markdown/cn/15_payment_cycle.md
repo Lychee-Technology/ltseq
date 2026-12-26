@@ -10,7 +10,7 @@
 
 - 把案例 03 的"连续段三件套"用到真实业务：**分组边界由业务事件定义**（开票收口）
 - 学会"分组键不是现成列"时的标准动作：先 derive 出组号，再造复合键分组
-- 对比 SQL 的绕行写法与 LTSeq 的直白写法，理解"有序分组"为什么值钱
+- 对比 SQL 的绕行写法与 SeqFrame 的直白写法，理解"有序分组"为什么值钱
 
 ## 问题描述
 
@@ -33,9 +33,9 @@ AAA      2023-06   1         10      ┘
 "事件驱动的连续分组"。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-bills = LTSeq.from_rows([
+bills = SeqFrame.from_rows([
     {"project": "AAA", "month": "2023-01", "invoiced": 0, "amount": 10},
     {"project": "AAA", "month": "2023-02", "invoiced": 0, "amount": 15},
     {"project": "AAA", "month": "2023-03", "invoiced": 1, "amount": 15},
@@ -81,7 +81,7 @@ bills.show()
 NULL，一个表达式同时覆盖两种情况。
 
 ```python
-from ltseq import if_else
+from seqframe import if_else
 
 marked = bills.derive(
     prev_invoiced=lambda r: r.invoiced.shift(1, partition_by="project"),
@@ -163,7 +163,7 @@ numbered.show()
   输出列名由你控制，且支持 `partition_by`。表级 `t.cum_sum("new_cycle")` 加的
   `*_cumsum` 列是全表累计，跨项目会接着往下编（BBB 的周期会是 3 和 4）；表达式
   形式在每个项目里重新计数。
-- 复合键 `project#cycle_no` 是 LTSeq 里"多键分组"的标准变通（分组键只能是
+- 复合键 `project#cycle_no` 是 SeqFrame 里"多键分组"的标准变通（分组键只能是
   一个表达式，传列表或元组会抛 `TypeError`）：拼字符串、分组、需要时再拆回。
   三行代码换来键的灵活性，值得。
 - 排序键是 `(project, month)`，`cum_sum` 逐行推进的方向与它一致——这是有序
@@ -214,7 +214,7 @@ summary.show()
   读取组内各行；但它是哈希分组，输出顺序没有定义，结果末尾需要再 `sort`。
 - SQL 常见的写法是用
   `sum(invoiced) OVER (PARTITION BY project ORDER BY month DESC)` 给周期编号：
-  倒着累计发票数，同一周期的行就拿到同一个编号，因为发票行是周期的最后一行。这样能算对，但读者得把时间线倒过来才能验证。LTSeq 的
+  倒着累计发票数，同一周期的行就拿到同一个编号，因为发票行是周期的最后一行。这样能算对，但读者得把时间线倒过来才能验证。SeqFrame 的
   标记-编号-分组三步顺着业务读下来，每一步都可以单独 show() 检查。
 
 ## 关键点解析
@@ -222,7 +222,7 @@ summary.show()
 - **三件套的第三次复用**：标记（shift + is_null）→ 编号（cum_sum）→ 分组
   （按复合键 `group_ordered`）。03 用于多头段、10 用于会话、15 用于账期——同一
   骨架换标记条件就是换业务。
-- **多键分组的变通**：LTSeq 的 `group_by` 和 `group_ordered` 键都是单列/单
+- **多键分组的变通**：SeqFrame 的 `group_by` 和 `group_ordered` 键都是单列/单
   表达式，复合键拼字符串是常用做法（或先 derive 出复合列再 `group_sorted`，
   前提是声明排序的首键恰为它）。
 - **表达式 cum_sum ≠ 表级 cum_sum**：需要自定义列名、需要 partition_by、需要

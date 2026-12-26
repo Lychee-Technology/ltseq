@@ -34,7 +34,7 @@ Two revisions were measured:
 the two revisions build the same extension. One debug build of it, made
 with `maturin develop` as CI builds it (#435), served every debug run
 below. `tools/check_extension_build.py` confirmed that the tests imported
-it, and the SHA-256 of `target/debug/libltseq_core.so` begins
+it, and the SHA-256 of `target/debug/libseqframe_core.so` begins
 `d000d0df1ce8394c`. The engine profiles below therefore hold for both
 revisions. The runs with optimized dependencies used a build of their own
 from the same sources ("For the owner", below).
@@ -43,9 +43,9 @@ The serial baseline and the profiles were taken at `e8752aa` on an Intel
 i7-8700K with 8 CPUs visible, Linux 7.0 and Python 3.13.18, on an otherwise
 idle machine (a 22 s profile overlapped the run once):
 
-    pytest py-ltseq/tests/test_declared_order.py py-ltseq/tests/test_offset_slice.py \
-        py-ltseq/tests/test_expression_depth.py py-ltseq/tests/literal_grid \
-        py-ltseq/tests/test_window_order_claims.py \
+    pytest py-seqframe/tests/test_declared_order.py py-seqframe/tests/test_offset_slice.py \
+        py-seqframe/tests/test_expression_depth.py py-seqframe/tests/literal_grid \
+        py-seqframe/tests/test_window_order_claims.py \
         -q -rs --durations=0 -p no:cacheprovider --junitxml=…
 
 The issue names these six: `test_declared_order.py`, `test_offset_slice.py`,
@@ -246,7 +246,7 @@ adopted later, in #472.
 
 **Compile the dependencies with optimization.** With
 `--config 'profile.dev.package."*".opt-level=2'`, the crates other than
-`ltseq_core` are optimized, while `ltseq_core` stays unoptimized and debug
+`seqframe_core` are optimized, while `seqframe_core` stays unoptimized and debug
 assertions and overflow checks stay on everywhere. It was measured at
 `758b89e`, with the extension built by
 `CARGO_TARGET_DIR=target/opt-deps maturin develop --skip-install --config 'profile.dev.package."*".opt-level=2'`
@@ -278,7 +278,7 @@ above replace it. The costs:
   levels crashed a 256 KiB thread there before #335, and a release build
   needs more. With DataFusion's and arrow's recursion optimized, those
   tests would catch a regression only at a greater depth, so they would
-  need recalibrating (`LTSEQ_DEPTH_TEST_LEVELS`) to keep their strength.
+  need recalibrating (`SEQFRAME_DEPTH_TEST_LEVELS`) to keep their strength.
   That is the depth and stack acceptance #437 asks to preserve.
 - `tools/check_extension_build.py` and #435's debug build would need
   revisiting. The extension would still be built in the `dev` profile, in
@@ -303,7 +303,7 @@ it too. On the costs above:
   five cargo entries of a run (13 GB compressed) exceeded the repository's
   10 GB cache quota, so they evicted each other and `main`'s. Without it,
   `target/` is 1.5–3.2 GB and the five entries 2.6 GB. Backtraces still
-  name `ltseq_core`'s lines, not the dependencies'.
+  name `seqframe_core`'s lines, not the dependencies'.
 - *Stack-depth tests.* `DEEP` stays at 500, by the owner's decision, until
   DataFusion's planning time on deep plans is fixed upstream. Optimized
   dependencies use smaller frames, so the small-thread cases now have more

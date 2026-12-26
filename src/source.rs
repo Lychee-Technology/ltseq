@@ -90,7 +90,7 @@ impl From<DataFusionError> for ReadError {
 /// URL, so an execution looks up each file and no directory. The schema is
 /// inferred from these files as DataFusion infers it from its listing, with
 /// the zones it leaves out of a Parquet file's schema ([`stored_zones`]);
-/// `options` carry none, as LTSeq's readers give none. With the table comes
+/// `options` carry none, as SeqFrame's readers give none. With the table comes
 /// the absolute path of the one local file it lists when `path` is the local
 /// path of that file, and `None` for a directory, a glob or a URL, a `file`
 /// URL included ([`ParquetSource`]).
@@ -349,7 +349,7 @@ fn file_url(base: &ListingTableUrl, location: &Path) -> Result<ListingTableUrl> 
     ListingTableUrl::try_new(url, None)
 }
 
-/// The local file store of LTSeq's sessions (`engine`): DataFusion's
+/// The local file store of SeqFrame's sessions (`engine`): DataFusion's
 /// `LocalFileSystem`, except that a listing that looks up a file and finds
 /// none gets an error.
 ///

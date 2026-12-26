@@ -94,7 +94,7 @@ first session with 20 or more events:
 
 ## pandas and SQL
 
-The same in pandas. `py-ltseq/tests/test_launch_demos.py` checks LTSeq
+The same in pandas. `py-seqframe/tests/test_launch_demos.py` checks SeqFrame
 against the same computation in pandas, rows and order included:
 
 ```python
@@ -133,10 +133,10 @@ ORDER BY "user", ts;
 Both give 793 sessions and 239 funnel starts from 135 users on this data
 (pandas 3; DuckDB 1.5.6 for the SQL).
 
-The sessions are no shorter in LTSeq than in pandas or SQL: each tool needs
+The sessions are no shorter in SeqFrame than in pandas or SQL: each tool needs
 the previous row and a running sum. The funnel is where the approaches part.
 pandas and SQL shift the event column once per extra step and compare the
 shifted columns, so a five-step funnel needs four shifted or `LEAD` columns.
-LTSeq takes the step predicates as they are, one lambda per step. SQL's
+SeqFrame takes the step predicates as they are, one lambda per step. SQL's
 `MATCH_RECOGNIZE` states a pattern directly too, but DuckDB 1.5.6 does not
 support it; other SQL engines were not checked.

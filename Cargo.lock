@@ -1983,31 +1983,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
-name = "ltseq_core"
-version = "0.1.0"
-dependencies = [
- "arrow",
- "async-trait",
- "bytes",
- "chrono",
- "datafusion",
- "futures-util",
- "libc",
- "num-bigint 0.4.8",
- "num-traits",
- "parquet",
- "pyo3",
- "rayon",
- "rustix",
- "stacker",
- "tempfile",
- "tokio",
- "unicode-segmentation",
- "unicode-width",
- "url",
-]
-
-[[package]]
 name = "lz4_flex"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2589,6 +2564,31 @@ name = "seq-macro"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1bc711410fbe7399f390ca1c3b60ad0f53f80e95c5eb935e52268a0e2cd49acc"
+
+[[package]]
+name = "seqframe_core"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "async-trait",
+ "bytes",
+ "chrono",
+ "datafusion",
+ "futures-util",
+ "libc",
+ "num-bigint 0.4.8",
+ "num-traits",
+ "parquet",
+ "pyo3",
+ "rayon",
+ "rustix",
+ "stacker",
+ "tempfile",
+ "tokio",
+ "unicode-segmentation",
+ "unicode-width",
+ "url",
+]
 
 [[package]]
 name = "serde"

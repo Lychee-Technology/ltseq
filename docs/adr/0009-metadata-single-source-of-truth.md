@@ -14,11 +14,11 @@ Expression capture and good error messages need schema knowledge in Python befor
 
 **The Rust kernel owns the authoritative metadata**: the Arrow schema and the declared sort order (`sort_specs`) live with the plan. The Python side does not maintain parallel state:
 
-- `LTSeq._schema` is a **lazily-fetched per-instance cache** of `_inner.get_schema_dict()` (`core.py`); a setter remains only for migration-period compatibility with external code.
-- `LTSeq._sort_keys` is an **uncached FFI read** of `_inner.get_sort_keys()`; reads are rare and the call costs microseconds.
+- `SeqFrame._schema` is a **lazily-fetched per-instance cache** of `_inner.get_schema_dict()` (`core.py`); a setter remains only for migration-period compatibility with external code.
+- `SeqFrame._sort_keys` is an **uncached FFI read** of `_inner.get_sort_keys()`; reads are rare and the call costs microseconds.
 - The user-facing `schema` and `python_schema` properties are two views over the same fetched data (`python_schema` maps Arrow type names to Python type names), not two sources.
 
-The regression guard is `py-ltseq/tests/test_schema_source_of_truth.py`, which exists specifically to prevent the old dual-tracking from coming back.
+The regression guard is `py-seqframe/tests/test_schema_source_of_truth.py`, which exists specifically to prevent the old dual-tracking from coming back.
 
 ## Evolution: the superseded dual-schema model
 
@@ -32,7 +32,7 @@ Originally, Python kept a hand-maintained `_schema` dict alongside the Rust Arro
 
 ## Sources
 
-- `py-ltseq/ltseq/core.py`: `_schema` cache, `_sort_keys` FFI read (issue #93 comments)
-- `py-ltseq/tests/test_schema_source_of_truth.py`
+- `py-seqframe/seqframe/core.py`: `_schema` cache, `_sort_keys` FFI read (issue #93 comments)
+- `py-seqframe/tests/test_schema_source_of_truth.py`
 - `docs/ARCHITECTURE.md`: Schema Management (stale: describes the superseded dual model)
 - `docs/DESIGN_SUMMARY.md`: §1.5, §7.2 (rationale for why the dual model had to go)

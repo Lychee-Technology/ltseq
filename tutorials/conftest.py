@@ -56,7 +56,7 @@ class NotebookItem(pytest.Item):
         except NotebookFormatError as err:
             raise NotebookCheckFailed(f"{self.label}: {err}") from None
 
-        with tempfile.TemporaryDirectory(prefix="ltseq-tutorial-") as cwd:
+        with tempfile.TemporaryDirectory(prefix="seqframe-tutorial-") as cwd:
             try:
                 execute(nb, cwd)
             except NotebookRunFailed as err:

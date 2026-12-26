@@ -440,7 +440,7 @@ fn zero_bounds(float_type: &DataType) -> (Expr, Expr) {
 
 /// The literal `literal` (a literal or a constant) compared with `operand`:
 /// the literal to use instead of it, if its reading changes it, and where
-/// it is placed among the operand's values, if ltseq decides the comparison
+/// it is placed among the operand's values, if seqframe decides the comparison
 /// (`Unjudged` leaves it to DataFusion).
 fn compared(
     operand: &Expr,

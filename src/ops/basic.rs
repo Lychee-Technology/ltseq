@@ -20,12 +20,12 @@
 //! - **materialize_impl**: Execute the lazy plan and snapshot the result into memory
 
 use crate::arrow_ffi::ImportedStream;
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::metadata::{sort_specs_to_window_sorts, SortSpec};
 use crate::stack::planned;
 use crate::transpiler::{pyexpr_to_datafusion, pyexpr_to_named_datafusion};
 use crate::types::{dict_to_py_expr, PyExpr};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::datatypes::Schema as ArrowSchema;
 use datafusion::common::Column;
 use datafusion::dataframe::DataFrame;
@@ -43,18 +43,21 @@ use std::sync::Arc;
 /// Helper function to filter rows based on a predicate expression
 ///
 /// Args:
-///     table: Reference to LTSeqTable
+///     table: Reference to SeqFrameTable
 ///     expr_dict: Serialized expression dict (from Python)
-pub fn filter_impl(table: &LTSeqTable, expr_dict: &Bound<'_, PyDict>) -> PyResult<LTSeqTable> {
+pub fn filter_impl(
+    table: &SeqFrameTable,
+    expr_dict: &Bound<'_, PyDict>,
+) -> PyResult<SeqFrameTable> {
     // 1. Deserialize expression
     let py_expr = dict_to_py_expr(expr_dict)?;
     planned(|| filter_parsed(table, py_expr))
 }
 
-fn filter_parsed(table: &LTSeqTable, py_expr: PyExpr) -> Result<LTSeqTable, LtseqError> {
+fn filter_parsed(table: &SeqFrameTable, py_expr: PyExpr) -> Result<SeqFrameTable, SeqFrameError> {
     // A never-loaded table yields another never-loaded table
     if table.dataframe.is_none() {
-        return Ok(LTSeqTable::unloaded(Arc::clone(&table.session)));
+        return Ok(SeqFrameTable::unloaded(Arc::clone(&table.session)));
     }
 
     // 2. Get schema (required for transpilation)
@@ -70,10 +73,10 @@ fn filter_parsed(table: &LTSeqTable, py_expr: PyExpr) -> Result<LTSeqTable, Ltse
     let filtered_df = (**df)
         .clone()
         .filter(df_expr)
-        .map_err(|e| LtseqError::Runtime(format!("Filter execution failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Filter execution failed: {}", e)))?;
 
-    // 6. Return new LTSeqTable with filtered data (schema unchanged)
-    Ok(LTSeqTable::from_df_with_schema(
+    // 6. Return new SeqFrameTable with filtered data (schema unchanged)
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(&table.session),
         filtered_df,
         Arc::clone(schema),
@@ -93,9 +96,9 @@ fn filter_parsed(table: &LTSeqTable, py_expr: PyExpr) -> Result<LTSeqTable, Ltse
 /// A NaN key matches every NaN row, whatever its bits: `partition` lists one
 /// NaN key (contract §18), and `= NaN` compares a NaN bit for bit (#290).
 pub fn filter_key_row_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     key: ImportedStream,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     // The key's stream may run Python, so it is read on the thread's own
     // stack; the plan, which may hold deep expressions, is built on a
     // guarded one (#335).
@@ -105,17 +108,17 @@ pub fn filter_key_row_impl(
 
 /// [`filter_key_row_impl`] once the key is read.
 fn filter_on_key_row(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     key_schema: &ArrowSchema,
     batches: Vec<datafusion::arrow::record_batch::RecordBatch>,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
     let Some(row) = batches
         .iter()
         .find(|b| b.num_rows() > 0)
         .filter(|_| rows == 1)
     else {
-        return Err(LtseqError::Validation(format!(
+        return Err(SeqFrameError::Validation(format!(
             "a partition key is one row, got {rows}"
         )));
     };
@@ -135,16 +138,16 @@ fn filter_on_key_row(
             })
         })
         .collect::<datafusion::error::Result<Vec<_>>>()
-        .map_err(|e| LtseqError::with_context("Failed to read the partition key", e))?;
+        .map_err(|e| SeqFrameError::with_context("Failed to read the partition key", e))?;
     let predicate = conjunction(conditions)
-        .ok_or_else(|| LtseqError::Validation("a partition key has no columns".into()))?;
+        .ok_or_else(|| SeqFrameError::Validation("a partition key has no columns".into()))?;
 
     let filtered_df = (**table.require_df()?)
         .clone()
         .filter(predicate)
-        .map_err(|e| LtseqError::Runtime(format!("Partition filter failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Partition filter failed: {}", e)))?;
 
-    Ok(LTSeqTable::from_df_with_schema(
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(&table.session),
         filtered_df,
         Arc::clone(table.require_schema()?),
@@ -166,12 +169,15 @@ fn is_nan(value: &ScalarValue) -> bool {
 /// Helper function to select columns or derived expressions
 ///
 /// Args:
-///     table: Reference to LTSeqTable
+///     table: Reference to SeqFrameTable
 ///     exprs: List of serialized expression dicts (from Python)
-pub fn select_impl(table: &LTSeqTable, exprs: Vec<Bound<'_, PyDict>>) -> PyResult<LTSeqTable> {
+pub fn select_impl(
+    table: &SeqFrameTable,
+    exprs: Vec<Bound<'_, PyDict>>,
+) -> PyResult<SeqFrameTable> {
     // A never-loaded table yields another never-loaded table
     if table.dataframe.is_none() {
-        return Ok(LTSeqTable::unloaded(Arc::clone(&table.session)));
+        return Ok(SeqFrameTable::unloaded(Arc::clone(&table.session)));
     }
 
     // 1. Get schema
@@ -183,10 +189,10 @@ pub fn select_impl(table: &LTSeqTable, exprs: Vec<Bound<'_, PyDict>>) -> PyResul
 }
 
 fn select_parsed(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     schema: &ArrowSchema,
     py_exprs: Vec<PyExpr>,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     // Transpile, noting the columns that pass through unchanged
     let mut df_exprs = Vec::new();
     let mut passed = std::collections::HashSet::new();
@@ -223,10 +229,10 @@ fn select_parsed(
         &table.sort_specs,
         sort_specs.len(),
     )
-    .map_err(|e| LtseqError::Runtime(format!("Select execution failed: {}", e)))?;
+    .map_err(|e| SeqFrameError::Runtime(format!("Select execution failed: {}", e)))?;
 
-    // 5. Return new LTSeqTable with recomputed schema
-    Ok(LTSeqTable::from_df(
+    // 5. Return new SeqFrameTable with recomputed schema
+    Ok(SeqFrameTable::from_df(
         Arc::clone(&table.session),
         selected_df,
         sort_specs,
@@ -245,12 +251,12 @@ fn select_parsed(
 /// through `stack::planned` (#335).
 ///
 /// Args:
-///     table: Reference to LTSeqTable
+///     table: Reference to SeqFrameTable
 ///     mapping: old column name -> new column name
 pub fn rename_columns_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     mapping: &std::collections::HashMap<String, String>,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     use datafusion::logical_expr::ident;
 
     let schema = table.require_schema()?;
@@ -258,7 +264,7 @@ pub fn rename_columns_impl(
     // Validate all old names exist
     for old_name in mapping.keys() {
         if !schema.fields().iter().any(|f| f.name() == old_name) {
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "Column '{}' not found in schema",
                 old_name
             )));
@@ -282,7 +288,7 @@ pub fn rename_columns_impl(
     let renamed_df = (**df)
         .clone()
         .select(df_exprs)
-        .map_err(|e| LtseqError::Runtime(format!("Rename execution failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Rename execution failed: {}", e)))?;
 
     // Remap sort metadata to the new names (a rename preserves row order)
     let sort_specs: Vec<crate::SortSpec> = table
@@ -297,7 +303,7 @@ pub fn rename_columns_impl(
         })
         .collect();
 
-    Ok(LTSeqTable::from_df(
+    Ok(SeqFrameTable::from_df(
         Arc::clone(&table.session),
         renamed_df,
         sort_specs,
@@ -311,12 +317,12 @@ pub fn rename_columns_impl(
 /// Much faster than filtering and then taking the first row, especially for large tables.
 ///
 /// Args:
-///     table: Reference to LTSeqTable
+///     table: Reference to SeqFrameTable
 ///     expr_dict: Serialized filter expression
 pub fn search_first_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     expr_dict: &Bound<'_, PyDict>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     let schema = table.require_schema()?;
 
     // Deserialize the expression
@@ -325,10 +331,10 @@ pub fn search_first_impl(
 }
 
 fn search_first_parsed(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     schema: &ArrowSchema,
     py_expr: PyExpr,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     // Transpile to DataFusion Expr
     let df_expr = pyexpr_to_datafusion(py_expr, schema)?;
 
@@ -338,12 +344,12 @@ fn search_first_parsed(
     let result_df = table
         .ordered_df()?
         .filter(df_expr)
-        .map_err(|e| LtseqError::Runtime(format!("Filter failed: {}", e)))?
+        .map_err(|e| SeqFrameError::Runtime(format!("Filter failed: {}", e)))?
         .limit(0, Some(1))
-        .map_err(|e| LtseqError::Runtime(format!("Limit failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Limit failed: {}", e)))?;
 
-    // Return new LTSeqTable with recomputed schema
-    Ok(LTSeqTable::from_df(
+    // Return new SeqFrameTable with recomputed schema
+    Ok(SeqFrameTable::from_df(
         Arc::clone(&table.session),
         result_df,
         table.sort_specs.clone(),
@@ -371,20 +377,20 @@ fn search_first_parsed(
 /// order to number its rows in, so its slice stays a limit.
 ///
 /// Args:
-///     table: Reference to LTSeqTable
+///     table: Reference to SeqFrameTable
 ///     offset: First row to keep (0-based, validated in Python)
 ///     length: Number of rows to keep; None keeps the rest
 ///
 /// It clones and orders a plan that may hold deep expressions, so `lib.rs`
 /// runs it through `stack::planned` (#335).
 pub fn slice_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     offset: i64,
     length: Option<i64>,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     // A never-loaded table slices to another never-loaded table
     if table.dataframe.is_none() {
-        return Ok(LTSeqTable::unloaded(Arc::clone(&table.session)));
+        return Ok(SeqFrameTable::unloaded(Arc::clone(&table.session)));
     }
 
     // Plan building only. The rows are counted in table order, so the slice
@@ -397,12 +403,12 @@ pub fn slice_impl(
     } else {
         ordered.limit(skip, fetch)
     }
-    .map_err(|e| LtseqError::Runtime(format!("Slice execution failed: {}", e)))?;
+    .map_err(|e| SeqFrameError::Runtime(format!("Slice execution failed: {}", e)))?;
 
-    // Return new LTSeqTable with sliced data (schema unchanged).
+    // Return new SeqFrameTable with sliced data (schema unchanged).
     // Row subset preserves order → keep sort_specs; the raw file no
     // longer matches the row set → drop the Parquet fast-path token.
-    Ok(LTSeqTable::from_df_with_schema(
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(&table.session),
         sliced_df,
         Arc::clone(table.require_schema()?),
@@ -427,7 +433,7 @@ fn after_offset(
         .map(|f| f.name().as_str())
         .collect();
     let position = (0..)
-        .map(|i| format!("__ltseq_slice_pos_{i}"))
+        .map(|i| format!("__seqframe_slice_pos_{i}"))
         .find(|n| !names.contains(n.as_str()))
         .expect("an unbounded range has a free name");
     let columns: Vec<Expr> = df
@@ -453,25 +459,25 @@ fn after_offset(
 /// schema, and row order are unchanged, so sort metadata is carried over.
 ///
 /// Runs with the GIL released (`lib.rs::materialize` wraps it in
-/// `gil::detached`), so it takes no Python objects and returns `LtseqError`.
+/// `gil::detached`), so it takes no Python objects and returns `SeqFrameError`.
 ///
 /// Args:
-///     table: Reference to LTSeqTable
-pub fn materialize_impl(table: &LTSeqTable) -> Result<LTSeqTable, LtseqError> {
+///     table: Reference to SeqFrameTable
+pub fn materialize_impl(table: &SeqFrameTable) -> Result<SeqFrameTable, SeqFrameError> {
     // A never-loaded table has nothing to materialize
     if table.dataframe.is_none() {
-        return Ok(LTSeqTable::unloaded(Arc::clone(&table.session)));
+        return Ok(SeqFrameTable::unloaded(Arc::clone(&table.session)));
     }
 
     let schema = table.require_schema()?;
     let batches = crate::engine::RUNTIME
         .block_on(table.ordered_df()?.collect())
-        .map_err(|e| LtseqError::with_context("collect() materialization failed", e))?;
+        .map_err(|e| SeqFrameError::with_context("collect() materialization failed", e))?;
 
     // The data now lives in memory, so the snapshot drops source_parquet_path
     // and downstream ops scan it instead of re-reading the file. A 0-row plan
     // still materializes to a scannable zero-row table.
-    LTSeqTable::from_collected(
+    SeqFrameTable::from_collected(
         Arc::clone(&table.session),
         batches,
         Arc::clone(schema),

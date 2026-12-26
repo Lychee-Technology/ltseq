@@ -21,9 +21,9 @@
 3. 若多段并列最长，**全部保留**。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-px = LTSeq.from_rows([
+px = SeqFrame.from_rows([
     {"date": "d01", "close": 10.0},
     {"date": "d02", "close": 10.5},
     {"date": "d03", "close": 11.0},
@@ -110,7 +110,7 @@ spans.show()
 - `group_ordered` 按声明顺序把**连续相同** `is_up` 的行收进同一段；`agg` 把每
   段折叠成一行摘要：起点 `g.first().date`、终点 `g.last().date`、长度
   `g.count()`——三个聚合都是文档允许的"纯组聚合"。
-- 段表 `spans` 已经是普通 LTSeq，可以继续 filter / sort / derive——"先降维成
+- 段表 `spans` 已经是普通 SeqFrame，可以继续 filter / sort / derive——"先降维成
   段表，再做表级分析"是有序分组的收尾惯例。
 
 ## 第二步 · 并列最长的区间：rank 而不是 slice
@@ -119,7 +119,7 @@ spans.show()
 **同时留下两段**。
 
 ```python
-from ltseq import rank
+from seqframe import rank
 
 longest = (
     spans

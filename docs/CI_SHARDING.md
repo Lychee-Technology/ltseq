@@ -138,7 +138,7 @@ the tool and its tests. Every run was pinned to logical CPUs 3, 4, 9 and
 and ran alone on an otherwise idle machine, one after another, under
 `tools/xdist_bench.py run`, with
 
-    python -m pytest py-ltseq/tests/ -q -rs --durations=50 -p no:cacheprovider \
+    python -m pytest py-seqframe/tests/ -q -rs --durations=50 -p no:cacheprovider \
         -n 4 --dist worksteal --basetemp=… [-p pytest_shard --shards N --shard-index I \
         --shard-durations unsharded.xml --shard-manifest …] --junitxml=…
 

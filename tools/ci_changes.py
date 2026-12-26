@@ -52,12 +52,12 @@ RULES: list[tuple[str, str, str]] = [
     (
         "docs/proposals/v0.5/contract/**",
         FULL,
-        "read by py-ltseq/tests/literal_grid/test_contract.py (contract rows)",
+        "read by py-seqframe/tests/literal_grid/test_contract.py (contract rows)",
     ),
     (
         "docs/proposals/v0.5/review/impact-map.md",
         FULL,
-        "read by py-ltseq/tests/literal_grid/test_contract.py (impact-map items)",
+        "read by py-seqframe/tests/literal_grid/test_contract.py (impact-map items)",
     ),
     (
         "README.md",
@@ -86,7 +86,7 @@ RULES: list[tuple[str, str, str]] = [
     (".github/ISSUE_TEMPLATE/*", DOCS, "issue forms, read by GitHub's issue page only"),
     # Everything else runs everything; these are named only to say why.
     ("src/**", FULL, "Rust source"),
-    ("py-ltseq/**", FULL, "Python package, stubs and tests"),
+    ("py-seqframe/**", FULL, "Python package, stubs and tests"),
     ("Cargo.toml", FULL, "build and packaging"),
     ("pyproject.toml", FULL, "build, packaging and test configuration"),
     ("pyrightconfig.json", FULL, "type-check configuration"),

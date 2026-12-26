@@ -5,13 +5,13 @@ Python <-> Rust Arrow boundary benchmark (issue #143).
 Measures wall time and peak RSS growth of the data-transfer paths between
 pyarrow and the Rust kernel:
 
-- ``from_arrow``: pyarrow.Table -> LTSeq
-- ``to_arrow (memtable)``: LTSeq materialized in memory (``collect()``) ->
+- ``from_arrow``: pyarrow.Table -> SeqFrame
+- ``to_arrow (memtable)``: SeqFrame materialized in memory (``collect()``) ->
   pyarrow.Table (isolates the boundary cost: the collect only clones Arc'd batches)
-- ``to_arrow (parquet)``: LTSeq lazily reading Parquet -> pyarrow.Table
+- ``to_arrow (parquet)``: SeqFrame lazily reading Parquet -> pyarrow.Table
 - ``pa.table(t)``: the ``__arrow_c_stream__`` protocol (skipped when the
   installed build does not implement it)
-- ``cursor``: iterate ``LTSeq.scan_parquet`` batch by batch
+- ``cursor``: iterate ``SeqFrame.scan_parquet`` batch by batch
 
 Every measurement runs in a fresh subprocess so ``ru_maxrss`` is a per-operation
 high-water mark: ``peak_mb`` is the growth of the process's maximum RSS caused
@@ -37,7 +37,7 @@ import tempfile
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "py-ltseq"))
+sys.path.insert(0, str(Path(__file__).parent.parent / "py-seqframe"))
 
 OPS = ["from_arrow", "to_arrow_memtable", "to_arrow_parquet", "pa_table", "cursor"]
 
@@ -86,7 +86,7 @@ def _maxrss_mb() -> float:
 def run_worker(op: str, num_rows: int, parquet_path: str) -> dict:
     import pyarrow as pa
 
-    from ltseq import LTSeq
+    from seqframe import SeqFrame
 
     # --- setup (excluded from the measurement) ---
     result: dict = {"op": op, "rows": num_rows}
@@ -96,24 +96,24 @@ def run_worker(op: str, num_rows: int, parquet_path: str) -> dict:
         result["chunks"] = source["id"].num_chunks
 
         def action():
-            return LTSeq.from_arrow(source)
+            return SeqFrame.from_arrow(source)
 
     elif op == "to_arrow_memtable":
         # Materialize from Parquet rather than via from_arrow, so the setup's
         # high-water mark does not hide the export's own peak.
-        t = LTSeq.read_parquet(parquet_path).collect()
+        t = SeqFrame.read_parquet(parquet_path).collect()
 
         def action():
             return t.to_arrow()
 
     elif op == "to_arrow_parquet":
-        t = LTSeq.read_parquet(parquet_path)
+        t = SeqFrame.read_parquet(parquet_path)
 
         def action():
             return t.to_arrow()
 
     elif op == "pa_table":
-        t = LTSeq.read_parquet(parquet_path).collect()
+        t = SeqFrame.read_parquet(parquet_path).collect()
         if not hasattr(t, "__arrow_c_stream__"):
             result["skipped"] = "build has no __arrow_c_stream__"
             return result
@@ -125,7 +125,7 @@ def run_worker(op: str, num_rows: int, parquet_path: str) -> dict:
 
         def action():
             total = 0
-            for batch in LTSeq.scan_parquet(parquet_path):
+            for batch in SeqFrame.scan_parquet(parquet_path):
                 total += batch.num_rows
             return total
 

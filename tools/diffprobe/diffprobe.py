@@ -1,21 +1,21 @@
-"""Run the differential cases under several ltseq builds (#203).
+"""Run the differential cases under several seqframe builds (#203).
 
-Each build is an interpreter whose ltseq is the build to probe, usually a
+Each build is an interpreter whose seqframe is the build to probe, usually a
 worktree's ``.venv/bin/python`` after ``maturin develop``. Pass the
-worktree's ``py-ltseq`` directory as the build's root and the run stops
-if that interpreter imports ltseq from anywhere else.
+worktree's ``py-seqframe`` directory as the build's root and the run stops
+if that interpreter imports seqframe from anywhere else.
 
 Compare builds side by side:
 
     python tools/diffprobe/diffprobe.py compare \\
-        --build main=../main/.venv/bin/python@../main/py-ltseq \\
-        --build branch=.venv/bin/python@py-ltseq [--case composition] [--filter eq]
+        --build main=../main/.venv/bin/python@../main/py-seqframe \\
+        --build branch=.venv/bin/python@py-seqframe [--case composition] [--filter eq]
 
-Record a baseline for py-ltseq/tests/differential/test_differential.py
+Record a baseline for py-seqframe/tests/differential/test_differential.py
 (one build; ``--commit`` is stored in the file header):
 
     python tools/diffprobe/diffprobe.py record \\
-        --build main=../main/.venv/bin/python@../main/py-ltseq --commit 68d6114
+        --build main=../main/.venv/bin/python@../main/py-seqframe --commit 68d6114
 """
 
 import argparse
@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-HARNESS_DIR = REPO / "py-ltseq" / "tests" / "differential"
+HARNESS_DIR = REPO / "py-seqframe" / "tests" / "differential"
 WORKER = Path(__file__).with_name("worker.py")
 
 
@@ -46,9 +46,9 @@ def run(python, root, case_file, only):
     lines = proc.stdout.splitlines()
     if not lines:
         raise SystemExit(f"{python} produced no output for {case_file.name}:\n{proc.stderr[-2000:]}")
-    imported = json.loads(lines[0])["_ltseq"]
+    imported = json.loads(lines[0])["_seqframe"]
     if root and not os.path.abspath(imported).startswith(root + os.sep):
-        raise SystemExit(f"{python} imported ltseq from {imported}, not from {root}")
+        raise SystemExit(f"{python} imported seqframe from {imported}, not from {root}")
     records = [json.loads(line) for line in lines[1:]]
     if proc.returncode != 0:
         raise SystemExit(f"{python} failed on {case_file.name}:\n{proc.stderr[-2000:]}")

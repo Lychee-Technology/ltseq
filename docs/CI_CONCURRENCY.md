@@ -108,7 +108,7 @@ meaning; the cancelled runs now show up in each group's conclusion counts.
 
 ## Verification
 
-Checked locally, in `py-ltseq/tests/test_ci_concurrency.py`: the block is
+Checked locally, in `py-seqframe/tests/test_ci_concurrency.py`: the block is
 read from `ci.yml`, and its two expressions are evaluated for each kind of
 run above by a small evaluator of GitHub's expression syntax (loose `==`,
 operand-returning `&&` and `||`, null for a missing property). A model of
@@ -136,13 +136,13 @@ Runs of commits that carry the current block, on pull request #463 (`autoforge/4
 
 | Run | Attempt | Commit | Outcome | What it shows |
 | --- | --- | --- | --- | --- |
-| [#662](https://github.com/Lychee-Technology/ltseq/actions/runs/47547646086) | 1 | `e1e50d5` | success | The first run of the current block on the head. Its jobs used 162 Linux and 124 macOS runner minutes, each job rounded up to the minute. |
-| [#663](https://github.com/Lychee-Technology/ltseq/actions/runs/47583580671) | 1 | `242a888` | cancelled 23:40:09 | Cancelled while in progress by the push of `8a874e9` (run #664). Each job's annotation reads "Canceling since a higher priority waiting request for CI-pull_request-463 exists". All six of its checks show cancelled. |
-| [#664](https://github.com/Lychee-Technology/ltseq/actions/runs/47583639879) | 1 | `8a874e9` | cancelled 23:40:32 | Cancelled while in progress by the push of `f18ea49` (run #665). |
+| [#662](https://github.com/seqframe/seqframe/actions/runs/47547646086) | 1 | `e1e50d5` | success | The first run of the current block on the head. Its jobs used 162 Linux and 124 macOS runner minutes, each job rounded up to the minute. |
+| [#663](https://github.com/seqframe/seqframe/actions/runs/47583580671) | 1 | `242a888` | cancelled 23:40:09 | Cancelled while in progress by the push of `8a874e9` (run #664). Each job's annotation reads "Canceling since a higher priority waiting request for CI-pull_request-463 exists". All six of its checks show cancelled. |
+| [#664](https://github.com/seqframe/seqframe/actions/runs/47583639879) | 1 | `8a874e9` | cancelled 23:40:32 | Cancelled while in progress by the push of `f18ea49` (run #665). |
 | #664 | 2 | `8a874e9` | success 01:03:51 | Re-run, started at 23:41:27 while #665 was in progress. It did not wait, and it did not cancel #665. Its results replaced the cancelled attempt-1 checks under the same names. |
-| [#665](https://github.com/Lychee-Technology/ltseq/actions/runs/47583678280) | 1 | `f18ea49` | success 01:06:04 | Ran to completion. |
+| [#665](https://github.com/seqframe/seqframe/actions/runs/47583678280) | 1 | `f18ea49` | success 01:06:04 | Ran to completion. |
 | #665 | 2 | `f18ea49` | success 02:34:30 | Re-run, started at 01:06:28. The push of `e1e56bf` at 01:06:42 did not cancel it. |
-| [#666](https://github.com/Lychee-Technology/ltseq/actions/runs/47591354374) | 1 | `e1e56bf` | success 02:21:28 | Started 12 seconds after its push, while #665's re-run was in progress. |
+| [#666](https://github.com/seqframe/seqframe/actions/runs/47591354374) | 1 | `e1e56bf` | success 02:21:28 | Started 12 seconds after its push, while #665's re-run was in progress. |
 
 What the runs show. GitHub names a run's group only when the run is cancelled, in the annotation, so the group a re-run joined is inferred from its starting at once beside the pull request's own run in progress, not seen.
 

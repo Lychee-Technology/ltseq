@@ -97,7 +97,7 @@ jobs:
           wheels=(build/dist/*.whl)
           [ "${#wheels[@]}" -eq 1 ] || { echo "expected one wheel, got ${#wheels[@]}"; exit 1; }
           case "$(basename "${wheels[0]}")" in
-            ltseq-*-cp313-abi3-*.whl) ;;
+            seqframe-*-cp313-abi3-*.whl) ;;
             *) echo "not an abi3-py313 wheel: ${wheels[0]}"; exit 1 ;;
           esac
           shasum -a 256 "${wheels[0]}"
@@ -148,12 +148,12 @@ jobs:
       # install is the README's own Installation line, read from the README,
       # so the Quickstart runs with exactly the dependencies a reader is told
       # to install; it adds them from the index and leaves the installed
-      # ltseq alone. Nothing else is installed before the Quickstart runs.
+      # seqframe alone. Nothing else is installed before the Quickstart runs.
       - name: Install the wheel into a clean virtual environment
         run: |
           "${{ steps.python.outputs.python-path }}" -m venv "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/venv/bin/pip" install --no-index --no-deps --find-links dist ltseq
+          "$RUNNER_TEMP/venv/bin/pip" install --no-index --no-deps --find-links dist seqframe
           requirement="$("$RUNNER_TEMP/venv/bin/python" tools/quickstart_smoke.py --requirement README.md)"
           echo "README installs: $requirement"
           "$RUNNER_TEMP/venv/bin/pip" install --find-links dist "$requirement"
@@ -172,24 +172,24 @@ jobs:
           pip install "pytest>=9.1.1" "nbclient>=0.11.0" "nbformat>=5.11.1" "ipykernel>=7.4.0"
           python -c "import pytest, nbclient, nbformat, ipykernel"
 
-      # py-ltseq/tests is a package, so pytest puts py-ltseq/ on sys.path,
+      # py-seqframe/tests is a package, so pytest puts py-seqframe/ on sys.path,
       # where the checkout's sources would shadow the wheel; some tests also
       # read the package's sources by path. The checkout's package is
       # replaced by a link to the installed one, so every route leads to
       # the wheel's files and its release-built extension.
       - name: Point the checkout's package at the installed wheel
         run: |
-          installed="$(cd "$RUNNER_TEMP" && python -c 'import ltseq, os; print(os.path.dirname(ltseq.__file__))')"
-          rm -rf py-ltseq/ltseq
-          ln -s "$installed" py-ltseq/ltseq
+          installed="$(cd "$RUNNER_TEMP" && python -c 'import seqframe, os; print(os.path.dirname(seqframe.__file__))')"
+          rm -rf py-seqframe/seqframe
+          ln -s "$installed" py-seqframe/seqframe
           python - <<'EOF'
           import os, sys
-          sys.path.insert(0, "py-ltseq")
-          import ltseq, ltseq.ltseq_core
-          core = os.path.realpath(ltseq.ltseq_core.__file__)
+          sys.path.insert(0, "py-seqframe")
+          import seqframe, seqframe.seqframe_core
+          core = os.path.realpath(seqframe.seqframe_core.__file__)
           assert core.startswith(os.path.realpath(sys.prefix)), core
-          print(ltseq.__version__, core)
+          print(seqframe.__version__, core)
           EOF
 
       - name: Run tests
-        run: python -m pytest py-ltseq/tests/ -v -rs
+        run: python -m pytest py-seqframe/tests/ -v -rs

@@ -61,7 +61,7 @@ jobs:
         run: uv run --no-sync maturin develop --locked
 
       - name: Run tests
-        run: uv run --no-sync pytest py-ltseq/tests/ -n 4 --dist worksteal -v -rs --junitxml=pytest-results.xml
+        run: uv run --no-sync pytest py-seqframe/tests/ -n 4 --dist worksteal -v -rs --junitxml=pytest-results.xml
 
       - name: Upload the test report
         if: ${{ !cancelled() }}
@@ -128,7 +128,7 @@ jobs:
         run: uv run --no-sync maturin develop --locked
 
       - name: Import the package
-        run: uv run --no-sync python -c "import ltseq, ltseq.ltseq_core; print(ltseq.__file__)"
+        run: uv run --no-sync python -c "import seqframe, seqframe.seqframe_core; print(seqframe.__file__)"
 
       - name: Describe the runner's CPUs
         run: |
@@ -140,7 +140,7 @@ jobs:
       # names Linux, and no other test may skip only here. One worker per
       # core of macos-15 (3), as on Linux.
       - name: Run tests
-        run: uv run --no-sync pytest py-ltseq/tests/ -n 3 --dist worksteal -v -rs --durations=50 --junitxml=pytest-results.xml
+        run: uv run --no-sync pytest py-seqframe/tests/ -n 3 --dist worksteal -v -rs --durations=50 --junitxml=pytest-results.xml
 
       - name: Upload the test report
         if: ${{ !cancelled() }}

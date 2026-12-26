@@ -30,7 +30,7 @@
 ```python
 import random
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 rng = random.Random(42)
 price, closes = 100.0, []
@@ -40,9 +40,9 @@ for _ in range(60):
 
 dates = [f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}" for i in range(60)]
 
-LTSeq.from_dict({"date": dates, "close": closes}).write_csv("stock.csv")
+SeqFrame.from_dict({"date": dates, "close": closes}).write_csv("stock.csv")
 
-stock = LTSeq.read_csv("stock.csv")
+stock = SeqFrame.read_csv("stock.csv")
 stock.head(3).show()
 ```
 
@@ -102,7 +102,7 @@ indicators.select("date", "close", "ma_5", "ma_20", "ret", "vol_20").head(4).sho
 
 - `rolling(5).mean()` 的语义是 SQL 的 `ROWS BETWEEN 4 PRECEDING AND CURRENT ROW`：
   **部分帧**——序列头部不满 5 行时，按已有行数计算，而不是像 pandas
-  `min_periods=5` 那样给 NULL。这是 LTSeq 与 pandas 的行为差异点，做指标对齐时
+  `min_periods=5` 那样给 NULL。这是 SeqFrame 与 pandas 的行为差异点，做指标对齐时
   要留意。
 - `rolling` 支持的聚合：`mean / sum / min / max / count / std`。
 - `pct_change()` = `(x - x.shift(1)) / x.shift(1)`，首行是 NULL。所以 `vol_20` 从
@@ -112,7 +112,7 @@ indicators.select("date", "close", "ma_5", "ma_20", "ret", "vol_20").head(4).sho
 ## 第二步 · 状态标注与筛选
 
 ```python
-from ltseq import when
+from seqframe import when
 
 labeled = indicators.derive(
     ret_pct=lambda r: (r.ret * 100).round(2).fill_null(0.0),
@@ -159,15 +159,15 @@ labeled.filter(lambda r: r.vol_20 > 0.018).select(
 # 三种常见接法（任选其一）：
 #
 # 1) 本地 CSV：行情软件 / akshare / yfinance 导出后重命名列
-#    stock = LTSeq.read_csv("my_stock.csv")           # 列: date, close
+#    stock = SeqFrame.read_csv("my_stock.csv")           # 列: date, close
 #
 # 2) Parquet（大体量 + 保留日期类型）：
-#    stock = LTSeq.read_parquet("my_stock.parquet")
+#    stock = SeqFrame.read_parquet("my_stock.parquet")
 #
 # 3) pandas / polars / duckdb 现有管道直接桥接（Arrow 来源零拷贝；pandas 先转成 Arrow）：
-#    stock = LTSeq.from_pandas(df)
-#    stock = LTSeq.from_arrow(pa_table)
-#    stock = LTSeq.from_arrow(duckdb.sql("SELECT date, close FROM quotes"))
+#    stock = SeqFrame.from_pandas(df)
+#    stock = SeqFrame.from_arrow(pa_table)
+#    stock = SeqFrame.from_arrow(duckdb.sql("SELECT date, close FROM quotes"))
 #
 # 用其中一种代替生成示例数据的单元格，再重新运行第一步和第二步。
 ```

@@ -1,4 +1,4 @@
-# LTSeq User Model
+# SeqFrame User Model
 
 Related documents:
 
@@ -8,9 +8,9 @@ Related documents:
 - `docs/api.md`: API documentation entry point
 - `docs/LINKING_GUIDE.md`: focused linking guide
 
-## What LTSeq Is
+## What SeqFrame Is
 
-LTSeq is a Python data processing library for ordered data. It is built for workflows where row order carries meaning, rather than being a presentation detail.
+SeqFrame is a Python data processing library for ordered data. It is built for workflows where row order carries meaning, rather than being a presentation detail.
 
 Examples:
 
@@ -21,15 +21,15 @@ Examples:
 - nearest-in-time joins
 - lazy relationship navigation across tables
 
-LTSeq uses a Python API, but most execution happens in a Rust/DataFusion engine.
+SeqFrame uses a Python API, but most execution happens in a Rust/DataFusion engine.
 
 ---
 
-## What LTSeq Is Not
+## What SeqFrame Is Not
 
-LTSeq does not aim to be a drop-in clone of pandas or of generic SQL tables.
+SeqFrame does not aim to be a drop-in clone of pandas or of generic SQL tables.
 
-The difference: most dataframe systems assume tables are unordered unless you sort right before display. LTSeq treats order as an input to the computation.
+The difference: most dataframe systems assume tables are unordered unless you sort right before display. SeqFrame treats order as an input to the computation.
 
 That is why some APIs ask you to sort first, why sort metadata is tracked, and why certain operations fail when order is unknown.
 
@@ -44,7 +44,7 @@ Four ideas cover most of it.
 Most operations return a new object instead of modifying the original one.
 
 ```python
-t1 = LTSeq.read_csv("orders.csv")
+t1 = SeqFrame.read_csv("orders.csv")
 t2 = t1.filter(lambda r: r.amount > 100)
 ```
 
@@ -66,10 +66,10 @@ Execution typically happens when you call something like:
 
 ### 3. Order matters
 
-If an operation depends on row sequence, LTSeq expects you to establish that sequence explicitly.
+If an operation depends on row sequence, SeqFrame expects you to establish that sequence explicitly.
 
 ```python
-prices = LTSeq.read_csv("prices.csv").sort("timestamp")
+prices = SeqFrame.read_csv("prices.csv").sort("timestamp")
 result = prices.derive(prev=lambda r: r.price.shift(1))
 ```
 
@@ -87,14 +87,14 @@ the lambda is captured as an expression and executed by the Rust engine. `r` is 
 
 ---
 
-## The Typical LTSeq Workflow
+## The Typical SeqFrame Workflow
 
-Most LTSeq workflows follow a small number of recurring steps.
+Most SeqFrame workflows follow a small number of recurring steps.
 
 ### Step 1: Load data
 
 ```python
-t = LTSeq.read_csv("events.csv")
+t = SeqFrame.read_csv("events.csv")
 ```
 
 ### Step 2: Establish order if the workflow is sequence-sensitive
@@ -132,7 +132,7 @@ rows = t.to_dicts()
 
 ## Why Sort Is Explicit
 
-Many LTSeq users first encounter the library through an error like:
+Many SeqFrame users first encounter the library through an error like:
 
 ```text
 window function used without sort
@@ -140,7 +140,7 @@ window function used without sort
 
 That error is deliberate.
 
-Sequence operations such as `shift`, `diff`, `rolling`, and many ranking patterns are undefined without a known order. Rather than guessing, LTSeq makes the query state its ordering assumption. The results are then trustworthy, and the next person to read the query can see what it assumed.
+Sequence operations such as `shift`, `diff`, `rolling`, and many ranking patterns are undefined without a known order. Rather than guessing, SeqFrame makes the query state its ordering assumption. The results are then trustworthy, and the next person to read the query can see what it assumed.
 
 If a result depends on sequence, the sequence should appear in the code.
 
@@ -148,11 +148,11 @@ If a result depends on sequence, the sequence should appear in the code.
 
 ## Choosing the Right Object Type
 
-Most work starts with `LTSeq`, but other objects appear when the query enters a richer semantic context.
+Most work starts with `SeqFrame`, but other objects appear when the query enters a richer semantic context.
 
-### `LTSeq`
+### `SeqFrame`
 
-Use `LTSeq` for ordinary table transforms, joins, sequence expressions, and exports.
+Use `SeqFrame` for ordinary table transforms, joins, sequence expressions, and exports.
 
 ### `NestedTable`
 
@@ -180,7 +180,7 @@ Both build the same kind of lazy DataFusion join, and neither materializes until
 
 ### Join
 
-`join()` returns a plain `LTSeq` with Polars-style naming: only conflicting right-side columns get a suffix (`suffix="_right"`); non-conflicting columns keep their names.
+`join()` returns a plain `SeqFrame` with Polars-style naming: only conflicting right-side columns get a suffix (`suffix="_right"`); non-conflicting columns keep their names.
 
 Use it when:
 
@@ -197,13 +197,13 @@ Use it when:
 - you chain multiple hops and need unambiguous column names
 - you want a more relationship-oriented workflow
 
-Every transform on a `LinkedTable` runs on the joined plan and returns a plain `LTSeq`, so rows follow the join (unmatched rows and one-to-many fan-out are reflected). See the Linking Guide for details.
+Every transform on a `LinkedTable` runs on the joined plan and returns a plain `SeqFrame`, so rows follow the join (unmatched rows and one-to-many fan-out are reflected). See the Linking Guide for details.
 
 ---
 
 ## Grouping Model
 
-Traditional SQL grouping collapses rows. LTSeq has that style too, and it also keeps grouped sequential context.
+Traditional SQL grouping collapses rows. SeqFrame has that style too, and it also keeps grouped sequential context.
 
 With `group_ordered()`, the question is often not "what is the aggregate for this key?" but something about the rows inside each consecutive group: what they are, which one comes first or last in the run, or whether the group's internal sequence satisfies some condition.
 
@@ -229,9 +229,9 @@ The lambda should describe a computation in terms of columns and expressions. It
 
 ## Materialization Model
 
-LTSeq avoids materializing data accidentally during table-to-table workflows. For a user, that means chaining table operations stays efficient longer, and exporting to pandas or Arrow is an explicit boundary. `show()` is cheap enough for inspection, but it is still a terminal action.
+SeqFrame avoids materializing data accidentally during table-to-table workflows. For a user, that means chaining table operations stays efficient longer, and exporting to pandas or Arrow is an explicit boundary. `show()` is cheap enough for inspection, but it is still a terminal action.
 
-Calling `to_pandas()` or `collect()` asks LTSeq to leave the lazy query world and produce concrete data. That is often what you want, but it changes the cost model.
+Calling `to_pandas()` or `collect()` asks SeqFrame to leave the lazy query world and produce concrete data. That is often what you want, but it changes the cost model.
 
 ---
 
@@ -257,7 +257,7 @@ Use:
 
 ### For large pipelines
 
-Prefer staying in LTSeq until the end of the workflow. Delay `to_pandas()` and `collect()` until you truly need interoperability or final output.
+Prefer staying in SeqFrame until the end of the workflow. Delay `to_pandas()` and `collect()` until you truly need interoperability or final output.
 
 ---
 
@@ -281,7 +281,7 @@ They build the same kind of lazy DataFusion join, and neither materializes until
 
 ### Assuming all grouping means immediate aggregation
 
-In LTSeq, some grouping workflows preserve row context on purpose.
+In SeqFrame, some grouping workflows preserve row context on purpose.
 
 ---
 
@@ -299,4 +299,4 @@ Use these as default habits:
 
 ## One-Sentence Summary
 
-LTSeq is a lazy, immutable, sequence-aware query system: Python describes the work, Rust executes it.
+SeqFrame is a lazy, immutable, sequence-aware query system: Python describes the work, Rust executes it.

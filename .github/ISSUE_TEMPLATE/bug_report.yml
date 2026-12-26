@@ -5,14 +5,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for trying LTSeq. A report we can reproduce gets fixed; each field below is something we need to reproduce yours.
+        Thanks for trying SeqFrame. A report we can reproduce gets fixed; each field below is something we need to reproduce yours.
 
         **Security vulnerabilities do not go here.** Report them privately through the [advisory form](https://github.com/seqframe/seqframe/security/advisories/new) (see `SECURITY.md`). Questions and ideas go to [Discussions](https://github.com/seqframe/seqframe/discussions).
   - type: input
     id: version
     attributes:
-      label: LTSeq version
-      description: 'The output of `python -c "import ltseq; print(ltseq.__version__)"`. For a source build, also give the commit (`git rev-parse HEAD`).'
+      label: SeqFrame version
+      description: 'The output of `python -c "import seqframe; print(seqframe.__version__)"`. For a source build, also give the commit (`git rev-parse HEAD`).'
       placeholder: "0.1.0"
     validations:
       required: true

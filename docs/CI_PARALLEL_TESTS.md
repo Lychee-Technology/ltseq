@@ -110,7 +110,7 @@ with `taskset` to four logical CPUs, and two runs went at once, one per
 Python version, on disjoint CPU sets: 3, 4, 9, 10 for Python 3.13.18 and
 1, 5, 8, 11 for 3.14.10. Each command was
 
-    pytest py-ltseq/tests/ -v -rs --durations=50 -p no:cacheprovider --basetemp=… [-n N --dist …] --junitxml=…
+    pytest py-seqframe/tests/ -v -rs --durations=50 -p no:cacheprovider --basetemp=… [-n N --dist …] --junitxml=…
 
 The serial runs were taken at commit `867b1b4` and the others at
 `74ea066`, whose only addition to the suite is the three tests of

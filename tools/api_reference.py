@@ -7,7 +7,7 @@ Two pages under ``docs/reference/`` are generated, never edited by hand:
 
 - ``api.md``, the reference for the package that is installed. Its names,
   signatures, defaults and one-line descriptions come from the imported
-  ``ltseq`` (runtime introspection and docstrings). Which classes and
+  ``seqframe`` (runtime introspection and docstrings). Which classes and
   namespaces are public, the internal names left out, the names reached only
   through the expression catch-all, the names removed since the v0.5 review
   baseline and the deliberate stub mismatches come from ``api.toml``, which a
@@ -22,7 +22,7 @@ Two pages under ``docs/reference/`` are generated, never edited by hand:
 ``docs/reference/limitations.md`` is written by hand; the test checks its
 structure, links and examples.
 
-The generator imports whichever ``ltseq`` is on ``sys.path``: the checkout's
+The generator imports whichever ``seqframe`` is on ``sys.path``: the checkout's
 built package in CI, the installed wheel in the release workflow. The version
 on the page is that distribution's, from its metadata, and the generator fails
 when it is not the version the checkout's ``pyproject.toml`` states. It uses the
@@ -114,7 +114,7 @@ SECTION_REF = re.compile(r"\[(§[^\]]+)\]")
 def _base_name(span: str) -> str:
     """The span with its argument lists dropped.
 
-    `LTSeq.read_csv(path, has_header=True)` -> `LTSeq.read_csv`,
+    `SeqFrame.read_csv(path, has_header=True)` -> `SeqFrame.read_csv`,
     `rolling(n).sum()` -> `rolling.sum`.
     """
     previous = None
@@ -155,7 +155,7 @@ def find_row(rows: list[InventoryRow], patterns: list[str], name: str) -> Invent
     """The first row naming `name` under one of a namespace's patterns.
 
     A pattern is ``TEMPLATE`` or ``SECTION::TEMPLATE``, where the template
-    holds ``{name}``, e.g. ``LTSeq.{name}`` or ``Ordered grouping::g.{name}``.
+    holds ``{name}``, e.g. ``SeqFrame.{name}`` or ``Ordered grouping::g.{name}``.
     """
     for pattern in patterns:
         section, _, template = pattern.rpartition("::")
@@ -335,7 +335,7 @@ def stub_member(stubs: dict[str, StubModule], klass: StubClass, name: str) -> St
 
 
 def resolve(path: str):
-    """`ltseq.core:LTSeq` -> the object."""
+    """`seqframe.core:SeqFrame` -> the object."""
     module_name, _, attr = path.partition(":")
     obj = importlib.import_module(module_name)
     for part in filter(None, attr.split(".")):
@@ -344,7 +344,7 @@ def resolve(path: str):
 
 
 def _defined_in_package(klass: type) -> bool:
-    return klass.__module__.split(".")[0] == "ltseq"
+    return klass.__module__.split(".")[0] == "seqframe"
 
 
 def class_members(cls: type) -> dict[str, tuple[Kind, object]]:
@@ -666,7 +666,7 @@ def _describe(params: list[tuple[str, inspect._ParameterKind, bool]]) -> str:
 
 @dataclass(frozen=True)
 class Mismatch:
-    member: str  # e.g. "LTSeq.sort", "ltseq.gcd"
+    member: str  # e.g. "SeqFrame.sort", "seqframe.gcd"
     kind: str  # "signature", "default", "overload", "kind", "missing-in-stub", "stub-only", "no-stub-class",
     # "constructor", "stub-export", "runtime-export"
     detail: str
@@ -805,10 +805,10 @@ def compare_exports(qualname: str, module: object, stub: StubModule) -> list[Mis
 # --------------------------------------------------------------------------
 # The native extension's stub (#146)
 #
-# `ltseq_core` is internal, so it is not on the page and may record no
+# `seqframe_core` is internal, so it is not on the page and may record no
 # exception: its stub states exactly what PyO3 built.
 
-NATIVE_MODULE = "ltseq.ltseq_core"
+NATIVE_MODULE = "seqframe.seqframe_core"
 
 
 def _is_dunder(name: str) -> bool:
@@ -917,7 +917,7 @@ def compare_native_class(qualname: str, cls: type, stub: StubClass) -> list[Mism
 
 
 def native_mismatches(stubs: dict[str, StubModule]) -> list[Mismatch]:
-    """Every difference between the built extension and ``ltseq_core.pyi``."""
+    """Every difference between the built extension and ``seqframe_core.pyi``."""
     module = importlib.import_module(NATIVE_MODULE)
     stub = stubs[NATIVE_MODULE]
     runtime = {name: obj for name, obj in vars(module).items() if not _is_dunder(name)}
@@ -994,14 +994,14 @@ def checkout_version() -> str:
 def _provides(dist: importlib.metadata.Distribution, module_file: Path) -> bool:
     """Whether ``dist`` installed the package whose ``__init__.py`` is ``module_file``.
 
-    A wheel's RECORD lists ``ltseq/__init__.py``; an editable install
+    A wheel's RECORD lists ``seqframe/__init__.py``; an editable install
     (``maturin develop``) lists a ``.pth`` file naming the directory the
     package is imported from. Paths are compared resolved, so a link to the
     installed package (the release workflow's) counts as that package.
     """
     target = module_file.resolve()
     for file in dist.files or []:
-        if str(file) == "ltseq/__init__.py":
+        if str(file) == "seqframe/__init__.py":
             if Path(dist.locate_file(file)).resolve() == target:
                 return True
         elif file.suffix == ".pth":
@@ -1011,25 +1011,25 @@ def _provides(dist: importlib.metadata.Distribution, module_file: Path) -> bool:
             for line in pth.read_text(encoding="utf-8").splitlines():
                 line = line.strip()
                 if line and not line.startswith(("#", "import ")) and (
-                    (pth.parent / line / "ltseq" / "__init__.py").resolve() == target
+                    (pth.parent / line / "seqframe" / "__init__.py").resolve() == target
                 ):
                     return True
     return False
 
 
 def installed_version(module_file: Path, path: list[str] | None = None) -> str:
-    """The version in the metadata of the distribution that installed the imported ``ltseq``.
+    """The version in the metadata of the distribution that installed the imported ``seqframe``.
 
-    ``module_file`` is the imported ``ltseq/__init__.py``; ``path`` is where
+    ``module_file`` is the imported ``seqframe/__init__.py``; ``path`` is where
     to look for distributions (``sys.path`` by default). Fails when no
     distribution, or more than one version, provides that file: a source
     tree put on ``sys.path`` has no version to state.
     """
-    found = importlib.metadata.distributions(name="ltseq", **({} if path is None else {"path": path}))
+    found = importlib.metadata.distributions(name="seqframe", **({} if path is None else {"path": path}))
     versions = sorted({dist.version for dist in found if _provides(dist, module_file)})
     if len(versions) != 1:
         what = "no installed distribution" if not versions else f"distributions of versions {', '.join(versions)}"
-        raise SystemExit(f"the imported ltseq ({module_file}) comes from {what}; install it (maturin develop, "
+        raise SystemExit(f"the imported seqframe ({module_file}) comes from {what}; install it (maturin develop, "
                          "or the wheel) before generating or checking the reference")
     return versions[0]
 
@@ -1043,7 +1043,7 @@ def package_version(module_file: Path, path: list[str] | None = None) -> str:
     """
     installed, checkout = installed_version(module_file, path), checkout_version()
     if installed != checkout:
-        raise SystemExit(f"the imported ltseq ({module_file}) is version {installed}, the checkout's "
+        raise SystemExit(f"the imported seqframe ({module_file}) is version {installed}, the checkout's "
                          f"pyproject.toml states {checkout}; generate and check the reference with this "
                          "commit's package installed")
     return installed
@@ -1085,13 +1085,13 @@ def _stub_only(stubs: dict[str, StubModule], klass: StubClass, qualprefix: str, 
 
 
 def resolve_v05_name(name: str) -> object | None:
-    """The installed object a v0.5 name such as `LTSeq.to_batches` or `lit` denotes, if any."""
-    import ltseq
+    """The installed object a v0.5 name such as `SeqFrame.to_batches` or `lit` denotes, if any."""
+    import seqframe
 
     parts = name.split(".")
-    if parts[0] == "ltseq":
+    if parts[0] == "seqframe":
         parts = parts[1:]
-    obj: object = ltseq
+    obj: object = seqframe
     for part in parts:
         if not re.fullmatch(r"\w+", part) or not hasattr(obj, part):
             return None
@@ -1101,9 +1101,9 @@ def resolve_v05_name(name: str) -> object | None:
 
 def build(config: dict | None = None) -> Model:
     config = load_config() if config is None else config
-    import ltseq
+    import seqframe
 
-    package_dir = Path(ltseq.__file__).resolve().parent
+    package_dir = Path(seqframe.__file__).resolve().parent
     stubs = load_stubs(package_dir)
     rows = inventory_rows()
     notes = {n["member"]: n["note"] for n in config.get("note", [])}
@@ -1274,7 +1274,7 @@ def unaccounted(model: Model, rows: list[InventoryRow], config: dict) -> list[st
         verdicts = [_accounted(full, listed, namespace_ids, removed | ignored | excluded, every_name)
                     for full in row.names]
         # A row is accounted for when one of its spellings is (`len(t)` /
-        # `LTSeq.__len__`); it is missing when none is and one names a member
+        # `SeqFrame.__len__`); it is missing when none is and one names a member
         # of a namespace this page lists.
         if not any(v is True for v in verdicts) and any(v is False for v in verdicts):
             missing.append(f"{row.section}: {row.cell}")
@@ -1297,7 +1297,7 @@ def _escape_cell(text: str) -> str:
 
 
 def _successor(final: str) -> str:
-    """The v0.5 name a Final API cell gives, e.g. `LTSeq.to_batches`, or ""."""
+    """The v0.5 name a Final API cell gives, e.g. `SeqFrame.to_batches`, or ""."""
     spans = CODE_SPAN.findall(final)
     return _base_name(spans[0]) if spans else ""
 
@@ -1305,8 +1305,8 @@ def _successor(final: str) -> str:
 # How the inventory's v0.5 spellings name the namespaces of this page: a v0.5
 # `Expr.x` is any expression's `x`, so a column's or a call's counts.
 OWNERS = {
-    "": ("ltseq", "ltseq.expr"),
-    "ltseq": ("ltseq", "ltseq.expr"),
+    "": ("seqframe", "seqframe.expr"),
+    "seqframe": ("seqframe", "seqframe.expr"),
     "Expr": ("Expr", "ColumnExpr", "CallExpr"),
     "StrNamespace": ("StringAccessor",),
     "DtNamespace": ("TemporalAccessor",),
@@ -1318,9 +1318,9 @@ def available(model: Model, spelling: str) -> bool | None:
     """Whether a v0.5 spelling can be called in this package as v0.5 spells it.
 
     True or False when this page lists the owner's namespace, None when it
-    cannot tell. `LTSeq.to_batches()` is False (no such method), `Expr.mean()`
+    cannot tell. `SeqFrame.to_batches()` is False (no such method), `Expr.mean()`
     True (a column's catch-all accepts it), `Expr.mean(where=)` False unless
-    the listed signature has `where`, `LTSeq.update(pos, ...)` None (the
+    the listed signature has `where`, `SeqFrame.update(pos, ...)` None (the
     method exists, but whether it takes a position is not something a name
     shows), `g.col.mean()` None (no namespace here is `g.col`). A name
     `api.toml` marks not callable (it raises) is False.
@@ -1333,8 +1333,8 @@ def available(model: Model, spelling: str) -> bool | None:
     owner, _, member = name.rpartition(".")
     if owner == "" and name.startswith("."):
         owner, member = "ColumnExpr", name[1:]
-    if owner.startswith("ltseq."):
-        return False  # a module the package does not have, such as ltseq.typing
+    if owner.startswith("seqframe."):
+        return False  # a module the package does not have, such as seqframe.typing
     ids = OWNERS.get(owner, (owner,))
     if not any(ns.id in ids for ns in model.namespaces):
         return None
@@ -1359,7 +1359,7 @@ def available(model: Model, spelling: str) -> bool | None:
 
 def planned_status(model: Model, final: str) -> bool | None:
     """Whether a v0.5 addition is in this package: checked only for a lone
-    spelling (`LTSeq.to_batches()`, `distinct(keep=)`) or a keyword on named
+    spelling (`SeqFrame.to_batches()`, `distinct(keep=)`) or a keyword on named
     methods (`nulls_last=` on `sort` and `over`); prose is not checked."""
     rest = re.sub(r"\s*\(§[^)]*\)\s*$", "", final).strip()
     if re.fullmatch(r"`[^`]+`", rest):
@@ -1376,7 +1376,7 @@ def lifecycle(name: str, row: InventoryRow | None, model: Model) -> str:
     """The lifecycle label of a member, from its inventory row.
 
     A REDESIGN whose v0.5 spelling has another name (`except_` ->
-    `LTSeq.difference()`) removes the current name, so it is labelled a
+    `SeqFrame.difference()`) removes the current name, so it is labelled a
     planned removal like a RENAME. A successor of the form `Owner.name` or
     `name` is marked as in this package or not, so that nobody takes a v0.5
     spelling for something they can call today.
@@ -1409,10 +1409,10 @@ def render_api(model: Model) -> str:
     w = out.append
     w(GENERATED.format(sources="docs/reference/api.toml, the installed package and the v0.5 inventory"))
     w("")
-    w("# LTSeq installed-API reference")
+    w("# SeqFrame installed-API reference")
     w("")
     w(f"**Package version {model.version}, built from this commit.** This page lists the public API of the "
-      "`ltseq` package as it is installed, not the v0.5 target. For a released version, read this page at that "
+      "`seqframe` package as it is installed, not the v0.5 target. For a released version, read this page at that "
       "release's tag. The [v0.5 API contract](../proposals/v0.5/README.md) is the target and is not implemented; "
       "the [pre-v0.5 archive](../archive/pre-v0.5-api.md) is history. The [support matrix](support.md) and the "
       "[known limitations](limitations.md) go with this page.")
@@ -1564,7 +1564,7 @@ def render_support(data: dict | None = None) -> str:
     w = out.append
     w(GENERATED.format(sources="docs/reference/support.toml"))
     w("")
-    w("# LTSeq support matrix")
+    w("# SeqFrame support matrix")
     w("")
     w(data["intro"].strip())
     w("")

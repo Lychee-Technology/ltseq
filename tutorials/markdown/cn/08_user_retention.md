@@ -21,7 +21,7 @@
 3. 对任意指定日，列出留存用户与**流失用户**（活跃过但次日没来）。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 daily = {
     "D1": ["u1", "u2", "u3", "u4"],
@@ -33,7 +33,7 @@ daily = {
     "D7": ["u2", "u3", "u7"],
 }
 rows = [{"user": u, "date": d} for d, users in daily.items() for u in users]
-logins = LTSeq.from_rows(rows).sort("date", "user")
+logins = SeqFrame.from_rows(rows).sort("date", "user")
 print(len(logins), "条登录记录")
 ```
 
@@ -69,7 +69,7 @@ dau.sort("date").show()
 
 ## 第二步 · 次日留存：逐日做交集
 
-留存 = 两天活跃集合的**交**。LTSeq 的 `intersect(other, on=键)` 直接表达：
+留存 = 两天活跃集合的**交**。SeqFrame 的 `intersect(other, on=键)` 直接表达：
 
 ```python
 days = sorted(daily.keys())
@@ -87,7 +87,7 @@ for d_prev, d_next in zip(days, days[1:]):
         "rate":     round(len(kept) / len(prev_u), 3),
     })
 
-LTSeq.from_rows(retention).show()
+SeqFrame.from_rows(retention).show()
 ```
 
 > **预期输出**
@@ -111,7 +111,7 @@ LTSeq.from_rows(retention).show()
   `on` 不传时按全列去重比较。
 - 循环里每天两个 filter 都是**独立的惰性计划**，天天全量扫会有放大——日常分析
   量级没问题；超大表建议一次自连接 + 条件聚合（见延伸）。
-- `len(kept)` 即 `kept.count()`：LTSeq 实现了 `__len__`。
+- `len(kept)` 即 `kept.count()`：SeqFrame 实现了 `__len__`。
 - D6 的 active 显示的是 D5（前一日）的活跃数 2，rate = 1/2——注意表里 `date`
   指的是**留存观察日**。
 
@@ -166,7 +166,7 @@ d6.anti_join(d7, on=lambda a, b: a.user == b.user).sort("user").show()
 2. **三兄弟分工**：`intersect` 求比率、`semi_join` 取留存名单、`anti_join` 取
    流失名单——记住"集合去重还是逐行过滤"就不会用混。
 3. **循环 + 惰性**：Python 循环里每次构建新计划是清晰的路子；性能敏感时改写成
-   一次连接 + 聚合，两种风格 LTSeq 都支持。
+   一次连接 + 聚合，两种风格 SeqFrame 都支持。
 4. **`sort` 的位置**：本案例排序只为展示稳定（分组聚合和 join 的结果没有确定
    行序，所以展示前再排一次）；集合运算本身不依赖顺序——知道
    哪些算子吃顺序、哪些不吃，是序列思维的一部分。

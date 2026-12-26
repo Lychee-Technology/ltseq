@@ -1,4 +1,4 @@
-//! Join operations for LTSeqTable
+//! Join operations for SeqFrameTable
 //!
 //! Provides cross-table join functionality with automatic schema conflict handling.
 //!
@@ -19,14 +19,14 @@
 //! - Semi: Returns left rows where keys exist in right table
 //! - Anti: Returns left rows where keys do NOT exist in right table
 
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::ops::common::{
     build_prefixed_join_schema, build_suffixed_join_schema, join_on_columns, right_rename_map,
     JoinType,
 };
 use crate::transpiler::narrow_decimals;
 use crate::types::{dict_to_py_expr, PyExpr};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::datatypes::{DataType, Schema as ArrowSchema};
 use datafusion::common::Column;
 use datafusion::logical_expr::col;
@@ -55,7 +55,7 @@ fn is_string_type(dt: &DataType) -> bool {
 fn extract_join_key_columns(
     left_expr: &PyExpr,
     right_expr: &PyExpr,
-) -> Result<(Vec<String>, Vec<String>), LtseqError> {
+) -> Result<(Vec<String>, Vec<String>), SeqFrameError> {
     // Handle simple case: single column on each side
     if let (PyExpr::Column(left_name), PyExpr::Column(right_name)) = (left_expr, right_expr) {
         return Ok((vec![left_name.clone()], vec![right_name.clone()]));
@@ -74,7 +74,7 @@ fn extract_join_key_columns(
         }
     }
 
-    Err(LtseqError::Validation(
+    Err(SeqFrameError::Validation(
         "Join keys must be either simple columns or matching And-expressions".into(),
     ))
 }
@@ -84,7 +84,7 @@ fn extract_cols_from_and(
     expr: &PyExpr,
     left_cols: &mut Vec<String>,
     right_cols: &mut Vec<String>,
-) -> Result<(), LtseqError> {
+) -> Result<(), SeqFrameError> {
     match expr {
         PyExpr::BinOp { op, left, right } => {
             match op.as_str() {
@@ -99,7 +99,7 @@ fn extract_cols_from_and(
                     if let PyExpr::Column(left_name) = left.as_ref() {
                         left_cols.push(left_name.clone());
                     } else {
-                        return Err(LtseqError::Validation(
+                        return Err(SeqFrameError::Validation(
                             "Left side of join equality must be a column reference".into(),
                         ));
                     }
@@ -107,19 +107,19 @@ fn extract_cols_from_and(
                     if let PyExpr::Column(right_name) = right.as_ref() {
                         right_cols.push(right_name.clone());
                     } else {
-                        return Err(LtseqError::Validation(
+                        return Err(SeqFrameError::Validation(
                             "Right side of join equality must be a column reference".into(),
                         ));
                     }
                     Ok(())
                 }
-                other => Err(LtseqError::Validation(format!(
+                other => Err(SeqFrameError::Validation(format!(
                     "Unsupported operator in join condition: {}. Expected 'And' or 'Eq'",
                     other
                 ))),
             }
         }
-        _ => Err(LtseqError::Validation(
+        _ => Err(SeqFrameError::Validation(
             "Expected And or Eq expression in composite join".into(),
         )),
     }
@@ -143,12 +143,12 @@ fn validate_join_keys(
     right_key_expr: PyExpr,
     schema_left: &ArrowSchema,
     schema_right: &ArrowSchema,
-) -> Result<(Vec<String>, Vec<String>), LtseqError> {
+) -> Result<(Vec<String>, Vec<String>), SeqFrameError> {
     let (left_col_names, right_col_names) =
         extract_join_key_columns(&left_key_expr, &right_key_expr)?;
 
     if left_col_names.is_empty() || right_col_names.is_empty() {
-        return Err(LtseqError::Validation(
+        return Err(SeqFrameError::Validation(
             "No join keys found in expressions".into(),
         ));
     }
@@ -156,7 +156,7 @@ fn validate_join_keys(
     // Validate left columns exist
     for left_col in &left_col_names {
         if !schema_left.fields().iter().any(|f| f.name() == left_col) {
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "Column '{}' not found in left table",
                 left_col
             )));
@@ -166,7 +166,7 @@ fn validate_join_keys(
     // Validate right columns exist
     for right_col in &right_col_names {
         if !schema_right.fields().iter().any(|f| f.name() == right_col) {
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "Column '{}' not found in right table",
                 right_col
             )));
@@ -182,12 +182,12 @@ fn key_types(
     left_cols: &[String],
     right_schema: &ArrowSchema,
     right_cols: &[String],
-) -> Result<Vec<(DataType, DataType)>, LtseqError> {
+) -> Result<Vec<(DataType, DataType)>, SeqFrameError> {
     let type_of = |schema: &ArrowSchema, name: &str, side: &str| {
         schema
             .field_with_name(name)
             .map(|f| f.data_type().clone())
-            .map_err(|e| LtseqError::Runtime(format!("{side} join key '{name}' not found: {e}")))
+            .map_err(|e| SeqFrameError::Runtime(format!("{side} join key '{name}' not found: {e}")))
     };
     left_cols
         .iter()
@@ -246,7 +246,7 @@ fn join_on_keys(
     left_cols: &[String],
     right_cols: &[String],
     key_types: &[(DataType, DataType)],
-) -> Result<DataFrame, LtseqError> {
+) -> Result<DataFrame, SeqFrameError> {
     let keys = left_cols
         .iter()
         .zip(right_cols)
@@ -267,7 +267,7 @@ fn join_on_keys(
             &right_cols.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
         ),
     }
-    .map_err(|e| LtseqError::Runtime(format!("Native join failed: {}", e)))
+    .map_err(|e| SeqFrameError::Runtime(format!("Native join failed: {}", e)))
 }
 
 /// The right table of a suffixed join, its colliding columns renamed.
@@ -289,7 +289,7 @@ fn rename_right_df_for_join(
     right_schema: &ArrowSchema,
     suffix: &str,
     right_key_cols: &[String],
-) -> Result<RenamedRight, LtseqError> {
+) -> Result<RenamedRight, SeqFrameError> {
     let rename_map = right_rename_map(left_schema, right_schema, suffix)?;
 
     let select_exprs: Vec<Expr> = rename_map
@@ -316,7 +316,7 @@ fn rename_right_df_for_join(
 
     let renamed_df = df
         .select(select_exprs)
-        .map_err(|e| LtseqError::Runtime(format!("Failed to rename right columns: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to rename right columns: {}", e)))?;
 
     Ok(RenamedRight {
         df: renamed_df,
@@ -325,7 +325,7 @@ fn rename_right_df_for_join(
     })
 }
 
-/// Build result LTSeqTable from a DataFrame.
+/// Build result SeqFrameTable from a DataFrame.
 ///
 /// Regular joins merge rows from two sources, so neither input's sort
 /// metadata describes the result (pass empty). Semi/anti joins are row
@@ -336,8 +336,8 @@ fn build_result_table_from_df(
     result_df: DataFrame,
     expected_schema: Arc<ArrowSchema>,
     sort_specs: Vec<crate::SortSpec>,
-) -> Result<LTSeqTable, LtseqError> {
-    Ok(LTSeqTable::from_df_with_schema(
+) -> Result<SeqFrameTable, SeqFrameError> {
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(session),
         result_df,
         expected_schema,
@@ -352,18 +352,19 @@ fn build_result_table_from_df(
 
 /// Perform cross-table join with automatic schema conflict handling
 pub fn join_impl(
-    table: &LTSeqTable,
-    other: &LTSeqTable,
+    table: &SeqFrameTable,
+    other: &SeqFrameTable,
     left_key_expr_dict: &Bound<'_, PyDict>,
     right_key_expr_dict: &Bound<'_, PyDict>,
     join_type_str: &str,
     suffix: &str,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     // The checks that read no expression come first, as they did.
     table.require_df_and_schema()?;
     other.require_df_and_schema()?;
-    JoinType::from_str(join_type_str)
-        .ok_or_else(|| LtseqError::Validation(format!("Unknown join type: {}", join_type_str)))?;
+    JoinType::from_str(join_type_str).ok_or_else(|| {
+        SeqFrameError::Validation(format!("Unknown join type: {}", join_type_str))
+    })?;
     let keys = parse_join_keys(left_key_expr_dict, right_key_expr_dict)?;
     // Cloning, joining and dropping a plan recurse through its expressions,
     // which may be deep (#335).
@@ -372,18 +373,19 @@ pub fn join_impl(
 
 /// [`join_impl`] once its keys are deserialized.
 fn join_parsed(
-    table: &LTSeqTable,
-    other: &LTSeqTable,
+    table: &SeqFrameTable,
+    other: &SeqFrameTable,
     (left_key_expr, right_key_expr): (PyExpr, PyExpr),
     join_type_str: &str,
     suffix: &str,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let (df_left, stored_schema_left) = table.require_df_and_schema()?;
     let (df_right, stored_schema_right) = other.require_df_and_schema()?;
 
     // Parse join type
-    let join_type = JoinType::from_str(join_type_str)
-        .ok_or_else(|| LtseqError::Validation(format!("Unknown join type: {}", join_type_str)))?;
+    let join_type = JoinType::from_str(join_type_str).ok_or_else(|| {
+        SeqFrameError::Validation(format!("Unknown join type: {}", join_type_str))
+    })?;
 
     // Validate join keys
     let (left_col_names, right_col_names) = validate_join_keys(
@@ -454,7 +456,7 @@ fn join_parsed(
     }
     let result_df = joined_df
         .select(proj)
-        .map_err(|e| LtseqError::Runtime(format!("Failed to project join result: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to project join result: {}", e)))?;
 
     let expected_schema =
         build_suffixed_join_schema(stored_schema_left, stored_schema_right, suffix, &drop_right)?;
@@ -469,25 +471,26 @@ fn join_parsed(
 /// as `alias_col`. Kept separate so `link()`'s naming contract is stable while
 /// `join()` follows Polars semantics.
 pub fn join_prefixed_impl(
-    table: &LTSeqTable,
-    other: &LTSeqTable,
+    table: &SeqFrameTable,
+    other: &SeqFrameTable,
     left_key_expr_dict: &Bound<'_, PyDict>,
     right_key_expr_dict: &Bound<'_, PyDict>,
     join_type_str: &str,
     alias: &str,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     // The checks that read no expression come first, as they did.
     table.require_df_and_schema()?;
     other.require_df_and_schema()?;
-    JoinType::from_str(join_type_str)
-        .ok_or_else(|| LtseqError::Validation(format!("Unknown join type: {}", join_type_str)))?;
+    JoinType::from_str(join_type_str).ok_or_else(|| {
+        SeqFrameError::Validation(format!("Unknown join type: {}", join_type_str))
+    })?;
     let (left_key_expr, right_key_expr) = parse_join_keys(left_key_expr_dict, right_key_expr_dict)?;
     crate::stack::planned(|| {
         let (_, stored_schema_left) = table.require_df_and_schema()?;
         let (_, stored_schema_right) = other.require_df_and_schema()?;
 
         let join_type = JoinType::from_str(join_type_str).ok_or_else(|| {
-            LtseqError::Validation(format!("Unknown join type: {}", join_type_str))
+            SeqFrameError::Validation(format!("Unknown join type: {}", join_type_str))
         })?;
 
         let (left_col_names, right_col_names) = validate_join_keys(
@@ -514,14 +517,14 @@ pub fn join_prefixed_impl(
 /// [`join_prefixed_impl`] on key columns that both tables have, declaring
 /// the result's rows in `sort_specs` order.
 pub(crate) fn prefixed_join(
-    table: &LTSeqTable,
-    other: &LTSeqTable,
+    table: &SeqFrameTable,
+    other: &SeqFrameTable,
     left_col_names: &[String],
     right_col_names: &[String],
     join_type: JoinType,
     alias: &str,
     sort_specs: Vec<crate::SortSpec>,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let (df_left, stored_schema_left) = table.require_df_and_schema()?;
     let (df_right, stored_schema_right) = other.require_df_and_schema()?;
 
@@ -550,7 +553,7 @@ pub(crate) fn prefixed_join(
     let renamed_right_df = (**df_right)
         .clone()
         .select(select_exprs)
-        .map_err(|e| LtseqError::Runtime(format!("Failed to rename right columns: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to rename right columns: {}", e)))?;
 
     // Plan building only; nothing executes here.
     let types = key_types(
@@ -576,21 +579,21 @@ pub(crate) fn prefixed_join(
 
 /// Semi-join: Return rows from left table where keys exist in right table
 pub fn semi_join_impl(
-    table: &LTSeqTable,
-    other: &LTSeqTable,
+    table: &SeqFrameTable,
+    other: &SeqFrameTable,
     left_key_expr_dict: &Bound<'_, PyDict>,
     right_key_expr_dict: &Bound<'_, PyDict>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     semi_anti_join_impl(table, other, left_key_expr_dict, right_key_expr_dict, false)
 }
 
 /// Anti-join: Return rows from left table where keys do NOT exist in right table
 pub fn anti_join_impl(
-    table: &LTSeqTable,
-    other: &LTSeqTable,
+    table: &SeqFrameTable,
+    other: &SeqFrameTable,
     left_key_expr_dict: &Bound<'_, PyDict>,
     right_key_expr_dict: &Bound<'_, PyDict>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     semi_anti_join_impl(table, other, left_key_expr_dict, right_key_expr_dict, true)
 }
 
@@ -609,16 +612,16 @@ fn join_on_mismatched_keys(
     left_col_names: &[String],
     right_col_names: &[String],
     key_types: &[(DataType, DataType)],
-) -> Result<DataFrame, LtseqError> {
-    const LEFT_ALIAS: &str = "__ltseq_left";
-    const RIGHT_ALIAS: &str = "__ltseq_right";
+) -> Result<DataFrame, SeqFrameError> {
+    const LEFT_ALIAS: &str = "__seqframe_left";
+    const RIGHT_ALIAS: &str = "__seqframe_right";
 
     let left_df = left_df
         .alias(LEFT_ALIAS)
-        .map_err(|e| LtseqError::Runtime(format!("Failed to alias left table: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to alias left table: {}", e)))?;
     let right_df = right_df
         .alias(RIGHT_ALIAS)
-        .map_err(|e| LtseqError::Runtime(format!("Failed to alias right table: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to alias right table: {}", e)))?;
 
     let on_exprs: Vec<Expr> = left_col_names
         .iter()
@@ -641,17 +644,17 @@ fn join_on_mismatched_keys(
 
     left_df
         .join_on(right_df, df_join_type, on_exprs)
-        .map_err(|e| LtseqError::Runtime(format!("Native semi/anti join failed: {}", e)))
+        .map_err(|e| SeqFrameError::Runtime(format!("Native semi/anti join failed: {}", e)))
 }
 
 /// Shared implementation for semi-join and anti-join
 fn semi_anti_join_impl(
-    table: &LTSeqTable,
-    other: &LTSeqTable,
+    table: &SeqFrameTable,
+    other: &SeqFrameTable,
     left_key_expr_dict: &Bound<'_, PyDict>,
     right_key_expr_dict: &Bound<'_, PyDict>,
     is_anti: bool,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     table.require_df_and_schema()?;
     other.require_df_and_schema()?;
     let keys = parse_join_keys(left_key_expr_dict, right_key_expr_dict)?;
@@ -660,11 +663,11 @@ fn semi_anti_join_impl(
 
 /// [`semi_anti_join_impl`] once its keys are deserialized.
 fn semi_anti_join_parsed(
-    table: &LTSeqTable,
-    other: &LTSeqTable,
+    table: &SeqFrameTable,
+    other: &SeqFrameTable,
     (left_key_expr, right_key_expr): (PyExpr, PyExpr),
     is_anti: bool,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let (df_left, stored_schema_left) = table.require_df_and_schema()?;
     let (df_right, stored_schema_right) = other.require_df_and_schema()?;
 
@@ -709,7 +712,7 @@ fn semi_anti_join_parsed(
         } else {
             (**df_left).clone().filter(lit(false))
         }
-        .map_err(|e| LtseqError::Runtime(format!("Native semi/anti join failed: {}", e)))?
+        .map_err(|e| SeqFrameError::Runtime(format!("Native semi/anti join failed: {}", e)))?
     } else if key_types_match {
         join_on_columns(
             (**df_left).clone(),
@@ -724,7 +727,7 @@ fn semi_anti_join_parsed(
                 .map(|s| s.as_str())
                 .collect::<Vec<_>>(),
         )
-        .map_err(|e| LtseqError::Runtime(format!("Native semi/anti join failed: {}", e)))?
+        .map_err(|e| SeqFrameError::Runtime(format!("Native semi/anti join failed: {}", e)))?
     } else {
         join_on_mismatched_keys(
             (**df_left).clone(),

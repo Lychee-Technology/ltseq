@@ -6,7 +6,7 @@ Demonstrates simple foreign key relationship between orders and products.
 
 from pathlib import Path
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 
 def main():
@@ -17,8 +17,8 @@ def main():
     # Load tables
     print("\n1. Loading tables...")
     data_dir = Path(__file__).resolve().parent
-    orders = LTSeq.read_csv(str(data_dir / "orders.csv"))
-    products = LTSeq.read_csv(str(data_dir / "products.csv"))
+    orders = SeqFrame.read_csv(str(data_dir / "orders.csv"))
+    products = SeqFrame.read_csv(str(data_dir / "products.csv"))
 
     print("\nOrders table:")
     orders.show(3)

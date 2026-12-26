@@ -27,9 +27,9 @@
 该断开**。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-events = LTSeq.from_rows([
+events = SeqFrame.from_rows([
     {"user": "u1", "ts": 0, "action": "login"},
     {"user": "u1", "ts": 60, "action": "view"},
     {"user": "u1", "ts": 300, "action": "add_cart"},
@@ -68,7 +68,7 @@ stamped = events.derive(
 更好读。
 
 ```python
-from ltseq import if_else
+from seqframe import if_else
 
 flagged = stamped.derive(
     brk=lambda r: if_else(

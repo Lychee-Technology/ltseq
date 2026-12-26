@@ -2,9 +2,9 @@
 
 Usage: python -I worker.py HARNESS_DIR CASE_FILE [FILTER]
 
-Prints one JSON line naming the ltseq package it imported, then one JSON
-line per case (see py-ltseq/tests/differential/harness.py). Run it with
-``-I`` so the working directory and PYTHONPATH cannot change which ltseq
+Prints one JSON line naming the seqframe package it imported, then one JSON
+line per case (see py-seqframe/tests/differential/harness.py). Run it with
+``-I`` so the working directory and PYTHONPATH cannot change which seqframe
 is imported; ``diffprobe.py`` does.
 """
 
@@ -18,9 +18,9 @@ def main():
     sys.path.insert(0, harness_dir)
     import harness  # noqa: E402  (path set above)
 
-    import ltseq
+    import seqframe
 
-    print(json.dumps({"_ltseq": ltseq.__file__}), flush=True)
+    print(json.dumps({"_seqframe": seqframe.__file__}), flush=True)
     for record in harness.run_file(case_file, only):
         print(json.dumps(record, default=str), flush=True)
 

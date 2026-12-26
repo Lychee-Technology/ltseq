@@ -1,12 +1,12 @@
-# LTSeq API Documentation
+# SeqFrame API Documentation
 
 English | [中文](api.cn.md)
 
-This page is the entry point to LTSeq's API documentation. It states no API rules itself. It tells you which document governs what, and how far each one describes the package you have installed.
+This page is the entry point to SeqFrame's API documentation. It states no API rules itself. It tells you which document governs what, and how far each one describes the package you have installed.
 
 ## The installed package
 
-For the `ltseq` you have installed, start with these three pages. They describe the package built from the commit you read them at; for a release, read them at its tag.
+For the `seqframe` you have installed, start with these three pages. They describe the package built from the commit you read them at; for a release, read them at its tag.
 
 - [Installed-API reference](reference/api.md): every public name, with its signature, a one-line description and what v0.5 does with it. It is generated from the package, its stubs and the v0.5 inventory, and CI fails when it goes stale.
 - [Support matrix](reference/support.md): platforms, Python versions and install methods, and the evidence behind each.
@@ -71,7 +71,7 @@ Older documents cite it as `docs/api.md` by section or by line: ADRs (`docs/api.
 [api.cn.md](api.cn.md) is the Chinese version of this page. The pre-v0.5 reference also has a Chinese version, [archive/pre-v0.5-api.cn.md](archive/pre-v0.5-api.cn.md). The installed-API reference, the support matrix and the known limitations are in English only.
 
 [index]: proposals/v0.5/README.md
-[review-status]: proposals/v0.5/README.md#ltseq-v05-api-review
+[review-status]: proposals/v0.5/README.md#seqframe-v05-api-review
 [section-map]: proposals/v0.5/README.md#section-map
 [rule-ownership]: proposals/v0.5/README.md#rule-ownership
 [review-modules]: proposals/v0.5/README.md#review-modules
@@ -100,7 +100,7 @@ Older documents cite it as `docs/api.md` by section or by line: ADRs (`docs/api.
 [trade-offs]: proposals/v0.5/review/trade-offs.md#trade-off-record
 [Deliverable G]: proposals/v0.5/review/impact-map.md#g-implementation-impact-map
 [Deliverable Q]: proposals/v0.5/review/history/owner-decision-closure.md#q-owner-decision-closure
-[api-3041b44]: https://github.com/Lychee-Technology/ltseq/blob/3041b444094321b3795e24faa7858e09195e8ef6/docs/api.md
-[PR #250]: https://github.com/Lychee-Technology/ltseq/pull/250
-[PR #279]: https://github.com/Lychee-Technology/ltseq/pull/279
-[#527]: https://github.com/Lychee-Technology/ltseq/issues/527
+[api-3041b44]: https://github.com/seqframe/seqframe/blob/3041b444094321b3795e24faa7858e09195e8ef6/docs/api.md
+[PR #250]: https://github.com/seqframe/seqframe/pull/250
+[PR #279]: https://github.com/seqframe/seqframe/pull/279
+[#527]: https://github.com/seqframe/seqframe/issues/527

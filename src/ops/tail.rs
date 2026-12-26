@@ -91,19 +91,19 @@ use datafusion::physical_plan::{
 };
 use futures_util::{stream, FutureExt, StreamExt, TryStreamExt};
 
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::metadata::sort_specs_to_df_sort_exprs;
 use crate::rewrite_guard::{physical_plan_can_fail, HeldDemand};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 
 /// The last `n` rows of `table` in table order, as a plan; nothing executes.
 ///
 /// The result keeps the table's columns and declared order. It clones a
 /// plan that may hold deep expressions, so `lib.rs` runs it through
 /// `stack::planned` (#335).
-pub fn tail_impl(table: &LTSeqTable, n: usize) -> Result<LTSeqTable, LtseqError> {
+pub fn tail_impl(table: &SeqFrameTable, n: usize) -> Result<SeqFrameTable, SeqFrameError> {
     if table.dataframe.is_none() {
-        return Ok(LTSeqTable::unloaded(Arc::clone(&table.session)));
+        return Ok(SeqFrameTable::unloaded(Arc::clone(&table.session)));
     }
     let order = sort_specs_to_df_sort_exprs(&table.sort_specs);
     let source = match shorter_tail(table.require_df()?.logical_plan(), n, &order) {
@@ -157,8 +157,8 @@ pub fn tail_impl(table: &LTSeqTable, n: usize) -> Result<LTSeqTable, LtseqError>
             }
         })
         .and_then(|df| df.select(columns))
-        .map_err(|e| LtseqError::with_context("Failed to plan tail()", e))?;
-    Ok(LTSeqTable::from_df_with_schema(
+        .map_err(|e| SeqFrameError::with_context("Failed to plan tail()", e))?;
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(&table.session),
         df,
         Arc::clone(table.require_schema()?),
@@ -1248,7 +1248,7 @@ mod tests {
     /// `rows` rows, `k = (i * 7) % 10` with every eleventh NULL and `id = i`,
     /// in `partitions` partitions of batches of `batch` rows, on a session
     /// of `partitions` partitions.
-    fn counted(rows: i64, partitions: usize, batch: usize) -> (LTSeqTable, Arc<Reads>) {
+    fn counted(rows: i64, partitions: usize, batch: usize) -> (SeqFrameTable, Arc<Reads>) {
         let session: Arc<SessionContext> = session_context_with(LayoutOverrides {
             target_partitions: NonZeroUsize::new(partitions),
             batch_size: NonZeroUsize::new(batch),
@@ -1287,13 +1287,13 @@ mod tests {
             .collect();
         let source = StreamingTable::try_new(schema(), parts).expect("source");
         let df = session.read_table(Arc::new(source)).expect("read");
-        let table = LTSeqTable::from_df(Arc::clone(&session), df, Vec::new(), None);
+        let table = SeqFrameTable::from_df(Arc::clone(&session), df, Vec::new(), None);
         (table, reads)
     }
 
     /// `table` sorted by `k`, NULLs last, as `sort` declares it: the plan
     /// sorts by `k` and then by `id`, which numbers the input rows here.
-    fn sorted_by_k(table: &LTSeqTable, desc: bool) -> LTSeqTable {
+    fn sorted_by_k(table: &SeqFrameTable, desc: bool) -> SeqFrameTable {
         let df = (**table.require_df().expect("plan")).clone();
         let sorted = df
             .sort(vec![
@@ -1302,18 +1302,18 @@ mod tests {
             ])
             .expect("sort");
         let spec = SortSpec::new("k".to_string(), desc, true, &DataType::Int64);
-        LTSeqTable::from_df(Arc::clone(&table.session), sorted, vec![spec], None)
+        SeqFrameTable::from_df(Arc::clone(&table.session), sorted, vec![spec], None)
     }
 
-    fn same(table: &LTSeqTable) -> LTSeqTable {
+    fn same(table: &SeqFrameTable) -> SeqFrameTable {
         let df = (**table.require_df().expect("plan")).clone();
-        LTSeqTable::from_df(Arc::clone(&table.session), df, Vec::new(), None)
+        SeqFrameTable::from_df(Arc::clone(&table.session), df, Vec::new(), None)
     }
 
-    fn filtered(table: &LTSeqTable) -> LTSeqTable {
+    fn filtered(table: &SeqFrameTable) -> SeqFrameTable {
         let df = (**table.require_df().expect("plan")).clone();
         let kept = df.filter(col("id").gt(lit(0i64))).expect("filter");
-        LTSeqTable::from_df(
+        SeqFrameTable::from_df(
             Arc::clone(&table.session),
             kept,
             table.sort_specs.clone(),
@@ -1321,7 +1321,7 @@ mod tests {
         )
     }
 
-    fn ids(table: &LTSeqTable) -> Vec<i64> {
+    fn ids(table: &SeqFrameTable) -> Vec<i64> {
         let batches = RUNTIME
             .block_on(table.ordered_df().expect("ordered").collect())
             .expect("collect");
@@ -1367,7 +1367,7 @@ mod tests {
                 let (table, reads) = counted(200, partitions, batch);
                 // A table without a declared order is read in partition
                 // order, and each partition holds a run of ids.
-                let shapes: [(&str, LTSeqTable, Vec<i64>); 4] = [
+                let shapes: [(&str, SeqFrameTable, Vec<i64>); 4] = [
                     ("unsorted", same(&table), all.iter().map(|r| r.1).collect()),
                     (
                         "filtered",
@@ -1676,19 +1676,19 @@ mod tests {
     fn a_tail_says_whether_its_input_can_fail() {
         let (t, _) = counted(20, 2, 5);
         // An integer division by a column can fail, by zero.
-        let divided = |t: &LTSeqTable| {
+        let divided = |t: &SeqFrameTable| {
             let df = (**t.require_df().expect("plan")).clone();
             let kept = df
                 .filter((lit(10_i64) / col("k")).gt(lit(0_i64)))
                 .expect("filter");
-            LTSeqTable::from_df(Arc::clone(&t.session), kept, Vec::new(), None)
+            SeqFrameTable::from_df(Arc::clone(&t.session), kept, Vec::new(), None)
         };
-        let can_fail = |t: &LTSeqTable| {
+        let can_fail = |t: &SeqFrameTable| {
             let df = t.ordered_df().expect("ordered");
             let plan = RUNTIME.block_on(df.create_physical_plan()).expect("plan");
             physical_plan_can_fail(&plan)
         };
-        let tail = |t: &LTSeqTable| tail_impl(t, 3).expect("tail");
+        let tail = |t: &SeqFrameTable| tail_impl(t, 3).expect("tail");
         assert!(!can_fail(&tail(&filtered(&t))));
         assert!(can_fail(&tail(&divided(&t))));
         assert!(can_fail(&tail(&filtered(&tail(&divided(&t))))));

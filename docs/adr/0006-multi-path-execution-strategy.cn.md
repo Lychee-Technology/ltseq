@@ -7,7 +7,7 @@
 
 ## 背景
 
-LTSeq 不是 DataFusion 的纯包装。有些操作能干净地映射到原生逻辑计划；有些序列工作负载（漏斗匹配、as-of join、物理位置操作）用专用算法远胜通用规划器。设计教训 §7.3：“DataFusion 很强，但并非万能。”
+SeqFrame 不是 DataFusion 的纯包装。有些操作能干净地映射到原生逻辑计划；有些序列工作负载（漏斗匹配、as-of join、物理位置操作）用专用算法远胜通用规划器。设计教训 §7.3：“DataFusion 很强，但并非万能。”
 
 ## 决策
 
@@ -18,7 +18,7 @@ LTSeq 不是 DataFusion 的纯包装。有些操作能干净地映射到原生�
 
 Rust 内核已不再使用 SQL。最后一处是 `src/ops/aggregation.rs` 中的一个内部方法：它对**空表**调用 `session.sql()`，纯粹当 WHERE 子句解析器用，再把解析出的原生表达式应用到惰性的 `DataFrame::filter()`。它在库中唯一的调用方 `SQLPartitionedTable.__getitem__` 把分区键格式化成 SQL 文本，日期会被误读，时间戳、二进制和 NaN 键也无从书写（#258）；该调用方改为按带类型的键值取分区（#347）后，这个方法被移除（#348），新的调用方也就无法再把值格式化进 SQL。
 
-排序元数据参与策略选择：`LTSeqTable` 携带可选的源 Parquet 路径，使已排序的 Parquet 输入可以走直接扫描快速路径而非完整规划（[ADR 0008](0008-explicit-sort-metadata.cn.md)）。
+排序元数据参与策略选择：`SeqFrameTable` 携带可选的源 Parquet 路径，使已排序的 Parquet 输入可以走直接扫描快速路径而非完整规划（[ADR 0008](0008-explicit-sort-metadata.cn.md)）。
 
 ### 演进：已退役的 SQL fallback 路径
 
@@ -35,4 +35,4 @@ Rust 内核已不再使用 SQL。最后一处是 `src/ops/aggregation.rs` 中的
 - `docs/ARCHITECTURE.md`: Multi-Path Execution Strategy（将 SQL fallback 路径表述为已退役）、设计目标 #5
 - `docs/DESIGN_SUMMARY.cn.md`: §5.1–5.3、§7.3
 - `docs/MODULE_GUIDE.md`: `src/ops/*` 导览
-- 代码：`src/transpiler/`、`src/ops/basic.rs`（`search_first`）、`py-ltseq/tests/test_no_materialization_rule.py`
+- 代码：`src/transpiler/`、`src/ops/basic.rs`（`search_first`）、`py-seqframe/tests/test_no_materialization_rule.py`

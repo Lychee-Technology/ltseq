@@ -40,7 +40,7 @@ import tempfile
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "py-ltseq"))
+sys.path.insert(0, str(Path(__file__).parent.parent / "py-seqframe"))
 
 WRITERS = ["write_csv", "write_parquet"]
 # Target output sizes; the row count for each is calibrated per writer.
@@ -82,11 +82,11 @@ def build_table(rows: int):
     import numpy as np
     import pyarrow as pa
 
-    from ltseq import LTSeq
+    from seqframe import SeqFrame
 
     rng = np.random.default_rng(259)
     names = pa.array([f"category_{i:02d}" for i in range(16)])
-    return LTSeq.from_arrow(
+    return SeqFrame.from_arrow(
         pa.table(
             {
                 "id": pa.array(np.arange(rows, dtype=np.int64)),

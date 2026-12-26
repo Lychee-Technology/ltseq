@@ -29,9 +29,9 @@ Why not a fixed threshold of 30? Normal variance drifts with the season —
 **the band should move with the data**.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-temps = LTSeq.from_rows([
+temps = SeqFrame.from_rows([
     {"device": "D1", "ts": 0, "temp": 20.0},
     {"device": "D1", "ts": 1, "temp": 21.0},
     {"device": "D1", "ts": 2, "temp": 19.0},
@@ -54,7 +54,7 @@ temps = LTSeq.from_rows([
 ## Step 1 · The rolling band: mean ± 3σ
 
 `rolling(4, partition_by="device")` slides a 4-tick window inside each device;
-note LTSeq's **partial-frame semantics** — short windows compute on what they
+note SeqFrame's **partial-frame semantics** — short windows compute on what they
 have, and row 0's std is NULL (one sample has no standard deviation).
 
 ```python
@@ -158,7 +158,7 @@ guard.filter(lambda r: r.device == "D1").select(
 contract you want.
 
 ```python
-from ltseq import count_if
+from seqframe import count_if
 
 summary = (
     guard

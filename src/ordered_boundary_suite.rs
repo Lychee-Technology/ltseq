@@ -3,7 +3,7 @@
 //! The kernel finds where runs of equal keys start in a stream of batches.
 //! These tests check any implementation of [`BoundaryKernel`]; #557 adds the
 //! production one to [`kernels`]. The Python suite
-//! (`py-ltseq/tests/boundary_kernel`) checks more key types and layouts and
+//! (`py-seqframe/tests/boundary_kernel`) checks more key types and layouts and
 //! minimizes its counterexamples; this one runs every short sequence in every
 //! cut on each `cargo test`. They share `fixtures/ordered_boundary.txt`, whose
 //! answers are written by hand, and nothing else.
@@ -28,7 +28,7 @@ use datafusion::arrow::datatypes::{
 };
 
 /// The shared examples; the file documents its own syntax.
-const EXAMPLES: &str = include_str!("../py-ltseq/tests/fixtures/ordered_boundary.txt");
+const EXAMPLES: &str = include_str!("../py-seqframe/tests/fixtures/ordered_boundary.txt");
 
 // The interface.
 

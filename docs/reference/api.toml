@@ -19,27 +19,27 @@
 # inventory uses for a member, as `TEMPLATE` or `SECTION::TEMPLATE`.
 
 [[namespace]]
-id = "ltseq"
-title = "Module ltseq"
-object = "ltseq"
-reach = "`import ltseq` or `from ltseq import ...`; the names are `ltseq.__all__`, plus `__version__`"
-inventory = ["{name}", "ltseq.{name}"]
+id = "seqframe"
+title = "Module seqframe"
+object = "seqframe"
+reach = "`import seqframe` or `from seqframe import ...`; the names are `seqframe.__all__`, plus `__version__`"
+inventory = ["{name}", "seqframe.{name}"]
 extra = ["__version__"]
 
 [[namespace]]
-id = "ltseq.expr"
-title = "Module ltseq.expr"
-object = "ltseq.expr"
-minus = "ltseq"
-reach = "`from ltseq.expr import ...`; only the names of `ltseq.expr.__all__` that `ltseq` does not export are listed"
+id = "seqframe.expr"
+title = "Module seqframe.expr"
+object = "seqframe.expr"
+minus = "seqframe"
+reach = "`from seqframe.expr import ...`; only the names of `seqframe.expr.__all__` that `seqframe` does not export are listed"
 inventory = ["{name}"]
 
 [[namespace]]
-id = "LTSeq"
-title = "LTSeq: the table"
-object = "ltseq:LTSeq"
-reach = "`t`, a table from `LTSeq.read_csv`, `read_parquet`, `from_dict`, `from_rows`, `from_arrow`, `from_pandas` or `ltseq.seq`"
-inventory = ["LTSeq.{name}"]
+id = "SeqFrame"
+title = "SeqFrame: the table"
+object = "seqframe:SeqFrame"
+reach = "`t`, a table from `SeqFrame.read_csv`, `read_parquet`, `from_dict`, `from_rows`, `from_arrow`, `from_pandas` or `seqframe.seq`"
+inventory = ["SeqFrame.{name}"]
 intro = """
 Methods that return a table are lazy: they build a plan, and the terminals
 (`to_arrow`, `to_pandas`, `to_dicts`, `count`, `show`, the writers, ...)
@@ -49,14 +49,14 @@ execute it. ADR 0005 lists the transforms that collect mid-plan.
 [[namespace]]
 id = "NestedTable"
 title = "NestedTable: ordered groups"
-object = "ltseq:NestedTable"
+object = "seqframe:NestedTable"
 reach = "the result of `t.group_ordered(...)`, `t.group_consecutive(...)` or `t.group_sorted(...)`"
 inventory = ["NestedTable.{name}"]
 
 [[namespace]]
 id = "FilterGroupProxy"
 title = "Group proxy in NestedTable.filter"
-object = "ltseq.grouping.proxies.filter_proxy:FilterGroupProxy"
+object = "seqframe.grouping.proxies.filter_proxy:FilterGroupProxy"
 reach = "`g` in `nested.filter(lambda g: ...)`"
 inventory = ["Ordered grouping::g.{name}"]
 no_stub = true
@@ -64,7 +64,7 @@ no_stub = true
 [[namespace]]
 id = "DeriveGroupProxy"
 title = "Group proxy in NestedTable.derive and agg"
-object = "ltseq.grouping.proxies.derive_proxy:DeriveGroupProxy"
+object = "seqframe.grouping.proxies.derive_proxy:DeriveGroupProxy"
 reach = "`g` in `nested.derive(lambda g: ...)` and `nested.agg(lambda g: ...)`"
 inventory = ["Ordered grouping::g.{name}"]
 no_stub = true
@@ -72,48 +72,48 @@ no_stub = true
 [[namespace]]
 id = "GroupBy"
 title = "GroupBy: hash grouping"
-object = "ltseq:GroupBy"
+object = "seqframe:GroupBy"
 reach = "the result of `t.group_by(key)`"
 inventory = ["GroupBy.{name}"]
 
 [[namespace]]
 id = "GroupAggProxy"
 title = "Group proxy in agg"
-object = "ltseq.expr.proxy:GroupAggProxy"
+object = "seqframe.expr.proxy:GroupAggProxy"
 reach = "`g` in `t.group_by(...).agg(name=lambda g: ...)` and `t.agg(name=lambda g: ...)`; `g.<column>` is a column expression"
 
 [[namespace]]
 id = "LinkedTable"
 title = "LinkedTable: lazy prefix-aliased join"
-object = "ltseq:LinkedTable"
+object = "seqframe:LinkedTable"
 reach = "the result of `t.link(...)`"
 inventory = ["LinkedTable.{name}"]
 
 [[namespace]]
 id = "PartitionedTable"
 title = "PartitionedTable: partitions by a computed key"
-object = "ltseq:PartitionedTable"
+object = "seqframe:PartitionedTable"
 reach = "the result of `t.partition(by=lambda r: ...)`"
 inventory = ["pt.{name}"]
 
 [[namespace]]
 id = "SQLPartitionedTable"
 title = "SQLPartitionedTable: partitions by columns"
-object = "ltseq.partitioning:SQLPartitionedTable"
+object = "seqframe.partitioning:SQLPartitionedTable"
 reach = "the result of `t.partition(\"col\", ...)`"
 inventory = ["pt.{name}"]
 
 [[namespace]]
 id = "Cursor"
 title = "Cursor: streaming batches"
-object = "ltseq.cursor:Cursor"
-reach = "the result of `LTSeq.scan(...)` or `LTSeq.scan_parquet(...)`"
+object = "seqframe.cursor:Cursor"
+reach = "the result of `SeqFrame.scan(...)` or `SeqFrame.scan_parquet(...)`"
 inventory = ["Cursor.{name}"]
 
 [[namespace]]
 id = "Expr"
 title = "Expr: every expression"
-object = "ltseq:Expr"
+object = "seqframe:Expr"
 reach = "any expression a lambda builds, such as `r.price * 2`; the expression classes below add to these"
 inventory = ["x.{name}", "r.col.{name}", "Expr.{name}"]
 intro = """
@@ -126,8 +126,8 @@ An expression is captured, not evaluated: a lambda such as
 [[namespace]]
 id = "ColumnExpr"
 title = "ColumnExpr: a column"
-object = "ltseq:ColumnExpr"
-base = "ltseq:Expr"
+object = "seqframe:ColumnExpr"
+base = "seqframe:Expr"
 reach = "`r.<column>` in a row lambda"
 inventory = ["r.col.{name}", "x.{name}", "Expr.{name}"]
 intro = """
@@ -139,81 +139,81 @@ The names the engine accepts that way are listed as *catch-all*.
 [[namespace]]
 id = "CallExpr"
 title = "CallExpr: a call result"
-object = "ltseq:CallExpr"
-base = "ltseq:Expr"
+object = "seqframe:CallExpr"
+base = "seqframe:Expr"
 reach = "the result of a call such as `r.v.shift(1)` or `r.v.rolling(3)`; like a column it captures other method names by the catch-all"
 inventory = ["rolling.{name}", "CallExpr.{name}", "r.col.{name}", "x.{name}", "Expr.{name}"]
 
 [[namespace]]
 id = "WindowExpr"
 title = "WindowExpr: a window"
-object = "ltseq.expr.types:WindowExpr"
-base = "ltseq:Expr"
+object = "seqframe.expr.types:WindowExpr"
+base = "seqframe:Expr"
 reach = "the result of `.over(...)` on a ranking or sequence function, such as `row_number().over(partition_by=r.g, order_by=r.t)`"
 inventory = ["WindowExpr.{name}", "Expr.{name}"]
 
 [[namespace]]
 id = "BinOpExpr"
 title = "BinOpExpr"
-object = "ltseq:BinOpExpr"
-base = "ltseq:Expr"
+object = "seqframe:BinOpExpr"
+base = "seqframe:Expr"
 reach = "the result of a binary operator such as `r.a + 1` or `r.a > 1`"
 inventory = ["Expr.{name}"]
 
 [[namespace]]
 id = "UnaryOpExpr"
 title = "UnaryOpExpr"
-object = "ltseq:UnaryOpExpr"
-base = "ltseq:Expr"
+object = "seqframe:UnaryOpExpr"
+base = "seqframe:Expr"
 reach = "the result of `~expr`"
 inventory = ["Expr.{name}"]
 
 [[namespace]]
 id = "LiteralExpr"
 title = "LiteralExpr"
-object = "ltseq.expr:LiteralExpr"
-base = "ltseq:Expr"
-reach = "`LiteralExpr(value)`, from `ltseq.expr`: a constant usable where an expression is expected"
+object = "seqframe.expr:LiteralExpr"
+base = "seqframe:Expr"
+reach = "`LiteralExpr(value)`, from `seqframe.expr`: a constant usable where an expression is expected"
 inventory = ["Expr.{name}"]
 
 [[namespace]]
 id = "LookupExpr"
 title = "LookupExpr"
-object = "ltseq.expr:LookupExpr"
-base = "ltseq:Expr"
+object = "seqframe.expr:LookupExpr"
+base = "seqframe:Expr"
 reach = "the result of `r.<column>.lookup(table, column)`"
 inventory = ["Expr.{name}"]
 
 [[namespace]]
 id = "StringAccessor"
 title = "String functions (.s)"
-object = "ltseq.expr.accessors:StringAccessor"
+object = "seqframe.expr.accessors:StringAccessor"
 reach = "`r.<column>.s` or its alias `r.<column>.str`"
 inventory = ["s.{name}"]
 
 [[namespace]]
 id = "TemporalAccessor"
 title = "Date and time functions (.dt)"
-object = "ltseq.expr.accessors:TemporalAccessor"
+object = "seqframe.expr.accessors:TemporalAccessor"
 reach = "`r.<column>.dt`"
 inventory = ["dt.{name}"]
 
 [[namespace]]
 id = "WhenChain"
 title = "Conditional chains"
-object = "ltseq.expr:WhenChain"
+object = "seqframe.expr:WhenChain"
 reach = "the result of `when(cond, value)`, ended by `.otherwise(default)`"
 
 [[namespace]]
 id = "NestedSchemaProxy"
 title = "Linked-table proxy"
-object = "ltseq.expr:NestedSchemaProxy"
+object = "seqframe.expr:NestedSchemaProxy"
 reach = "`r.<alias>` in a lambda over a `LinkedTable`; `r.<alias>.<column>` is a column of the linked table"
 
 [[namespace]]
 id = "SchemaProxy"
 title = "Row proxy"
-object = "ltseq:SchemaProxy"
+object = "seqframe:SchemaProxy"
 reach = "`r` in a row lambda; `r.<column>` is a `ColumnExpr`"
 
 # --------------------------------------------------------------------------
@@ -611,11 +611,11 @@ cell = "`when(c).then(v)`"
 # Public-looking names that are internal.
 
 [[exclude]]
-member = "ltseq.ltseq_core"
-reason = "The native extension module. Its stub types the boundary the Python layer calls (ADR 0012); the inventory renames it `_ltseq_core` in v0.5."
+member = "seqframe.seqframe_core"
+reason = "The native extension module. Its stub types the boundary the Python layer calls (ADR 0012); the inventory renames it `_seqframe_core` in v0.5."
 
 [[exclude]]
-member = "LTSeq._repr_html_"
+member = "SeqFrame._repr_html_"
 reason = "Jupyter's display hook: notebooks call it, users do not. The inventory removes it in v0.5."
 
 # --------------------------------------------------------------------------
@@ -625,15 +625,15 @@ reason = "Jupyter's display hook: notebooks call it, users do not. The inventory
 
 [[not_a_name]]
 name = "len"
-reason = "the builtin; `len(t)` is `LTSeq.__len__`"
+reason = "the builtin; `len(t)` is `SeqFrame.__len__`"
 
 [[not_a_name]]
 name = "iter"
-reason = "the builtin; `iter(t)` is `LTSeq.__iter__`"
+reason = "the builtin; `iter(t)` is `SeqFrame.__iter__`"
 
 [[not_a_name]]
 name = "repr"
-reason = "the builtin; `repr(t)` is `LTSeq.__repr__`"
+reason = "the builtin; `repr(t)` is `SeqFrame.__repr__`"
 
 [[not_a_name]]
 name = "abs"
@@ -648,7 +648,7 @@ name = "__getattr__"
 reason = "the catch-all of `ColumnExpr` and `CallExpr`, described in their sections"
 
 [[not_a_name]]
-name = "LTSeq.stateful_scan"
+name = "SeqFrame.stateful_scan"
 reason = "removed from the package in 38f4176, before the baseline; the stub declared it until #146"
 
 [[not_a_name]]
@@ -691,15 +691,15 @@ reason = "`x ** y` raises `NotImplementedError` in this package; use `power(x, y
 # Names removed since the v0.5 review baseline (3041b44). Migration only.
 
 [[removed]]
-member = "LTSeq.align"
+member = "SeqFrame.align"
 by = "#491 (#488, contract §13.2)"
-replacement = "Build the reference keys as a table and left-join onto it: `LTSeq.from_dict({\"k\": ref}).join(t, on=\"k\", how=\"left\")`, then sort by the key (or by a position column) to restore the order. See the CHANGELOG (Unreleased → Removed) and the example below."
+replacement = "Build the reference keys as a table and left-join onto it: `SeqFrame.from_dict({\"k\": ref}).join(t, on=\"k\", how=\"left\")`, then sort by the key (or by a position column) to restore the order. See the CHANGELOG (Unreleased → Removed) and the example below."
 
 # --------------------------------------------------------------------------
 # Notes added to a name's description.
 
 [[note]]
-member = "ltseq.__version__"
+member = "seqframe.__version__"
 note = "The installed distribution's version, from its metadata (#328). The v0.5 inventory adds it (§2.1); it is already here."
 
 [[note]]
@@ -711,51 +711,51 @@ member = "ColumnExpr.over"
 note = "Always raises `ValueError`: call `.over()` on a ranking or sequence function, not on a bare column."
 
 [[note]]
-member = "LTSeq.sort"
+member = "SeqFrame.sort"
 note = "Computed keys sort the rows but declare no order; see [known limitations](limitations.md#computed-sort-keys-declare-no-order)."
 
 [[note]]
-member = "LTSeq.assume_sorted"
+member = "SeqFrame.assume_sorted"
 note = "The declaration is trusted, not checked; see [known limitations](limitations.md#assume_sorted-is-trusted)."
 
 [[note]]
-member = "LTSeq.head"
+member = "SeqFrame.head"
 note = "Without a declared order the rows returned need not be the first in file order; see [known limitations](limitations.md#head-slice-and-search_first-without-a-declared-order)."
 
 [[note]]
-member = "LTSeq.slice"
+member = "SeqFrame.slice"
 note = "Without a declared order the rows returned need not be the first in file order; see [known limitations](limitations.md#head-slice-and-search_first-without-a-declared-order)."
 
 [[note]]
-member = "LTSeq.search_first"
+member = "SeqFrame.search_first"
 note = "Without a declared order the rows returned need not be the first in file order; see [known limitations](limitations.md#head-slice-and-search_first-without-a-declared-order)."
 
 [[note]]
-member = "LTSeq.search_pattern"
+member = "SeqFrame.search_pattern"
 note = "Raises `SortRequiredError` on a table without a declared order."
 
 [[note]]
-member = "LTSeq.search_pattern_count"
+member = "SeqFrame.search_pattern_count"
 note = "Raises `SortRequiredError` on a table without a declared order."
 
 [[note]]
-member = "LTSeq.join"
+member = "SeqFrame.join"
 note = "The result's row order is undefined; see [known limitations](limitations.md#row-order-of-a-joins-result)."
 
 [[note]]
-member = "LTSeq.link"
+member = "SeqFrame.link"
 note = "The row order of the joined rows is undefined; see [known limitations](limitations.md#row-order-of-a-joins-result)."
 
 [[note]]
-member = "LTSeq.write_csv"
+member = "SeqFrame.write_csv"
 note = "Atomic replacement has limits; see [known limitations](limitations.md#file-writers)."
 
 [[note]]
-member = "LTSeq.write_parquet"
+member = "SeqFrame.write_parquet"
 note = "Atomic replacement has limits; see [known limitations](limitations.md#file-writers)."
 
 [[note]]
-member = "LTSeq.fold"
+member = "SeqFrame.fold"
 note = "Runs a Python callback per row on a materialized table: the slow path ADR 0005 records."
 
 # --------------------------------------------------------------------------
@@ -785,27 +785,27 @@ kind = "constructor"
 reason = "The stub refuses every direct call; start a chain with `when()`. The runtime accepts a list of branches, an empty one included, and `WhenChain([]).otherwise(x)` returns `x` itself, not the expression `otherwise()` is declared to return. A chain from `when()` always has a branch. Not a defect."
 
 [[stub_mismatch]]
-member = "ltseq.AsofStrategy"
+member = "seqframe.AsofStrategy"
 kind = "stub-export"
 reason = "A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it."
 
 [[stub_mismatch]]
-member = "ltseq.Compression"
+member = "seqframe.Compression"
 kind = "stub-export"
 reason = "A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it."
 
 [[stub_mismatch]]
-member = "ltseq.JoinHow"
+member = "seqframe.JoinHow"
 kind = "stub-export"
 reason = "A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it."
 
 [[stub_mismatch]]
-member = "ltseq.JoinStrategy"
+member = "seqframe.JoinStrategy"
 kind = "stub-export"
 reason = "A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it."
 
 [[stub_mismatch]]
-member = "ltseq.PivotAggFn"
+member = "seqframe.PivotAggFn"
 kind = "stub-export"
 reason = "A typing alias for the stub's own signatures. Import it under `if TYPE_CHECKING:` only; a run-time import raises `ImportError`. v0.5 removes it."
 
@@ -821,9 +821,9 @@ last in both directions unless `nulls_last=False`. The column keys become
 the declared order, `sort_keys`, as `(column, descending)` pairs.
 """
 code = """
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-t = LTSeq.from_dict({"k": [2, None, 1, 2], "tag": ["a", "b", "c", "d"]})
+t = SeqFrame.from_dict({"k": [2, None, 1, 2], "tag": ["a", "b", "c", "d"]})
 print([row["tag"] for row in t.sort("k").to_dicts()])
 print([row["tag"] for row in t.sort("k", descending=True).to_dicts()])
 print([row["tag"] for row in t.sort("k", nulls_last=False).to_dicts()])
@@ -843,9 +843,9 @@ text = """
 order. A table without one raises `SortRequiredError`; sort first.
 """
 code = """
-from ltseq import LTSeq, SortRequiredError
+from seqframe import SeqFrame, SortRequiredError
 
-t = LTSeq.from_dict({"day": [3, 1, 2], "close": [12.0, 10.0, 11.0]})
+t = SeqFrame.from_dict({"day": [3, 1, 2], "close": [12.0, 10.0, 11.0]})
 try:
     t.derive(prev=lambda r: r.close.shift(1)).to_dicts()
 except SortRequiredError:
@@ -868,9 +868,9 @@ gives NULL. `== None` is `is_null()`, and a comparison with NULL keeps no row
 in a filter.
 """
 code = """
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-t = LTSeq.from_dict({"a": [7, -7, None], "b": [2, 2, 2]})
+t = SeqFrame.from_dict({"a": [7, -7, None], "b": [2, 2, 2]})
 print([row["q"] for row in t.derive(q=lambda r: r.a / r.b).to_dicts()])
 print(t.filter(lambda r: r.a > 0).count())
 print(t.filter(lambda r: r.a == None).count())
@@ -888,9 +888,9 @@ String functions hang off `.s` (or `.str`), and chain. `when(...).when(...).othe
 is SQL's `CASE WHEN`: the first true condition wins.
 """
 code = """
-from ltseq import LTSeq, when
+from seqframe import SeqFrame, when
 
-t = LTSeq.from_dict({"name": [" Ann ", "bob"], "score": [91, 55]})
+t = SeqFrame.from_dict({"name": [" Ann ", "bob"], "score": [91, 55]})
 out = t.derive(
     clean=lambda r: r.name.s.strip().s.upper(),
     grade=lambda r: when(r.score >= 90, "A").when(r.score >= 60, "B").otherwise("C"),
@@ -912,12 +912,12 @@ code = """
 import os
 import tempfile
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 with tempfile.TemporaryDirectory() as d:
     path = os.path.join(d, "out.parquet")
-    LTSeq.from_dict({"id": [2, 1], "v": [0.5, None]}).sort("id").write_parquet(path)
-    back = LTSeq.read_parquet(path)
+    SeqFrame.from_dict({"id": [2, 1], "v": [0.5, None]}).sort("id").write_parquet(path)
+    back = SeqFrame.read_parquet(path)
     print(back.sort_keys)
     ordered = back.assume_sorted("id")
     print(ordered.sort_keys)
@@ -932,18 +932,18 @@ None
 [[example]]
 title = "Migrating from align"
 text = """
-`LTSeq.align` is removed (#491). Build the reference keys as a table and
+`SeqFrame.align` is removed (#491). Build the reference keys as a table and
 left-join the data onto it; a key the data lacks gets NULL. The join keeps
 no row order, so sort by the key afterwards (or by a position column when
 the reference does not ascend).
 """
 code = """
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-t = LTSeq.from_dict({"k": [3, 1], "v": [30, 10]})
-aligned = LTSeq.from_dict({"k": [1, 2, 3]}).join(t, on="k", how="left").sort("k")
+t = SeqFrame.from_dict({"k": [3, 1], "v": [30, 10]})
+aligned = SeqFrame.from_dict({"k": [1, 2, 3]}).join(t, on="k", how="left").sort("k")
 print(aligned.to_dicts())
-print(hasattr(LTSeq, "align"))
+print(hasattr(SeqFrame, "align"))
 """
 expected = """
 [{'k': 1, 'v': 10}, {'k': 2, 'v': None}, {'k': 3, 'v': 30}]

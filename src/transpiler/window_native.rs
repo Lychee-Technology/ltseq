@@ -22,7 +22,7 @@
 //! When `partition_by` is specified, any sort expression that matches a partition
 //! column is filtered out of ORDER BY to avoid redundant sorting.
 
-use crate::error::{transpile_error, LtseqError};
+use crate::error::{transpile_error, SeqFrameError};
 use crate::types::{arg, Arg, LiteralValue, PyExpr};
 use datafusion::arrow::datatypes::{DataType, Schema as ArrowSchema};
 use datafusion::logical_expr::expr::Sort;
@@ -76,7 +76,7 @@ fn peek_partition_by_cols(py_expr: &PyExpr) -> Vec<String> {
 fn extract_partition_by(
     kwargs: &HashMap<String, PyExpr>,
     rx: &Resolver<'_>,
-) -> Result<Vec<Expr>, LtseqError> {
+) -> Result<Vec<Expr>, SeqFrameError> {
     let pb = match kwargs.get("partition_by") {
         Some(pb) => pb,
         None => return Ok(vec![]),
@@ -99,14 +99,14 @@ fn extract_partition_by(
 ///
 /// The window's aggregate claims no order of its output: DataFusion derives
 /// orderings from an aggregate's set monotonicity that do not hold for
-/// LTSeq's rolling and running windows, and drops a sort by the window
+/// SeqFrame's rolling and running windows, and drops a sort by the window
 /// column on them (#354, `no_order_claim.rs`).
 pub(crate) fn aggregate_to_window(
     agg_expr: Expr,
     partition_by: Vec<Expr>,
     order_by: Vec<Sort>,
     frame: WindowFrame,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     match agg_expr {
         Expr::AggregateFunction(agg_func) => {
             Ok(Expr::WindowFunction(Box::new(WindowFunctionExpr {
@@ -142,7 +142,7 @@ pub(crate) fn finalize_window_expr(
     partition_by_exprs: Vec<Expr>,
     order_by: &[Sort],
     context: &str,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     // Start by applying partition_by (if any). We need at least one builder method
     // call to get an ExprFuncBuilder, so we always call order_by or partition_by.
     if order_by.is_empty() && partition_by_exprs.is_empty() {
@@ -171,7 +171,7 @@ pub fn pyexpr_to_window_expr(
     py_expr: PyExpr,
     schema: &ArrowSchema,
     sort_specs: &[crate::SortSpec],
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     // Filter out sort expressions that duplicate partition_by columns.
     // Within a partition, all rows share the same partition key values,
     // so ordering by a partition key is redundant and wastes sort effort.
@@ -183,9 +183,9 @@ pub fn pyexpr_to_window_expr(
         .map(|spec| spec.to_window_sort())
         .collect();
 
-    let rx = Resolver::new(schema).map_err(LtseqError::Transpile)?;
+    let rx = Resolver::new(schema).map_err(SeqFrameError::Transpile)?;
     rx.resolve(pyexpr_to_window_inner(py_expr, &rx, &order_by)?)
-        .map_err(LtseqError::Transpile)
+        .map_err(SeqFrameError::Transpile)
 }
 
 /// Internal recursive conversion, one node at a time through
@@ -194,7 +194,7 @@ fn pyexpr_to_window_inner(
     py_expr: PyExpr,
     rx: &Resolver<'_>,
     order_by: &[Sort],
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     crate::stack::guarded(|| rx.lowering(|| lower_window_node(py_expr, rx, order_by)))
 }
 
@@ -202,7 +202,7 @@ fn lower_window_node(
     py_expr: PyExpr,
     rx: &Resolver<'_>,
     order_by: &[Sort],
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     match &py_expr {
         PyExpr::Call { func, .. } => match func.as_str() {
             "shift" => convert_shift(&py_expr, rx, order_by),
@@ -267,7 +267,7 @@ fn convert_shift(
     py_expr: &PyExpr,
     rx: &Resolver<'_>,
     order_by: &[Sort],
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     if let PyExpr::Call {
         on, args, kwargs, ..
     } = py_expr
@@ -287,7 +287,7 @@ fn convert_shift(
             None => None,
             Some(PyExpr::Literal(value)) => Some(
                 super::literals::shift_default(&col_expr, value.to_scalar_value(), rx)
-                    .map_err(LtseqError::Transpile)?,
+                    .map_err(SeqFrameError::Transpile)?,
             ),
             Some(_) => return Err(transpile_error!("shift() default must be a literal value")),
         };
@@ -318,7 +318,7 @@ fn convert_diff(
     py_expr: &PyExpr,
     rx: &Resolver<'_>,
     order_by: &[Sort],
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     if let PyExpr::Call {
         on, args, kwargs, ..
     } = py_expr
@@ -355,7 +355,7 @@ fn convert_cum_agg(
     py_expr: &PyExpr,
     rx: &Resolver<'_>,
     order_by: &[Sort],
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     if let PyExpr::Call { on, kwargs, .. } = py_expr {
         let col_expr = super::lower_expr(super::receiver(on.as_deref(), &func)?.clone(), rx)?;
 
@@ -393,7 +393,7 @@ fn convert_rolling_agg(
     py_expr: &PyExpr,
     rx: &Resolver<'_>,
     order_by: &[Sort],
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     if let PyExpr::Call { func, on, .. } = py_expr {
         // `on` is the rolling() call
         if let Some(PyExpr::Call {
@@ -477,9 +477,9 @@ fn over_order_by(
     descending: bool,
     nulls_last: bool,
     rx: &Resolver<'_>,
-) -> Result<Sort, LtseqError> {
+) -> Result<Sort, SeqFrameError> {
     let expr = super::lower_expr(order_by.clone(), rx)?;
-    let data_type = rx.data_type(&expr).map_err(LtseqError::Transpile)?;
+    let data_type = rx.data_type(&expr).map_err(SeqFrameError::Transpile)?;
     Ok(Sort {
         expr: crate::order_key::order_key(expr, &data_type),
         asc: !descending,
@@ -492,7 +492,7 @@ fn convert_window_ranking(
     py_expr: &PyExpr,
     rx: &Resolver<'_>,
     order_by: &[Sort],
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     if let PyExpr::Window {
         expr,
         partition_by,
@@ -582,7 +582,7 @@ fn convert_window_sequence(
     py_expr: &PyExpr,
     rx: &Resolver<'_>,
     table_order_by: &[Sort],
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     if let PyExpr::Window {
         expr,
         partition_by,
@@ -617,7 +617,7 @@ fn convert_window_sequence(
 fn synthesize_seq_call(
     inner: &PyExpr,
     partition_by: Option<&PyExpr>,
-) -> Result<PyExpr, LtseqError> {
+) -> Result<PyExpr, SeqFrameError> {
     let pb = match partition_by {
         Some(pb) => pb.clone(),
         None => return Ok(inner.clone()),
@@ -681,7 +681,7 @@ fn with_partition_by(
     func: &str,
     kwargs: &HashMap<String, PyExpr>,
     partition_by: PyExpr,
-) -> Result<HashMap<String, PyExpr>, LtseqError> {
+) -> Result<HashMap<String, PyExpr>, SeqFrameError> {
     if kwargs.contains_key("partition_by") {
         return Err(transpile_error!(
             "{func}() received both .over(partition_by=) and partition_by= kwarg; \
@@ -704,7 +704,7 @@ fn convert_cast_over_window(
     args: &[PyExpr],
     rx: &Resolver<'_>,
     order_by: &[Sort],
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     use crate::transpiler::contains_window_function;
 
     let on = super::receiver(on, "cast")?;
@@ -743,7 +743,7 @@ fn convert_expr_with_window_children(
     py_expr: PyExpr,
     rx: &Resolver<'_>,
     order_by: &[Sort],
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     use crate::transpiler::contains_window_function;
 
     match py_expr {
@@ -803,7 +803,7 @@ fn convert_expr_with_window_children(
                         super::lower_expr(args[0].clone(), rx)?
                     };
                     super::literals::coalesce_values(vec![on_expr, default_expr], rx)
-                        .map_err(LtseqError::Transpile)
+                        .map_err(SeqFrameError::Transpile)
                 }
                 "is_null" => {
                     let on = super::receiver(on, &func)?;
@@ -843,7 +843,7 @@ fn convert_expr_with_window_children(
                         super::lower_expr(args[2].clone(), rx)?
                     };
                     super::literals::if_else(cond_expr, true_expr, false_expr, rx)
-                        .map_err(LtseqError::Transpile)
+                        .map_err(SeqFrameError::Transpile)
                 }
                 "abs" | "ceil" | "floor" | "round" => {
                     use datafusion::functions::math::expr_fn::{abs, ceil, floor, round};
@@ -882,7 +882,7 @@ fn convert_expr_with_window_children(
                 _ if on.as_deref().is_some_and(contains_window_function)
                     || args.iter().any(contains_window_function) =>
                 {
-                    Err(LtseqError::Transpile(window_input_unsupported(&func)))
+                    Err(SeqFrameError::Transpile(window_input_unsupported(&func)))
                 }
                 _ => {
                     // For other function calls, try to handle as non-window

@@ -7,7 +7,7 @@ runs three queries on it:
 
 - **Q1, top pages.** The five most visited URLs. This is a plain
   aggregation that needs no order. It is the control query: a SQL engine such
-  as DuckDB is expected to beat LTSeq on it.
+  as DuckDB is expected to beat SeqFrame on it.
 - **Q2, sessions.** How many 30-minute sessions there are.
 - **Q3, a funnel.** How often a product page, the cart and the checkout are
   a user's three consecutive clicks.
@@ -19,7 +19,7 @@ to keep the file, and a user count to change its size:
 ## The code
 
 ```python
-hits = LTSeq.read_parquet(path).assume_sorted("userid", "eventtime")
+hits = SeqFrame.read_parquet(path).assume_sorted("userid", "eventtime")
 
 top_pages = (
     hits.agg(by=lambda r: r.url, hits=lambda g: g.url.count())
@@ -99,12 +99,12 @@ WHERE starts_with(url, 'http://shop.example/product/')
   AND starts_with(next2, 'http://shop.example/checkout');
 ```
 
-Q1 is the same query in both and LTSeq has nothing to add to it. Q2 counts
-session starts with one `LAG` in SQL, about as short as the LTSeq version.
+Q1 is the same query in both and SeqFrame has nothing to add to it. Q2 counts
+session starts with one `LAG` in SQL, about as short as the SeqFrame version.
 Q3 is where the forms differ, as in Demo B: SQL adds a `LEAD` column per extra
-step, LTSeq takes one predicate per step.
+step, SeqFrame takes one predicate per step.
 
-`py-ltseq/tests/test_launch_demos.py` checks the three answers against a
+`py-seqframe/tests/test_launch_demos.py` checks the three answers against a
 pandas computation on a smaller log, through both `assume_sorted` and
 `sort`, from in-memory data, CSV and Parquet in several partition, batch,
 file and row-group layouts.

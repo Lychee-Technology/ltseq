@@ -17,10 +17,10 @@
 //! - Handled by: crate::ops::window module
 //! - This module detects window functions and delegates
 
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::transpiler::pyexpr_to_datafusion;
 use crate::types::{dict_to_py_expr, PyExpr};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::datatypes::Schema as ArrowSchema;
 use datafusion::dataframe::DataFrame;
 use pyo3::prelude::*;
@@ -33,9 +33,12 @@ use std::sync::Arc;
 /// For window functions, it delegates to derive_with_window_functions_impl.
 ///
 /// Args:
-///     table: Reference to LTSeqTable
+///     table: Reference to SeqFrameTable
 ///     derived_cols: Dictionary mapping column names to expression dicts
-pub fn derive_impl(table: &LTSeqTable, derived_cols: &Bound<'_, PyDict>) -> PyResult<LTSeqTable> {
+pub fn derive_impl(
+    table: &SeqFrameTable,
+    derived_cols: &Bound<'_, PyDict>,
+) -> PyResult<SeqFrameTable> {
     // 1. Get schema and DataFrame
     let (df, schema) = table.require_df_and_schema()?;
 
@@ -47,11 +50,11 @@ pub fn derive_impl(table: &LTSeqTable, derived_cols: &Bound<'_, PyDict>) -> PyRe
     for (col_name, expr_item) in derived_cols.iter() {
         let col_name_str = col_name
             .extract::<String>()
-            .map_err(|_| LtseqError::Validation("Column name must be string".into()))?;
+            .map_err(|_| SeqFrameError::Validation("Column name must be string".into()))?;
 
         let expr_dict = expr_item
             .cast::<PyDict>()
-            .map_err(|_| LtseqError::Validation("Expression must be dict".into()))?;
+            .map_err(|_| SeqFrameError::Validation("Expression must be dict".into()))?;
 
         parsed_cols.push((col_name_str, dict_to_py_expr(expr_dict)?));
     }
@@ -61,11 +64,11 @@ pub fn derive_impl(table: &LTSeqTable, derived_cols: &Bound<'_, PyDict>) -> PyRe
 }
 
 fn derive_parsed(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     df: &Arc<DataFrame>,
     schema: &ArrowSchema,
     parsed_cols: Vec<(String, PyExpr)>,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let has_window_functions = parsed_cols
         .iter()
         .any(|(_, py_expr)| crate::transpiler::contains_window_function(py_expr));
@@ -106,10 +109,10 @@ fn derive_parsed(
         &table.sort_specs,
         sort_specs.len(),
     )
-    .map_err(|e| LtseqError::Runtime(format!("Derive execution failed: {}", e)))?;
+    .map_err(|e| SeqFrameError::Runtime(format!("Derive execution failed: {}", e)))?;
 
-    // 6. Return new LTSeqTable with derived columns added (schema recomputed).
-    Ok(LTSeqTable::from_df(
+    // 6. Return new SeqFrameTable with derived columns added (schema recomputed).
+    Ok(SeqFrameTable::from_df(
         Arc::clone(&table.session),
         result_df,
         sort_specs,
@@ -121,7 +124,10 @@ fn derive_parsed(
 ///
 /// Delegates to the window module's native cumulative-sum builder.
 /// This is a delegation point for the cum_sum() method in lib.rs.
-pub fn cum_sum_impl(table: &LTSeqTable, cum_exprs: Vec<Bound<'_, PyDict>>) -> PyResult<LTSeqTable> {
+pub fn cum_sum_impl(
+    table: &SeqFrameTable,
+    cum_exprs: Vec<Bound<'_, PyDict>>,
+) -> PyResult<SeqFrameTable> {
     crate::ops::window::cum_sum_impl(table, cum_exprs)
 }
 
@@ -130,8 +136,8 @@ pub fn cum_sum_impl(table: &LTSeqTable, cum_exprs: Vec<Bound<'_, PyDict>>) -> Py
 /// This is a re-export delegation that routes to the window module.
 /// Kept here for backward compatibility with lib.rs references.
 pub fn derive_with_window_functions_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     derived_cols: &Bound<'_, PyDict>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     crate::ops::window::derive_with_window_functions_impl(table, derived_cols)
 }

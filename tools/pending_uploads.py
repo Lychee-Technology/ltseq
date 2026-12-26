@@ -36,7 +36,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-PROJECT = "ltseq"
+PROJECT = "seqframe"
 VERIFY_ATTEMPTS = 10
 VERIFY_DELAY_SECONDS = 30
 

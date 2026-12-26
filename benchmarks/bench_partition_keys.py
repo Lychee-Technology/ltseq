@@ -25,7 +25,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "py-ltseq"))
+sys.path.insert(0, str(Path(__file__).parent.parent / "py-seqframe"))
 
 
 def build_table(rows: int):
@@ -73,10 +73,10 @@ def main() -> None:
     parser.add_argument("--repeat", type=int, default=15)
     args = parser.parse_args()
 
-    from ltseq import LTSeq
+    from seqframe import SeqFrame
 
     table = build_table(args.rows)
-    t = LTSeq.from_arrow(table)
+    t = SeqFrame.from_arrow(table)
     print(f"{args.rows:,} distinct keys, {args.repeat} repeats\n")
     print("| step | key columns | median (ms) | IQR (ms) |")
     print("|---|---|---|---|")

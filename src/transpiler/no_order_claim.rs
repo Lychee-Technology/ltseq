@@ -5,7 +5,7 @@
 //! join its set. DataFusion 55's `window_equivalence_properties` turns that
 //! into an ordering of the window column, and `EnforceSorting` then drops a
 //! later sort the claimed ordering satisfies. The claims it derives are wrong
-//! for the windows LTSeq builds:
+//! for the windows SeqFrame builds:
 //!
 //! - A sliding frame (`rolling(n)`) with no `partition_by` is claimed `ASC
 //!   NULLS LAST` for an increasing aggregate (`DESC NULLS LAST` for `min`)
@@ -23,7 +23,7 @@
 //! values, so it cannot tell these windows from the ones its claim holds for.
 //! [`claiming_no_order`] wraps a window's aggregate so that it claims
 //! nothing, and [`super::window_native::aggregate_to_window`], which builds
-//! every window aggregate LTSeq plans, applies it. The cost is the sort a
+//! every window aggregate SeqFrame plans, applies it. The cost is the sort a
 //! running `max` or `min` of a non-NULL column made unnecessary; a sort by a
 //! window column now always runs. Set monotonicity feeds nothing but these
 //! window orderings in DataFusion 55, so grouped and ungrouped aggregates do

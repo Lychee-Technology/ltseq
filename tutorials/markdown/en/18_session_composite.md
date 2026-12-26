@@ -33,9 +33,9 @@ action IS `exit`, but 140 ≤ 300 so it must **not** break; u3's 10→3800 gap o
 3790 seconds **breaks on the time rule alone**.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-events = LTSeq.from_rows([
+events = SeqFrame.from_rows([
     {"user": "u1", "ts": 0, "action": "login"},
     {"user": "u1", "ts": 60, "action": "view"},
     {"user": "u1", "ts": 300, "action": "add_cart"},
@@ -75,7 +75,7 @@ pair, or Python pairs the wrong operands (`600 | (...)`) and raises `TypeError`.
 rule readable.
 
 ```python
-from ltseq import if_else
+from seqframe import if_else
 
 flagged = stamped.derive(
     brk=lambda r: if_else(

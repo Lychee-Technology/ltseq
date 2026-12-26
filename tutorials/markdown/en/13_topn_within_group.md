@@ -24,9 +24,9 @@ A trade table `trades(symbol, amount)` with 11 rows across three symbols. Goals:
 3. The three largest **amounts per symbol** (values only, no full rows).
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-trades = LTSeq.from_rows([
+trades = SeqFrame.from_rows([
     {"symbol": "T1", "amount": 310.0},
     {"symbol": "T1", "amount": 120.0},
     {"symbol": "T1", "amount": 240.0},
@@ -67,7 +67,7 @@ trades.show(11)
 ## Step 1 · Global Top-N: sort + slice
 
 SQL's `ORDER BY amount DESC LIMIT 3` reads as "sort everything, take three
-rows". In LTSeq that is `sort(desc=True)` + `slice(offset, length)` — the most
+rows". In SeqFrame that is `sort(desc=True)` + `slice(offset, length)` — the most
 direct spelling.
 
 ```python
@@ -105,7 +105,7 @@ prior `sort()`. `partition_by=r.symbol` ranks independently inside each symbol;
 `descending=True` orders by amount largest-first.
 
 ```python
-from ltseq import rank
+from seqframe import rank
 
 ranked = trades.derive(
     rk=lambda r: rank().over(
@@ -154,7 +154,7 @@ top3.show()
 ## Step 3 · Values only, no rows: the top_k aggregation
 
 Many reports only need "the three largest amounts per symbol", not the rows.
-LTSeq provides `g.col.top_k(k)` in aggregation context — it returns the k
+SeqFrame provides `g.col.top_k(k)` in aggregation context — it returns the k
 largest values joined into a string.
 
 ```python

@@ -6,7 +6,7 @@ they came from. `collect` reads its token from the `GH_TOKEN` (or
 `gh auth token`:
 
     python tools/ci_baseline.py collect \\
-        --repo Lychee-Technology/ltseq --runs 10 --out ci-baseline/
+        --repo seqframe/seqframe --runs 10 --out ci-baseline/
     python tools/ci_baseline.py report ci-baseline/ > ci-baseline/report.md
 
 `collect` writes into a new or empty directory and refuses any other, so
@@ -95,7 +95,7 @@ from typing import Any, Iterable
 API = "https://api.github.com"
 
 # --------------------------------------------------------------------------
-# Pure helpers (tested in py-ltseq/tests/test_ci_baseline.py)
+# Pure helpers (tested in py-seqframe/tests/test_ci_baseline.py)
 # --------------------------------------------------------------------------
 
 
@@ -580,8 +580,8 @@ def junit_summary(xml_text: str, slowest: int = 25) -> dict[str, Any]:
     """Test counts, total time, per-file time, the slowest node IDs, and skip/xfail reasons.
 
     A node ID is rebuilt from the JUnit class name and test name as pytest
-    writes them ("py-ltseq.tests.test_x.TestY" + "test_z[p]" ->
-    "py-ltseq/tests/test_x.py::TestY::test_z[p]"), which is close enough
+    writes them ("py-seqframe.tests.test_x.TestY" + "test_z[p]" ->
+    "py-seqframe/tests/test_x.py::TestY::test_z[p]"), which is close enough
     to select the test again; a class name pytest could not map to a file
     is kept as it is.
     """

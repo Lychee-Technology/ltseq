@@ -25,9 +25,9 @@ direction ∈ {in, out, deny}. Goals:
    **noise insertion** (a deny between in and out).
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-swipes = LTSeq.from_rows([
+swipes = SeqFrame.from_rows([
     {"person": "p1", "ts": 0, "direction": "in"},
     {"person": "p1", "ts": 25, "direction": "out"},
     {"person": "p1", "ts": 120, "direction": "in"},
@@ -124,7 +124,7 @@ Any pairing solution needs independent verification. Aggregate in/out counts
 per person — unequal counts mean something is off.
 
 ```python
-from ltseq import count_if
+from seqframe import count_if
 
 audit = (
     swipes
@@ -155,7 +155,7 @@ audit.show()
 **Notes**
 
 - `count_if(g.direction == "in")`: counts only rows matching the predicate —
-  imported from `ltseq`'s top level, aggregation context only.
+  imported from `seqframe`'s top level, aggregation context only.
 - Reading the audit: p1 balanced; p2 one extra in (double-in); p3 one extra
   out (orphan out); p4 counts balance **but pairing failed** — the audit is
   necessary, not sufficient; run both checks.

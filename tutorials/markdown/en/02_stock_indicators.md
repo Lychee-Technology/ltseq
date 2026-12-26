@@ -33,7 +33,7 @@ demonstrate the I/O round-trip.
 ```python
 import random
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 rng = random.Random(42)
 price, closes = 100.0, []
@@ -43,9 +43,9 @@ for _ in range(60):
 
 dates = [f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}" for i in range(60)]
 
-LTSeq.from_dict({"date": dates, "close": closes}).write_csv("stock.csv")
+SeqFrame.from_dict({"date": dates, "close": closes}).write_csv("stock.csv")
 
-stock = LTSeq.read_csv("stock.csv")
+stock = SeqFrame.read_csv("stock.csv")
 stock.head(3).show()
 ```
 
@@ -109,7 +109,7 @@ indicators.select("date", "close", "ma_5", "ma_20", "ret", "vol_20").head(4).sho
 - `rolling(5).mean()` means SQL `ROWS BETWEEN 4 PRECEDING AND CURRENT ROW`:
   **partial frames** — near the head of the series it aggregates over however
   many rows exist, instead of emitting NULL like pandas `min_periods=5`. This
-  is a deliberate LTSeq-vs-pandas behavioral difference to keep in mind when
+  is a deliberate SeqFrame-vs-pandas behavioral difference to keep in mind when
   aligning indicators.
 - Supported rolling aggregations: `mean / sum / min / max / count / std`.
 - `pct_change()` = `(x - x.shift(1)) / x.shift(1)`; the first row is NULL.
@@ -120,7 +120,7 @@ indicators.select("date", "close", "ma_5", "ma_20", "ret", "vol_20").head(4).sho
 ## Step 2 · State labels and filtering
 
 ```python
-from ltseq import when
+from seqframe import when
 
 labeled = indicators.derive(
     ret_pct=lambda r: (r.ret * 100).round(2).fill_null(0.0),
@@ -172,16 +172,16 @@ other lines stay the same:
 # Three common ways (pick one):
 #
 # 1) Local CSV exported from your broker / akshare / yfinance, columns renamed
-#    stock = LTSeq.read_csv("my_stock.csv")           # columns: date, close
+#    stock = SeqFrame.read_csv("my_stock.csv")           # columns: date, close
 #
 # 2) Parquet (bigger data + native date types):
-#    stock = LTSeq.read_parquet("my_stock.parquet")
+#    stock = SeqFrame.read_parquet("my_stock.parquet")
 #
 # 3) Bridge from an existing pandas / polars / duckdb pipeline
 #    (Arrow sources are zero-copy; pandas converts to Arrow first):
-#    stock = LTSeq.from_pandas(df)
-#    stock = LTSeq.from_arrow(pa_table)
-#    stock = LTSeq.from_arrow(duckdb.sql("SELECT date, close FROM quotes"))
+#    stock = SeqFrame.from_pandas(df)
+#    stock = SeqFrame.from_arrow(pa_table)
+#    stock = SeqFrame.from_arrow(duckdb.sql("SELECT date, close FROM quotes"))
 #
 # Use one of them in place of the sample-data cell, then rerun Steps 1 and 2.
 ```
@@ -207,4 +207,4 @@ other lines stay the same:
 - Turn the ma5/ma20 relationship into a signal column — groundwork for case 03.
 
 ---
-**Previous**: [01 · Hello LTSeq](01_hello_sequence.md) · **Next**: [03 · Golden cross](03_golden_cross.md)
+**Previous**: [01 · Hello SeqFrame](01_hello_sequence.md) · **Next**: [03 · Golden cross](03_golden_cross.md)
