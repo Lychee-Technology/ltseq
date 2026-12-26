@@ -94,8 +94,9 @@ def test_a_wheel_is_known_by_its_digest_and_not_by_its_name(tmp_path):
 def test_a_wheel_this_store_built_has_its_commit(tmp_path):
     store = subjects.Store(tmp_path / "store")
     good = make_wheel(tmp_path / WHEEL)
-    record = {"commit": "c" * 40, "wheel_sha256": subjects.sha256_file(good)}
-    output.keep(store.root / "builds" / "k.json", output.to_json(record))
+    recipe = {"commit": "c" * 40}
+    record = {**recipe, "wheel_sha256": subjects.sha256_file(good)}
+    output.keep(store.root / "builds" / f"{subjects.recipe_key(recipe)}.json", output.to_json(record))
     assert subjects.resolve(store, tmp_path, f"a=wheel:{good}", print)["commit"] == "c" * 40
 
 
@@ -252,6 +253,83 @@ def test_two_builds_of_one_recipe_at_once_leave_each_other_alone(tmp_path, repo,
     assert built["wheel_sha256"] == made["first_0"]
     assert [json.loads(p.read_text()) for p in (store.root / "builds").iterdir()] == [built]
     assert list((store.root / "src").iterdir()) == []
+
+
+@pytest.fixture
+def two_builds(repo, tmp_path, monkeypatch):
+    """A store that built HEAD and HEAD~1 into wheels of their own, and what to call after each compilation."""
+    root, git = repo
+    (root / "Cargo.toml").write_text("[profile.release]\n")
+    git("add", "Cargo.toml")
+    git("commit", "-q", "-m", "three")
+    git("commit", "-q", "--allow-empty", "-m", "four")
+    store, execute, compiled = subjects.Store(tmp_path / "store"), subjects.run, []
+
+    def run(command, **options):
+        if command[0] == "git" or command[0] == "tar":
+            return execute(command, **options)
+        if "maturin" in command:
+            make_wheel(Path(command[-1]) / WHEEL, extensions=(f"ltseq_core.{len(compiled)}.so",))
+            compiled.append(options["cwd"])
+            for act in after_compiling:
+                act()
+        return "stated"
+
+    def resolve(text):
+        return subjects.resolve(store, root, f"a={text}", lambda message: None)
+
+    after_compiling = []
+    monkeypatch.setattr(subjects, "run", run)
+    built = [resolve(f"commit:{git('rev-parse', revision)}") for revision in ("HEAD", "HEAD~1")]
+    assert built[0]["commit"] != built[1]["commit"] and built[0]["wheel_sha256"] != built[1]["wheel_sha256"]
+    recipes = [{k: v for k, v in s["build"].items() if k != "wheel_sha256"} for s in built]
+    paths = [store.root / "builds" / f"{subjects.recipe_key(recipe)}.json" for recipe in recipes]
+    assert sorted(paths) == sorted((store.root / "builds").iterdir())
+    return resolve, built, paths, after_compiling
+
+
+def test_exchanged_build_records_are_refused(two_builds):
+    """Each is whole and its wheel is there, so one commit's wheel was measured as the other's."""
+    resolve, built, (one, other), _ = two_builds
+    spare = one.with_suffix(".spare")
+    one.rename(spare)
+    other.rename(one)
+    spare.rename(other)
+    for subject in built:
+        for text in (f"commit:{subject['commit']}", f"wheel-sha256:{subject['wheel_sha256']}"):
+            with pytest.raises(subjects.InvalidInput, match="not the record of the build it is named after"):
+                resolve(text)
+
+
+def test_a_build_record_copied_over_another_is_refused(two_builds):
+    resolve, built, (one, other), _ = two_builds
+    one.unlink()
+    one.write_bytes(other.read_bytes())
+    # The wheel whose record is gone would otherwise pass for one that was not built here.
+    for text in (f"commit:{built[0]['commit']}", *(f"wheel-sha256:{s['wheel_sha256']}" for s in built)):
+        with pytest.raises(subjects.InvalidInput, match="not the record of the build it is named after"):
+            resolve(text)
+    assert resolve(f"commit:{built[1]['commit']}") == built[1]
+    one.unlink()  # As the refusal says.
+    assert resolve(f"commit:{built[0]['commit']}")["commit"] == built[0]["commit"]
+
+
+def test_another_builds_record_that_appears_during_a_build_is_refused(two_builds):
+    resolve, built, (one, other), after_compiling = two_builds
+    one.unlink()
+    after_compiling.append(lambda: one.write_bytes(other.read_bytes()))
+    with pytest.raises(subjects.InvalidInput, match="not the record of the build it is named after"):
+        resolve(f"commit:{built[0]['commit']}")
+
+
+@pytest.mark.parametrize("text", ["", "[]", "{", '{"commit": "c"}'])
+def test_a_broken_build_record_is_refused(two_builds, text):
+    resolve, built, (one, _), _ = two_builds
+    one.unlink()
+    one.write_text(text)
+    for asked in (f"commit:{built[0]['commit']}", f"wheel-sha256:{built[0]['wheel_sha256']}"):
+        with pytest.raises(subjects.InvalidInput, match="build record|record of the build"):
+            resolve(asked)
 
 
 def test_an_environment_is_made_by_one_process_at_a_time(tmp_path, monkeypatch):

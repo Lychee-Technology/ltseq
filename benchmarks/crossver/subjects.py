@@ -141,12 +141,13 @@ class Store:
         return found[0]
 
     def build_of(self, digest: str) -> dict[str, Any] | None:
-        """The record of the build that made this wheel here, if one did."""
-        for path in sorted((self.root / "builds").glob("*.json")):
-            record = json.loads(path.read_text())
-            if record["wheel_sha256"] == digest:
-                return record
-        return None
+        """The record of the build that made this wheel here, if one did.
+
+        One record that is not what its name says is enough to refuse: it may
+        have taken the place of this wheel's own.
+        """
+        records = [read_build(path) for path in sorted((self.root / "builds").glob("*.json"))]
+        return next((record for record in records if record["wheel_sha256"] == digest), None)
 
     def making(self, name: str) -> AbstractContextManager[None]:
         """Held by whoever makes, or looks for, something that every process makes in the same place."""
@@ -195,6 +196,28 @@ def cargo_configuration(source: Path) -> dict[str, Any]:
     return merged
 
 
+def recipe_key(recipe: dict[str, Any]) -> str:
+    """The name of a recipe's build record in the store."""
+    return hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
+
+
+def read_build(path: Path) -> dict[str, Any]:
+    """A build record, checked against the recipe whose digest names it.
+
+    So a record found under the name of a requested recipe is of that recipe,
+    commit included. One that was put in another's place is refused, however
+    whole it is.
+    """
+    try:
+        record = json.loads(path.read_bytes())
+        recipe = {name: value for name, value in record.items() if name != "wheel_sha256"}
+        if recipe_key(recipe) == path.stem and isinstance(record.get("wheel_sha256"), str):
+            return record
+    except (OSError, ValueError, AttributeError) as error:
+        raise InvalidInput(f"{path} is not a readable build record: {error}; delete it to build again") from error
+    raise InvalidInput(f"{path} is not the record of the build it is named after; delete it to build again")
+
+
 def build(store: Store, repo: Path, resolved: dict[str, Any], log: Any) -> dict[str, Any]:
     """The build record of a commit's release wheel, building it unless the store has it."""
     sources = store.root / "src"
@@ -228,8 +251,7 @@ def build_export(store: Store, source: Path, out: Path, resolved: dict[str, Any]
         "rustflags": None,  # BUILD_VARIABLES
         "cargo_configuration": cargo_configuration(source),
     }
-    key = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
-    path = store.root / "builds" / f"{key}.json"
+    path = store.root / "builds" / f"{recipe_key(recipe)}.json"
     if path.exists():
         return recorded_build(store, path)
     log(f"building {resolved['commit'][:12]} in release mode (fat LTO; this takes minutes)")
@@ -254,8 +276,8 @@ def build_export(store: Store, source: Path, out: Path, resolved: dict[str, Any]
 
 
 def recorded_build(store: Store, path: Path) -> dict[str, Any]:
-    """A finished build's record, whose wheel the store still holds unchanged."""
-    record = json.loads(path.read_text())
+    """The record of the finished build that ``path`` names, whose wheel the store still holds unchanged."""
+    record = read_build(path)
     store.wheel_path(record["wheel_sha256"])
     return record
 

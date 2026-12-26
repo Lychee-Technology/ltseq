@@ -39,13 +39,16 @@ A subject is `LABEL=commit:REV`, `tag:NAME`, `wheel:PATH` or
   compiler, release profile, cargo configuration and command. Variables that
   change a build, such as `RUSTFLAGS`, are removed. A dirty working tree is
   not an input: commit first. Each build extracts the commit again, so files
-  left by an earlier attempt are not an input either; a finished build is
-  reused as its wheel. Each build also starts from an empty cargo target
+  left by an earlier attempt are not an input either. A finished build is
+  reused as its wheel, after its record is checked against the recipe (commit,
+  compiler and flags) whose digest names it. A record in another's place is
+  refused; delete it to build again. Each build also starts from an empty cargo target
   directory. A shared one would save minutes, but cargo then took one
   revision's extension for another's while this harness was being written.
 - A wheel's members are checked against its `RECORD`. A wheel does not say
   which commit or flags it was built from, so both are reported as not
-  recorded, unless this store built that very wheel.
+  recorded, unless this store built that very wheel. Looking that up checks
+  every build record in the store in the same way.
 
 Published wheels are built in a manylinux container. To measure what users
 install, give the published wheel, not its tag.
