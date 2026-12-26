@@ -5,6 +5,13 @@ Each directory holds a run with every raw sample, and the diffs computed from
 it; `test_crossver_benchmark.py` checks that the diffs are what the runs give.
 How to read them: [BENCHMARK_CROSS_VERSION.md](../../../docs/BENCHMARK_CROSS_VERSION.md).
 
+The raw files retain the earlier worker digests (`a5295552f38f5e36` for
+foundation, `8820f38503608923` for public). That worker digested each result
+between trials, so later RSS peaks can include memory retained by validation.
+It also timed grouped scalar planning inside execution. The reports were
+regenerated using paired block ratios; the samples were not remeasured.
+Remeasure with the current worker before using these builds as baselines.
+
 Measured on 2026-12-24, unless a section says otherwise, in an LXC container
 with 8 of the CPUs of an Intel Core i7-8700K. The container shares its host, so
 expect more noise than on a machine of its own.
@@ -14,14 +21,14 @@ expect more noise than on a machine of its own.
 `v0.1.0`, `v0.1.0` again and `main` at `062b840`, interleaved in one run of
 6 blocks, so the A/A pair shows the noise of the comparison beside it.
 
-- [A/A](revisions/diff-v0.1.0-again.md): identical builds differ by up to 7% in
-  the median wall time (`session_count`, defaults lane), and by up to 1.24 times
+- [A/A](revisions/diff-v0.1.0-again.md): identical builds differ by up to 9.6% in
+  paired wall time (`group_sum`, equivalent lane), and by up to 1.24 times
   in one block (`group_sum`).
 - [`v0.1.0` against `main`](revisions/diff-main.md): `sort_tail` takes 0.08 times
-  as long at 1,000,000 rows, with half the peak memory, and 0.41 times at
+  as long at 1,000,000 rows, and 0.40 times at
   10,000, which is what #582 changed. The other wall ratios of the equivalent
-  lane are within 8% of 1, about what the A/A shows. In the defaults lane
-  `session_count` has 1.17, but its blocks range from 0.81 to 1.31, so it shows
+  lane are within 10% of 1, about what the A/A shows. In the defaults lane
+  `session_count` has 1.075, but its blocks range from 0.81 to 1.31, so it shows
   nothing; `pattern_count` has no ratio: since #573 the call needs a declared
   order, so the two builds answer different contracts.
 
@@ -36,8 +43,8 @@ python benchmarks/crossver/cli.py run --subject v0.1.0=tag:v0.1.0 --subject v0.1
 trips of January 2023, from release `v0.1.0` of the catalog, pinned to its commit
 and manifest digest. Measured on 2026-12-25. The catalog's tool downloaded the
 prepared files from the release, and they have the digests the manifest states.
-The upstream file was in the cache and was checked as well. Medians differ by up
-to 4%. The run has no A/A pair, so it cannot say whether any of that is more than
+The upstream file was in the cache and was checked as well. Paired wall ratios differ
+from 1 by up to 8%. The run has no A/A pair, so it cannot say whether any of that is more than
 noise.
 
 It is the second run on this data. The first was set aside for its

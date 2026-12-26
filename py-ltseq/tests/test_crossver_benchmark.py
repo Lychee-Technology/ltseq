@@ -1175,6 +1175,48 @@ def test_a_valid_pair_has_ratios(run):
     assert "0.500" in text
 
 
+def test_interleaved_ratios_pair_by_block_and_show_peak_load(run):
+    # Blocks have ratios 2 and 1/2. Pooling gives 6 / 9 instead of 1.25.
+    for o in run["observations"]:
+        value = {"old": [1, 8], "new": [2, 4]}[o["subject"]][o["block"]]
+        for name in ("wall_s", "execute_s", "cpu_s", "first_output_s", "peak_rss_bytes"):
+            o["samples"][name] = [value, value]
+    one_observation(run, "new", block=1)["other_cpu_cores"] = 2.75
+    run["observations"].reverse()
+    diff = diff_of(run)
+    row = diff["lanes"]["equivalent"][0]
+    assert row["block_wall_ratios"] == {"min": 0.5, "max": 2, "n": 2}
+    assert row["ratios"] == {m: None if m == "plan_s" else 1.25 for m in record.METRICS}
+    assert "0.000 / 2.750" in compare.render(diff)
+    other = {**run, "started": "2026-12-25T00:00:00+00:00"}
+    separate = diff_of(run, other)["lanes"]["equivalent"][0]
+    assert separate["ratios"]["wall_s"] == pytest.approx(6 / 9)
+    assert separate["block_wall_ratios"] is None
+
+
+def test_a_subject_is_not_its_own_repetition(run):
+    with pytest.raises(record.IncompatibleRun, match="two labels"):
+        diff_of(run, candidate="old")
+
+
+def test_two_run_report_names_omissions_and_both_plans(run):
+    other = copy.deepcopy(run)
+    other["plan"].update(blocks=1, lanes=["defaults"])
+    other["observations"] = [o for o in other["observations"] if o["block"] == 0 and o["lane"] == "defaults"]
+    diff = diff_of(run, other)
+    assert diff["base"]["omitted_lanes"] == ["equivalent"]
+    text = compare.render(diff)
+    assert "2 blocks of" in text and "1 block of" in text and "Omitted lanes: equivalent" in text
+    other["suite"]["id"] = "elsewhere"
+    other["suite"]["workloads"]["v"] = other["suite"]["workloads"].pop("w")
+    other["plan"]["workloads"] = ["v"]
+    for o in other["observations"]:
+        o["workload"] = "v"
+    text = compare.render(diff_of(run, other))
+    for phrase in ("elsewhere v1", "s v1", "Omitted workloads: w", "Omitted workloads: v", "No shared"):
+        assert phrase in text
+
+
 @pytest.mark.parametrize("status", ["execution_failure", "wrong_result", "unverified"])
 @pytest.mark.parametrize("label", ["old", "new"])
 def test_an_invalid_side_suppresses_every_ratio(run, status, label):

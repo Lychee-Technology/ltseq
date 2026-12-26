@@ -1,10 +1,5 @@
 {
- "schema": "ltseq-crossver-diff/2",
- "suite": {
-  "id": "foundation",
-  "version": 1,
-  "sha256": "a5295552f38f5e36f5bf7156924c0416bd65ff017ea5415fd84f25cfdd4aadb6"
- },
+ "schema": "ltseq-crossver-diff/3",
  "base": {
   "label": "v0.1.0",
   "requested": {
@@ -23,7 +18,51 @@
    "opt-level": 3,
    "strip": "symbols"
   },
-  "run_sha256": "ab57765a3f1e46859c9bdf538e26dc05bdc4382cc136b54bd075156349dedc38"
+  "run_sha256": "ab57765a3f1e46859c9bdf538e26dc05bdc4382cc136b54bd075156349dedc38",
+  "suite": {
+   "id": "foundation",
+   "version": 1,
+   "sha256": "a5295552f38f5e36f5bf7156924c0416bd65ff017ea5415fd84f25cfdd4aadb6"
+  },
+  "host": {
+   "cpu_model": "Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz",
+   "usable_cpus": [
+    0,
+    2,
+    4,
+    5,
+    6,
+    7,
+    9,
+    10
+   ],
+   "os": "Debian GNU/Linux 13 (trixie)",
+   "kernel": "Linux 7.0.14-34-pve"
+  },
+  "plan": {
+   "lanes": [
+    "equivalent",
+    "defaults"
+   ],
+   "workloads": [
+    "filter_project_10k",
+    "window_lag_10k",
+    "group_sum_10k",
+    "sort_tail_10k",
+    "session_count_10k",
+    "pattern_count_10k"
+   ],
+   "blocks": 2,
+   "warmups": 2,
+   "trials": 5,
+   "pin": {
+    "target_partitions": 4,
+    "batch_size": 8192
+   },
+   "cpus": null
+  },
+  "omitted_lanes": [],
+  "omitted_workloads": []
  },
  "candidate": {
   "label": "broken-behaviour",
@@ -38,53 +77,60 @@
   "extension_sha256": "8a24d452afc992695f0c2c06bbe3620a6faada110fdc640303daff486fad41bd",
   "rustc": null,
   "release_profile": null,
-  "run_sha256": "ab57765a3f1e46859c9bdf538e26dc05bdc4382cc136b54bd075156349dedc38"
+  "run_sha256": "ab57765a3f1e46859c9bdf538e26dc05bdc4382cc136b54bd075156349dedc38",
+  "suite": {
+   "id": "foundation",
+   "version": 1,
+   "sha256": "a5295552f38f5e36f5bf7156924c0416bd65ff017ea5415fd84f25cfdd4aadb6"
+  },
+  "host": {
+   "cpu_model": "Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz",
+   "usable_cpus": [
+    0,
+    2,
+    4,
+    5,
+    6,
+    7,
+    9,
+    10
+   ],
+   "os": "Debian GNU/Linux 13 (trixie)",
+   "kernel": "Linux 7.0.14-34-pve"
+  },
+  "plan": {
+   "lanes": [
+    "equivalent",
+    "defaults"
+   ],
+   "workloads": [
+    "filter_project_10k",
+    "window_lag_10k",
+    "group_sum_10k",
+    "sort_tail_10k",
+    "session_count_10k",
+    "pattern_count_10k"
+   ],
+   "blocks": 2,
+   "warmups": 2,
+   "trials": 5,
+   "pin": {
+    "target_partitions": 4,
+    "batch_size": 8192
+   },
+   "cpus": null
+  },
+  "omitted_lanes": [],
+  "omitted_workloads": []
  },
  "same_build": false,
  "interleaved": true,
- "plan": {
-  "lanes": [
-   "equivalent",
-   "defaults"
-  ],
-  "workloads": [
-   "filter_project_10k",
-   "window_lag_10k",
-   "group_sum_10k",
-   "sort_tail_10k",
-   "session_count_10k",
-   "pattern_count_10k"
-  ],
-  "blocks": 2,
-  "warmups": 2,
-  "trials": 5,
-  "pin": {
-   "target_partitions": 4,
-   "batch_size": 8192
-  },
-  "cpus": null
- },
  "datasets": {
   "events-10k": {
    "sha256": "e2c8ae1968dfd048638648e8ab1b04d1f31b0ba9e3983e4a4e820b934fa54aab",
    "catalog": null,
    "sources": null
   }
- },
- "host": {
-  "cpu_model": "Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz",
-  "usable_cpus": [
-   0,
-   2,
-   4,
-   5,
-   6,
-   7,
-   9,
-   10
-  ],
-  "os": "Debian GNU/Linux 13 (trixie)",
-  "kernel": "Linux 7.0.14-34-pve"
  },
  "lanes": {
   "equivalent": [
@@ -110,6 +156,7 @@
       "batch_size": 8192,
       "target_partitions": 4
      },
+     "other_cpu_cores_max": 0.36419221140098895,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -176,8 +223,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 5634388.475872562,
-     "other_cpu_cores_max": 0.36419221140098895
+     "rows_per_s": 5634388.475872562
     },
     "candidate": {
      "status": "wrong_result",
@@ -195,7 +241,8 @@
       "default_target_partitions": 8,
       "target_partitions": 4,
       "batch_size": 8192
-     }
+     },
+     "other_cpu_cores_max": 0.37615812323695136
     }
    },
    {
@@ -203,12 +250,12 @@
     "status": "comparable",
     "reasons": [],
     "ratios": {
-     "wall_s": 1.0023080046490944,
-     "cpu_s": 1.0128125679095106,
-     "plan_s": 1.204883899653079,
-     "execute_s": 0.9910540740188211,
-     "first_output_s": 0.9996053471679798,
-     "peak_rss_bytes": 0.991897530444908
+     "wall_s": 1.0134898654100652,
+     "cpu_s": 1.0277232944207002,
+     "plan_s": 1.1371023068229085,
+     "execute_s": 0.9963310401671766,
+     "first_output_s": 1.0044147552992395,
+     "peak_rss_bytes": 0.9914657346505513
     },
     "block_wall_ratios": {
      "min": 0.9914290869326061,
@@ -230,6 +277,7 @@
       "target_partitions": 4,
       "batch_size": 8192
      },
+     "other_cpu_cores_max": 0.2668634596416798,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -296,8 +344,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 4296760.028100811,
-     "other_cpu_cores_max": 0.2668634596416798
+     "rows_per_s": 4296760.028100811
     },
     "candidate": {
      "status": "valid",
@@ -314,6 +361,7 @@
       "target_partitions": 4,
       "batch_size": 8192
      },
+     "other_cpu_cores_max": 0.4619420954575729,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -380,8 +428,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 4286865.921623659,
-     "other_cpu_cores_max": 0.4619420954575729
+     "rows_per_s": 4286865.921623659
     }
    },
    {
@@ -406,6 +453,7 @@
       "default_target_partitions": 8,
       "default_batch_size": 16384
      },
+     "other_cpu_cores_max": 0.12846380546469466,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -472,8 +520,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 3364605.6606462095,
-     "other_cpu_cores_max": 0.12846380546469466
+     "rows_per_s": 3364605.6606462095
     },
     "candidate": {
      "status": "execution_failure",
@@ -491,7 +538,8 @@
       "target_partitions": 4,
       "batch_size": 8192,
       "default_target_partitions": 8
-     }
+     },
+     "other_cpu_cores_max": null
     }
    },
    {
@@ -501,12 +549,12 @@
      "the base ran tail, the candidate slice-from-count"
     ],
     "ratios": {
-     "wall_s": 0.9251570570088568,
-     "cpu_s": 0.8844577565631945,
-     "plan_s": 0.939956235092551,
-     "execute_s": 0.9188978078307535,
-     "first_output_s": 0.9250776670605194,
-     "peak_rss_bytes": 0.9755926558871215
+     "wall_s": 0.9292650856912337,
+     "cpu_s": 0.8827400173139741,
+     "plan_s": 0.9236542672124715,
+     "execute_s": 0.9206309631461824,
+     "first_output_s": 0.9292041851654149,
+     "peak_rss_bytes": 0.9744832922831907
     },
     "block_wall_ratios": {
      "min": 0.8998517541349603,
@@ -528,6 +576,7 @@
       "target_partitions": 4,
       "batch_size": 8192
      },
+     "other_cpu_cores_max": 0.0,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -594,8 +643,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 1103519.32728579,
-     "other_cpu_cores_max": 0.0
+     "rows_per_s": 1103519.32728579
     },
     "candidate": {
      "status": "valid",
@@ -612,6 +660,7 @@
       "batch_size": 8192,
       "default_target_partitions": 8
      },
+     "other_cpu_cores_max": 0.2099202290798693,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -678,8 +727,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 1192791.3416707858,
-     "other_cpu_cores_max": 0.2099202290798693
+     "rows_per_s": 1192791.3416707858
     }
    },
    {
@@ -704,6 +752,7 @@
       "batch_size": 8192,
       "default_batch_size": 16384
      },
+     "other_cpu_cores_max": 0.33763247393363227,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -762,8 +811,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 14674838.595119001,
-     "other_cpu_cores_max": 0.33763247393363227
+     "rows_per_s": 14674838.595119001
     },
     "candidate": {
      "status": "unsupported",
@@ -772,7 +820,8 @@
      ],
      "adapters": [],
      "contracts": [],
-     "engine": null
+     "engine": null,
+     "other_cpu_cores_max": null
     }
    },
    {
@@ -780,12 +829,12 @@
     "status": "comparable",
     "reasons": [],
     "ratios": {
-     "wall_s": 0.9075789357786458,
-     "cpu_s": 0.8995556531894797,
-     "plan_s": 0.9981762917933132,
-     "execute_s": 0.9076465938321545,
+     "wall_s": 0.9045375847917783,
+     "cpu_s": 0.8816669509054084,
+     "plan_s": 0.9761068829426863,
+     "execute_s": 0.9043657392203598,
      "first_output_s": null,
-     "peak_rss_bytes": 0.9905844643662043
+     "peak_rss_bytes": 0.9909601104529944
     },
     "block_wall_ratios": {
      "min": 0.8097346471051391,
@@ -807,6 +856,7 @@
       "default_batch_size": 16384,
       "target_partitions": 4
      },
+     "other_cpu_cores_max": 0.06949878934767595,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -865,8 +915,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 10289987.276430732,
-     "other_cpu_cores_max": 0.06949878934767595
+     "rows_per_s": 10289987.276430732
     },
     "candidate": {
      "status": "valid",
@@ -883,6 +932,7 @@
       "default_batch_size": 16384,
       "target_partitions": 4
      },
+     "other_cpu_cores_max": 0.10715298866957984,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -941,8 +991,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 11337842.771331584,
-     "other_cpu_cores_max": 0.10715298866957984
+     "rows_per_s": 11337842.771331584
     }
    }
   ],
@@ -969,6 +1018,7 @@
       "batch_size": 16384,
       "default_target_partitions": 8
      },
+     "other_cpu_cores_max": 0.10393019323813324,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -1035,8 +1085,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 5815972.171736353,
-     "other_cpu_cores_max": 0.10393019323813324
+     "rows_per_s": 5815972.171736353
     },
     "candidate": {
      "status": "wrong_result",
@@ -1054,7 +1103,8 @@
       "default_batch_size": 16384,
       "target_partitions": 8,
       "batch_size": 16384
-     }
+     },
+     "other_cpu_cores_max": 0.11880045345101528
     }
    },
    {
@@ -1062,12 +1112,12 @@
     "status": "comparable",
     "reasons": [],
     "ratios": {
-     "wall_s": 1.0016738930775022,
-     "cpu_s": 1.0071950005857577,
-     "plan_s": 1.0146215224500628,
-     "execute_s": 0.998403228776717,
-     "first_output_s": 1.0089071427854153,
-     "peak_rss_bytes": 0.9920777207093711
+     "wall_s": 1.0014235284266477,
+     "cpu_s": 0.9957976411925469,
+     "plan_s": 1.0146534350697702,
+     "execute_s": 1.0011975637331216,
+     "first_output_s": 1.0084374886667482,
+     "peak_rss_bytes": 0.9914832449657672
     },
     "block_wall_ratios": {
      "min": 0.9971147346524031,
@@ -1089,6 +1139,7 @@
       "target_partitions": 8,
       "default_target_partitions": 8
      },
+     "other_cpu_cores_max": 0.07682944389698734,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -1155,8 +1206,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 4434741.230631823,
-     "other_cpu_cores_max": 0.07682944389698734
+     "rows_per_s": 4434741.230631823
     },
     "candidate": {
      "status": "valid",
@@ -1173,6 +1223,7 @@
       "batch_size": 16384,
       "default_target_partitions": 8
      },
+     "other_cpu_cores_max": 0.07622971521139353,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -1239,8 +1290,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 4427330.353002117,
-     "other_cpu_cores_max": 0.07622971521139353
+     "rows_per_s": 4427330.353002117
     }
    },
    {
@@ -1265,6 +1315,7 @@
       "default_batch_size": 16384,
       "default_target_partitions": 8
      },
+     "other_cpu_cores_max": 0.6575815458616524,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -1331,8 +1382,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 3741177.13519735,
-     "other_cpu_cores_max": 0.6575815458616524
+     "rows_per_s": 3741177.13519735
     },
     "candidate": {
      "status": "execution_failure",
@@ -1350,7 +1400,8 @@
       "target_partitions": 8,
       "default_target_partitions": 8,
       "default_batch_size": 16384
-     }
+     },
+     "other_cpu_cores_max": null
     }
    },
    {
@@ -1360,12 +1411,12 @@
      "the base ran tail, the candidate slice-from-count"
     ],
     "ratios": {
-     "wall_s": 0.9313195061155977,
-     "cpu_s": 0.8715597061151971,
-     "plan_s": 0.9012262827827257,
-     "execute_s": 0.9248208100610884,
-     "first_output_s": 0.9322230689576094,
-     "peak_rss_bytes": 0.974594273090322
+     "wall_s": 0.9176566049665751,
+     "cpu_s": 0.8450761745720765,
+     "plan_s": 0.8846852880475508,
+     "execute_s": 0.9656312428295246,
+     "first_output_s": 0.9175107575073111,
+     "peak_rss_bytes": 0.9746017943125116
     },
     "block_wall_ratios": {
      "min": 0.8562628747545081,
@@ -1387,6 +1438,7 @@
       "batch_size": 16384,
       "default_target_partitions": 8
      },
+     "other_cpu_cores_max": 0.07658986449691209,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -1453,8 +1505,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 1087381.6643311523,
-     "other_cpu_cores_max": 0.07658986449691209
+     "rows_per_s": 1087381.6643311523
     },
     "candidate": {
      "status": "valid",
@@ -1471,6 +1522,7 @@
       "target_partitions": 8,
       "batch_size": 16384
      },
+     "other_cpu_cores_max": 0.2359605756064636,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -1537,8 +1589,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 1167571.0185288268,
-     "other_cpu_cores_max": 0.2359605756064636
+     "rows_per_s": 1167571.0185288268
     }
    },
    {
@@ -1563,6 +1614,7 @@
       "default_target_partitions": 8,
       "default_batch_size": 16384
      },
+     "other_cpu_cores_max": 0.2894734929402088,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -1621,8 +1673,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 14977133.661182791,
-     "other_cpu_cores_max": 0.2894734929402088
+     "rows_per_s": 14977133.661182791
     },
     "candidate": {
      "status": "unsupported",
@@ -1631,7 +1682,8 @@
      ],
      "adapters": [],
      "contracts": [],
-     "engine": null
+     "engine": null,
+     "other_cpu_cores_max": null
     }
    },
    {
@@ -1659,6 +1711,7 @@
       "target_partitions": 8,
       "default_batch_size": 16384
      },
+     "other_cpu_cores_max": 0.2733980833479429,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -1717,8 +1770,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 5645924.85612772,
-     "other_cpu_cores_max": 0.2733980833479429
+     "rows_per_s": 5645924.85612772
     },
     "candidate": {
      "status": "valid",
@@ -1735,6 +1787,7 @@
       "batch_size": 16384,
       "target_partitions": 8
      },
+     "other_cpu_cores_max": 0.4198698052206678,
      "metrics": {
       "wall_s": {
        "n": 10,
@@ -1793,8 +1846,7 @@
       }
      },
      "input_rows": 10000,
-     "rows_per_s": 10074952.609941661,
-     "other_cpu_cores_max": 0.4198698052206678
+     "rows_per_s": 10074952.609941661
     }
    }
   ]

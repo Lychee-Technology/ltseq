@@ -12,7 +12,7 @@ subjects that contradict each other have no ratio between them.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from statistics import median
 from typing import Any
 
 from .record import (
@@ -28,7 +28,7 @@ from .record import (
 )
 from .stats import ratio, summarize
 
-DIFF_SCHEMA = "ltseq-crossver-diff/2"
+DIFF_SCHEMA = "ltseq-crossver-diff/3"
 FLAT_SCHEMA = "ltseq-crossver-flat/2"
 
 # The statuses of a comparison. The first two have ratios.
@@ -67,6 +67,9 @@ def side(run: Run, label: str, lane: str, workload: str) -> dict[str, Any]:
         "adapters": sorted({o["adapter"] for o in observations if "adapter" in o}),
         "contracts": sorted({o["contract"] for o in observations if "contract" in o}),
         "engine": engine,
+        "other_cpu_cores_max": max(
+            (o["other_cpu_cores"] for o in observations if o.get("other_cpu_cores") is not None), default=None
+        ),
     }
     if status not in SUMMARIZED:
         return result  # Its timings measure something else, so they are not summarized.
@@ -81,9 +84,6 @@ def side(run: Run, label: str, lane: str, workload: str) -> dict[str, Any]:
     result["metrics"] = metrics
     result["input_rows"] = rows
     result["rows_per_s"] = rows / wall["median"]
-    result["other_cpu_cores_max"] = max(
-        (o["other_cpu_cores"] for o in observations if o["other_cpu_cores"] is not None), default=None
-    )
     return result
 
 
@@ -92,6 +92,7 @@ def environment(run: Run) -> dict[str, Any]:
     return {
         "suite": [run["suite"]["id"], run["suite"]["version"]],
         "suite digest": run["suite"]["sha256"],
+        "dependency lock": run["requirements_sha256"],
         "warmups": run["plan"]["warmups"],
         "trials": run["plan"]["trials"],
         **{f"host.{k}": v for k, v in run["host"].items()},
@@ -150,16 +151,16 @@ def is_same_build(base: dict[str, Any], candidate: dict[str, Any]) -> bool:
     return True
 
 
-def block_ratios(base: Iterable[dict[str, Any]], candidate: Iterable[dict[str, Any]]) -> list[float]:
-    """The wall-time ratio within each block, where two valid sides of one run ran next to each other."""
+def block_ratios(base: list[dict[str, Any]], candidate: list[dict[str, Any]], metric: str) -> list[float]:
+    """Pair by block ID, independent of process order or the order in the file."""
+    def by_block(observations: list[dict[str, Any]]) -> dict[int, float | None]:
+        return {
+            o["block"]: median(values) if (values := [v for v in o["samples"][metric] if v is not None]) else None
+            for o in observations
+        }
 
-    def medians(observations: Iterable[dict[str, Any]]) -> dict[int, float]:
-        summaries = {o["block"]: summarize(o["samples"]["wall_s"]) for o in observations}
-        return {block: s["median"] for block, s in summaries.items() if s}
-
-    before, after = medians(base), medians(candidate)
-    ratios = (ratio(after[block], before[block]) for block in sorted(before))
-    return [r for r in ratios if r is not None]
+    before, after = by_block(base), by_block(candidate)
+    return [r for b in before if (r := ratio(after[b], before[b])) is not None]
 
 
 def pinned_layout(run: Run, lane: str) -> dict[str, Any]:
@@ -215,6 +216,8 @@ def compare(base_run: Run, base: str, candidate_run: Run, candidate: str) -> dic
     same_build = is_same_build(*subjects)
     mismatches = mismatches_of(base_run, subjects[0], candidate_run, subjects[1])
     interleaved = base_run.sha256 == candidate_run.sha256
+    if interleaved and base == candidate:
+        raise IncompatibleRun("a subject cannot be compared with itself; measure the build under two labels for A/A")
     datasets: dict[str, Any] = {}
     lanes: dict[str, Any] = {}
     for lane in LANES:
@@ -225,32 +228,49 @@ def compare(base_run: Run, base: str, candidate_run: Run, candidate: str) -> dic
         layout = differences(pinned_layout(base_run, lane), pinned_layout(candidate_run, lane))
         for workload in (w for w in planned[0] if w in planned[1]):
             read = base_run["suite"]["workloads"][workload]["dataset"]
-            datasets[read] = provenance(base_run["suite"]["datasets"][read])
             sides = side(base_run, base, lane, workload), side(candidate_run, candidate, lane, workload)
             data = differences(dataset_of(base_run, workload), dataset_of(candidate_run, workload))
+            if not data:
+                datasets[read] = provenance(base_run["suite"]["datasets"][read])
             differing = [*mismatches, *layout, *data]
             # Only answers to one question about the same data can contradict each other.
             contradictions = [] if differing else base_run.contradictions(base, lane, workload, candidate_run, candidate)
             status, reasons = compare_sides(*sides, differing, contradictions)
             row: dict[str, Any] = {"workload": workload, "status": status, "reasons": reasons, "ratios": None}
             if status in (COMPARABLE, EQUIVALENT_ADAPTER):
-                medians = [{m: (s["metrics"][m] or {}).get("median") for m in METRICS} for s in sides]
-                row["ratios"] = {m: ratio(medians[1][m], medians[0][m]) for m in METRICS}
-                measured = base_run.observations(base, lane, workload), candidate_run.observations(candidate, lane, workload)
-                blocks = block_ratios(*measured) if interleaved else []
+                blocks = []
+                if interleaved:
+                    measured = base_run.observations(base, lane, workload), candidate_run.observations(candidate, lane, workload)
+                    paired = {m: block_ratios(*measured, m) for m in METRICS}
+                    row["ratios"] = {m: median(values) if values else None for m, values in paired.items()}
+                    blocks = paired["wall_s"]
+                else:
+                    medians = [{m: (s["metrics"][m] or {}).get("median") for m in METRICS} for s in sides]
+                    row["ratios"] = {m: ratio(medians[1][m], medians[0][m]) for m in METRICS}
                 row["block_wall_ratios"] = {"min": min(blocks), "max": max(blocks), "n": len(blocks)} if blocks else None
             rows.append({**row, "base": sides[0], "candidate": sides[1]})
-        lanes[lane] = rows
+        if rows:
+            lanes[lane] = rows
+
+    def describe(run: Run, subject: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **identity(subject),
+            "run_sha256": run.sha256,
+            "suite": {k: run["suite"][k] for k in ("id", "version", "sha256")},
+            "host": {k: run["host"][k] for k in ("cpu_model", "usable_cpus", "os", "kernel")},
+            "plan": run["plan"],
+            "omitted_lanes": [lane for lane in run["plan"]["lanes"] if lane not in lanes],
+            "omitted_workloads": [w for w in run["plan"]["workloads"] if w not in compared],
+        }
+
+    compared = {row["workload"] for rows in lanes.values() for row in rows}
     return {
         "schema": DIFF_SCHEMA,
-        "suite": {k: base_run["suite"][k] for k in ("id", "version", "sha256")},
-        "base": {**identity(subjects[0]), "run_sha256": base_run.sha256},
-        "candidate": {**identity(subjects[1]), "run_sha256": candidate_run.sha256},
+        "base": describe(base_run, subjects[0]),
+        "candidate": describe(candidate_run, subjects[1]),
         "same_build": same_build,
         "interleaved": interleaved,
-        "plan": base_run["plan"],
         "datasets": datasets,
-        "host": {k: base_run["host"][k] for k in ("cpu_model", "usable_cpus", "os", "kernel")},
         "lanes": lanes,
     }
 
@@ -276,10 +296,18 @@ def _ratio(value: float | None) -> str:
 def _build(name: str, s: dict[str, Any]) -> str:
     commit = f"commit `{s['commit']}`" if s["commit"] else "commit not recorded"
     asked = f"{s['requested']['kind']}:{s['requested']['value']}"
-    return (
+    plan, suite, host = s["plan"], s["suite"], s["host"]
+    text = (
         f"- {name} `{s['label']}` (`{asked}`): ltseq {s['version']}, {commit}, "
-        f"wheel `{s['wheel_sha256'][:16]}`, {s['rustc'] or 'compiler not recorded'}; run `{s['run_sha256'][:16]}`"
+        f"wheel `{s['wheel_sha256'][:16]}`, {s['rustc'] or 'compiler not recorded'}; run `{s['run_sha256'][:16]}`\n"
+        f"  - {suite['id']} v{suite['version']} (`{suite['sha256'][:16]}`): "
+        f"{plan['blocks']} block{'s' if plan['blocks'] != 1 else ''} of {plan['trials']} trials after {plan['warmups']} warm-ups\n"
+        f"  - {host['cpu_model']}, {len(host['usable_cpus'] or [])} usable CPUs, {host['os']}"
     )
+    for key in ("lanes", "workloads"):
+        if omitted := s[f"omitted_{key}"]:
+            text += f"\n  - Omitted {key}: {', '.join(omitted)}"
+    return text
 
 
 def _data(name: str, d: dict[str, Any]) -> str:
@@ -296,45 +324,52 @@ def _data(name: str, d: dict[str, Any]) -> str:
 LANE_TEXT = {
     EQUIVALENT: (
         "## Equivalent contracts",
-        "Both builds answer the same contract at the same pinned engine layout.",
+        "Ratios require the same contract and pinned engine layout.",
     ),
     DEFAULTS: (
         "## Defaults",
-        "Each build runs its own preferred adapter at its own default layout. Not comparable with the table above.",
+        "Each build runs its own preferred adapter at its own default layout.",
     ),
 }
 
 
 def render(diff: dict[str, Any]) -> str:
     """The diff as Markdown."""
-    plan = diff["plan"]
     lines = [
-        f"# {diff['suite']['id']} v{diff['suite']['version']}: `{diff['base']['label']}` against `{diff['candidate']['label']}`",
+        f"# `{diff['base']['label']}` against `{diff['candidate']['label']}`",
         "",
         _build("Base", diff["base"]),
         _build("Candidate", diff["candidate"]),
         f"- Same build: {'yes, so every ratio below is noise' if diff['same_build'] else 'no'}",
         f"- Interleaved: {'yes' if diff['interleaved'] else 'no, two separate runs, so drift between them is in the ratios'}",
-        f"- {plan['blocks']} blocks of {plan['trials']} trials after {plan['warmups']} warm-ups, each block a new process",
         *(_data(name, d) for name, d in diff["datasets"].items()),
-        f"- {diff['host']['cpu_model']}, {len(diff['host']['usable_cpus'] or [])} usable CPUs, {diff['host']['os']}",
+    ]
+    if not diff["lanes"]:
+        return "\n".join([*lines, "", "No shared lane and workload. No ratios were computed.", ""])
+    lines += [
         "",
-        "Times are medians with the 25th to 75th percentile. A ratio is candidate over base, below 1 where the",
-        "candidate is faster; the block range is its spread over the blocks. No ratio is given where the two",
-        "results do not answer the same, validated question. No threshold is applied.",
+        "Wall times show the median and 25th to 75th percentiles across trials.",
+        "Ratios are medians of within-block ratios of medians (candidate/base). The range covers wall ratios."
+        if diff["interleaved"] else "Ratios divide the candidate median by the base median across separate runs.",
+        "Other CPU shows the maximum cores used by other processes per side. Treat busy runs with caution.",
+        "Only validated answers to the same question get ratios. No threshold is applied.",
     ]
     for lane, rows in diff["lanes"].items():
         title, text = LANE_TEXT[lane]
         lines += ["", title, "", text, ""]
-        if pin := plan["pin"] if lane == EQUIVALENT else None:
-            lines += [f"Layout: {', '.join(f'{k} {v}' for k, v in pin.items())}.", ""]
+        if lane == EQUIVALENT:
+            for key in ("base", "candidate"):
+                pin = diff[key]["plan"]["pin"]
+                lines.append(f"- {key.title()} layout: {', '.join(f'{k} {v}' for k, v in pin.items())}")
+            lines.append("")
         lines += [
-            "| Workload | Status | Base wall | Candidate wall | Wall ratio | Block range | CPU ratio | First output ratio | Peak RSS ratio |",
-            "|---|---|---|---|---|---|---|---|---|",
+            "| Workload | Status | Base wall | Candidate wall | Other CPU (base / candidate) | Wall ratio | Block range | CPU ratio | First output ratio | Peak RSS ratio |",
+            "|---|---|---|---|---|---|---|---|---|---|",
         ]
         notes: dict[str, list[str]] = {}
         for row in rows:
             cells = [row["workload"], row["status"].replace("_", " "), _side(row["base"]), _side(row["candidate"])]
+            cells.append(" / ".join(_ratio(row[key].get("other_cpu_cores_max")) for key in ("base", "candidate")))
             if row["ratios"]:
                 blocks = row["block_wall_ratios"]
                 cells += [
