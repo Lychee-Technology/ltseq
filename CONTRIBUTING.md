@@ -2,16 +2,16 @@
 
 LTSeq is in preview. Reports from people trying it are the most useful contribution right now, and code is welcome too.
 
-Everyone taking part in the project's issues, pull requests and Discussions follows the [Code of Conduct](CODE_OF_CONDUCT.md), the Contributor Covenant 2.1. Report a breach of it privately through the [private reporting form](https://github.com/Lychee-Technology/ltseq/security/advisories/new), the one that also takes vulnerability reports: start the title with "Code of conduct:", describe the incident, and leave the vulnerability fields (package, severity, CVE, CWE) empty. The report is not public: the repository's administrators can read it, and it is never published.
+Everyone taking part in the project's issues, pull requests and Discussions follows the [Code of Conduct](CODE_OF_CONDUCT.md), the Contributor Covenant 2.1. Report a breach of it privately through the [private reporting form](https://github.com/seqframe/seqframe/security/advisories/new), the one that also takes vulnerability reports: start the title with "Code of conduct:", describe the incident, and leave the vulnerability fields (package, severity, CVE, CWE) empty. The report is not public: the repository's administrators can read it, and it is never published.
 
 ## Where to go
 
 | You have | Go to |
 |---|---|
-| A bug: wrong result, crash, failed install or build | [Issues](https://github.com/Lychee-Technology/ltseq/issues/new/choose), using the bug report form |
-| A question, an idea or a feature request | [Discussions](https://github.com/Lychee-Technology/ltseq/discussions): Q&A for questions, Ideas for proposals |
-| A security vulnerability | [Report it privately](https://github.com/Lychee-Technology/ltseq/security/advisories/new), never in a public issue, discussion or pull request. See [SECURITY.md](SECURITY.md). |
-| A breach of the Code of Conduct | [Report it privately](https://github.com/Lychee-Technology/ltseq/security/advisories/new), with a title starting "Code of conduct:", as the paragraph above describes |
+| A bug: wrong result, crash, failed install or build | [Issues](https://github.com/seqframe/seqframe/issues/new/choose), using the bug report form |
+| A question, an idea or a feature request | [Discussions](https://github.com/seqframe/seqframe/discussions): Q&A for questions, Ideas for proposals |
+| A security vulnerability | [Report it privately](https://github.com/seqframe/seqframe/security/advisories/new), never in a public issue, discussion or pull request. See [SECURITY.md](SECURITY.md). |
+| A breach of the Code of Conduct | [Report it privately](https://github.com/seqframe/seqframe/security/advisories/new), with a title starting "Code of conduct:", as the paragraph above describes |
 
 A bug report needs the LTSeq version (`python -c "import ltseq; print(ltseq.__version__)"`), the OS and CPU, the Python version, how LTSeq was installed, and the smallest program that shows the problem with what it printed and what you expected. The form asks for each.
 
@@ -28,8 +28,8 @@ You need:
 - [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/Lychee-Technology/ltseq.git
-cd ltseq
+git clone https://github.com/seqframe/seqframe.git
+cd seqframe
 uv sync --group dev --no-install-project   # the locked dependencies, without LTSeq itself
 uv run --no-sync maturin develop            # build the extension into the environment
 uv run --no-sync python -c "import ltseq; print(ltseq.__version__)"
@@ -81,7 +81,7 @@ Reference the issue a commit belongs to in its message, as `(#123)`. Pull reques
 
 ## The v0.5 plan
 
-The v0.5 public API contract and the review behind it are in [docs/proposals/v0.5/](docs/proposals/v0.5/README.md). Its [README](docs/proposals/v0.5/README.md) explains where to look: the contract sections, the owner's decisions, and the implementation work items M0–M30 ([Deliverable G](docs/proposals/v0.5/review/impact-map.md#g-implementation-impact-map)), which are tracked in [#257](https://github.com/Lychee-Technology/ltseq/issues/257). The work towards the public preview is tracked in [#321](https://github.com/Lychee-Technology/ltseq/issues/321).
+The v0.5 public API contract and the review behind it are in [docs/proposals/v0.5/](docs/proposals/v0.5/README.md). Its [README](docs/proposals/v0.5/README.md) explains where to look: the contract sections, the owner's decisions, and the implementation work items M0–M30 ([Deliverable G](docs/proposals/v0.5/review/impact-map.md#g-implementation-impact-map)), which are tracked in [#257](https://github.com/seqframe/seqframe/issues/257). The work towards the public preview is tracked in [#321](https://github.com/seqframe/seqframe/issues/321).
 
 ## License
 

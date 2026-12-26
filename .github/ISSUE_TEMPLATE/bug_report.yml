@@ -7,7 +7,7 @@ body:
       value: |
         Thanks for trying LTSeq. A report we can reproduce gets fixed; each field below is something we need to reproduce yours.
 
-        **Security vulnerabilities do not go here.** Report them privately through the [advisory form](https://github.com/Lychee-Technology/ltseq/security/advisories/new) (see `SECURITY.md`). Questions and ideas go to [Discussions](https://github.com/Lychee-Technology/ltseq/discussions).
+        **Security vulnerabilities do not go here.** Report them privately through the [advisory form](https://github.com/seqframe/seqframe/security/advisories/new) (see `SECURITY.md`). Questions and ideas go to [Discussions](https://github.com/seqframe/seqframe/discussions).
   - type: input
     id: version
     attributes:
