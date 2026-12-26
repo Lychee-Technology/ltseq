@@ -34,10 +34,16 @@ The existing commands work as before; see [BENCHMARK.md](BENCHMARK.md) and
 A subject is `LABEL=commit:REV`, `tag:NAME`, `wheel:PATH` or
 `wheel-sha256:DIGEST`, and always ends as the SHA-256 of a wheel.
 
-- A revision resolves to a commit SHA, is exported with `git archive` and
+- All revision names are resolved before the first build. Repeated names
+  share one resolution, even if a tag or `HEAD` moves during the run. Git
+  ignores inherited repository settings and replacement objects. Each
+  commit is exported with `git archive` and
   built with the published wheels' flags. The build record holds the
   compiler, release profile, cargo configuration and command. Variables that
-  change a build, such as `RUSTFLAGS`, are removed. A dirty working tree is
+  change a build, such as `RUSTFLAGS` and `CC`, are removed. Cargo's `config`
+  takes precedence over `config.toml`. The recipe includes the names and
+  combined digest of `[env]` settings; it refuses `include` because the
+  harness cannot describe the effective configuration in that case. A dirty working tree is
   not an input: commit first. Each build extracts the commit again, so files
   left by an earlier attempt are not an input either. A finished build is
   reused as its wheel, after its record is checked against the recipe (commit,
@@ -45,9 +51,10 @@ A subject is `LABEL=commit:REV`, `tag:NAME`, `wheel:PATH` or
   refused; delete it to build again. Each build also starts from an empty cargo target
   directory. A shared one would save minutes, but cargo then took one
   revision's extension for another's while this harness was being written.
-- A wheel's members are checked against its `RECORD`. A wheel does not say
+- A wheel's members are checked against its `RECORD`. The install filename
+  comes from its metadata, so a renamed file works too. A wheel does not say
   which commit or flags it was built from, so both are reported as not
-  recorded, unless this store built that very wheel. Looking that up checks
+  recorded, unless this store has exactly one build record for it. Looking that up checks
   every build record in the store in the same way.
 
 Published wheels are built in a manylinux container. To measure what users
@@ -61,9 +68,17 @@ installed package with the wheel and looks for a second `ltseq` on
 included, came from. A difference is an environment mismatch, and nothing is
 timed.
 
-Wheels, builds, environments and generated datasets are kept in `~/.cache/ltseq-bench`
-(`--store`). It can be deleted at any time, at the cost of building again and
-of wheels that `--like` can no longer find. Several commands may use one store
+**Deleting the store also deletes every baseline and its history under the
+default root.** The store (`--store`, normally `~/.cache/ltseq-bench`) holds
+`baselines/`, copies of runs and unvalidated measurements, as well as wheels,
+build records, environments and generated datasets. Use the same durable
+`--root` outside the cache for `baseline save`, `baseline history` and
+`compare --baseline` if you need baselines to survive cache eviction. Back
+up existing baselines and any irreplaceable wheels before clearing the store.
+Stop all users of the store first. Rebuilding a revision can produce a
+different wheel.
+
+Several commands may use one store
 at the same time: each build has its own working directory, the first of two
 builds of one recipe is the one recorded, and an environment or a catalog file
 is made by one command while the others wait. Do not measure while another
@@ -156,6 +171,8 @@ A block goes through every workload once; within it, the subjects of one
 comparison run back to back, and who goes first rotates by block. Each step is
 a new process: import, set up, warm up, then timed trials. The defaults are 4
 blocks of 5 trials after 2 warm-ups. All raw samples are kept.
+On Linux `--cpus` must be a subset of the caller's allowed CPUs, including
+when replaying a saved plan. The worker checks the assignment before import.
 
 | Metric | Meaning |
 |---|---|
@@ -170,19 +187,36 @@ blocks of 5 trials after 2 warm-ups. All raw samples are kept.
 | `other_cpu_cores` | CPU that other processes used during the trials, in cores (Linux). Distrust a run where it is not close to 0 |
 
 The Parquet file is in the page cache after the warm-ups, so these are
-warm-cache figures.
+warm-cache figures. Keep the store on the same filesystem when comparing
+peak RSS across runs: the run does not identify that filesystem.
 
 Not measured, because no build reports it: physical planning time apart from
 execution, per-operator rows, time and spills, which kernel ran or why it
 declined, and bytes read. `export` lists each one with its reason.
 
-Results are checked outside the timed region. Every trial's result is digested,
+After reading each peak, the worker writes that trial's result to a scratch
+file outside the timed region. Allow space for all trials of a process and
+the distinct results of earlier processes. Only after the last trial does
+the worker digest the files, so memory retained by sorting and hashing cannot
+raise the next peak. Every trial's result is digested,
 and each distinct one is compared with the independent answer, so no trial's
 time is used without its result being judged. A sum of floats, whose last
 digits depend on the order of the additions, can give every trial a digest of
 its own; its float columns are compared within the workload's tolerance and its
 other columns exactly. `results` in the run says which trials returned what, and
 the verdict.
+
+The report (`ltseq-crossver-diff/3`) shows the trial median and quartiles
+for each side, and the highest `other_cpu_cores` seen on each side. For
+interleaved measurements it divides the candidate median by the base median
+**within each block**, then takes the median of those ratios. This pairs
+nearby measurements when the machine speeds up or slows down. The wall
+range spans those same ratios. A metric without a positive median on both
+sides of a block has no ratio for that block. Separate runs have no pairing:
+their ratio uses the two overall medians. Each side names its suite, plan
+and omitted lanes and workloads. Only shared lanes and workloads get rows.
+To measure A/A, give the same build two labels; a single set of samples
+cannot be compared with itself.
 
 ## The two lanes
 
@@ -260,9 +294,9 @@ What must agree is this. A question is a workload with its contract.
   within a question the same digest has the same number of rows and the same verdict
   in every block, lane and subject.
 - **One right answer.** All valid results of a question have the same number of rows
-  and, unless the workload declares `float_rel_tol`, the same digest. A suite whose
-  answer holds a float zero needs a tolerance: `0.0` and `-0.0` are equal, but their
-  digests are not.
+  and, unless the workload declares `float_rel_tol`, the same digest. The
+  digest and reference treat both signs of zero as equal and NaNs as equal
+  to one another. Nulls remain distinct from NaNs.
 - **One build, one choice.** A build has the same default engine layout in every
   process of both lanes, and in one lane runs a workload through one adapter and
   contract at one layout. It supports a workload in every block or in none.
@@ -318,8 +352,10 @@ lock ends with the process that holds it; leave the empty file where it is.
 
 ## Replaying
 
-`run.json` holds everything a diff is computed from, without host names or
-local paths.
+`run.json` holds everything a diff is computed from. Before writing it, the
+controller redacts path prefixes for the store, repository and home directory
+in string values, except for `/`. Inspect diagnostics for other local paths
+before publishing.
 
 ```bash
 # The diff is what the run gives: exit 0, or 1 if it is not
@@ -327,6 +363,15 @@ python benchmarks/crossver/cli.py compare DIR/run.json --base old --candidate ne
 # Measure the same builds with the same plan again
 python benchmarks/crossver/cli.py run --like DIR/run.json --out DIR2
 ```
+
+`run` checks output names and tests a write in the output directory before
+building. It stages the suite, worker, reference and dependency lock together.
+Before reference validation it saves raw observations under `pending/` in
+the store. These are diagnostic only: they have a separate schema and cannot
+be compared or used as baselines. A successful validation replaces the need
+for that checkpoint: the controller keeps the checked file in
+`runs/<sha256>.json`, logs its path, then removes the checkpoint. If publishing
+`run.json` fails, copy that checked file to a new directory to replay it.
 
 `run` and `compare --out OUT` never overwrite a file. If `run.json`, a diff's
 JSON or its Markdown is already there, they exit 2 and write nothing: the file
@@ -336,10 +381,15 @@ without its `run.json`, or with it but without the diff whose name was taken.
 Runs, diffs, baselines, build records and stored wheels are all written by
 `crossver/output.py`, through a new temporary file with a random name
 (`.*.partial`); of these only a baseline's `history.json` is ever replaced.
+Use a filesystem with hard links for atomic publication: without them the
+exclusive-create fallback can leave an incomplete file after interruption.
 
-`--like` rebuilds a commit where the store lacks it, and needs the store that
-holds the wheel for a build given as a wheel. A rebuilt wheel can differ in
-its bytes; its digest says so.
+`--like` uses the exact stored wheel when present. Otherwise it needs a known
+commit to rebuild. If a build record points to a missing wheel, restore the
+wheel or remove the named build record first. `--like` supplies the whole
+plan; omit `--suite`, `--workload`, `--lane`, layout and repetition options.
+`--timeout` is a finite positive number of seconds. `compare --check` and
+`--out` are alternatives, as are `--baseline` and `--base`.
 
 ## Using the results elsewhere (#230)
 
