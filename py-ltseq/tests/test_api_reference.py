@@ -795,8 +795,11 @@ def test_source_build_cells_are_ci_ymls_and_macos_ymls():
     reference, macos, compared = _matrix_pythons(macos_yml)
     assert reference == macos == compared
     assert "runs-on: macos-15" in macos_yml
-    tested = {(c["platform"], c["python"]) for c in SUPPORT["cell"] if c["method"] == "source" and c["status"] == "ci"}
-    assert tested == {("linux-x86_64", v) for v in linux} | {("macos-arm64", v) for v in macos}
+    # Not one status for both: a green pull request says nothing about macOS.
+    tested = {(c["platform"], c["python"], c["status"]) for c in SUPPORT["cell"] if c["method"] == "source"}
+    assert {t for t in tested if t[2].startswith("ci")} == {("linux-x86_64", v, "ci") for v in linux} | {
+        ("macos-arm64", v, "ci-tag") for v in macos
+    }
 
 
 def test_requirements_are_pyprojects_and_the_toolchains():

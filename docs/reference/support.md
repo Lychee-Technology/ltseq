@@ -14,6 +14,7 @@ go with this page.
 
 - **RC-verified**: the release candidate's own wheel was installed and its suite passed here, in the run recorded under Release-candidate record.
 - **CI-tested**: a CI job runs the suite here on every pull request and push to `main`.
+- **CI-tested on tags**: a CI job runs the suite here on version tags and when a maintainer starts it, not on pull requests or pushes to `main`.
 - **CI-tested before the RC**: a release-workflow run before the candidate installed the wheel here and passed; the candidate itself has not been run.
 - **manually verified**: verified by hand; no CI job runs here.
 - **built, untested**: an artifact is built here, and nothing has been run on it.
@@ -53,7 +54,7 @@ publication" steps do, which builds a version-specific debug extension.
 |---|---|---|---|
 | Linux x86_64 | CI-tested ([E2](#e2-the-suite-on-a-source-build-on-linux-and-macos)) | CI-tested ([E2](#e2-the-suite-on-a-source-build-on-linux-and-macos)) | untested |
 | Linux aarch64 | untested | untested | untested |
-| macOS arm64 | CI-tested ([E2](#e2-the-suite-on-a-source-build-on-linux-and-macos)) | CI-tested ([E2](#e2-the-suite-on-a-source-build-on-linux-and-macos)) | untested |
+| macOS arm64 | CI-tested on tags ([E2](#e2-the-suite-on-a-source-build-on-linux-and-macos)) | CI-tested on tags ([E2](#e2-the-suite-on-a-source-build-on-linux-and-macos)) | untested |
 
 ## Other environments
 
