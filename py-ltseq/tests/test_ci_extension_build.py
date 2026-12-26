@@ -1,4 +1,6 @@
-"""One extension build per CI job (#435): ci.yml's uv commands and tools/check_extension_build.py.
+"""One extension build per CI job (#435): the uv commands of ci.yml and macos.yml and tools/check_extension_build.py.
+
+A CI
 
 A CI job that runs Python installs the locked dependencies without the
 project, builds the extension once with `maturin develop`, and never lets a
@@ -13,7 +15,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 
 spec = importlib.util.spec_from_file_location("check_extension_build", REPO_ROOT / "tools" / "check_extension_build.py")
 assert spec is not None and spec.loader is not None
@@ -21,13 +23,13 @@ check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
 
-def job_commands() -> dict[str, list[str]]:
-    """Each job of ci.yml and the shell commands of its `run:` steps, in order, comments dropped."""
+def job_commands(workflow: Path) -> dict[str, list[str]]:
+    """Each job of a workflow and the shell commands of its `run:` steps, in order, comments dropped."""
     jobs: dict[str, list[str]] = {}
     job = ""
     block_indent = None
     in_jobs = False
-    for line in CI_YML.read_text().splitlines():
+    for line in workflow.read_text().splitlines():
         stripped = line.strip()
         depth = len(line) - len(line.lstrip())
         if block_indent is not None:
@@ -59,13 +61,16 @@ def uv_commands(commands: list[str], verb: str) -> list[str]:
     return [c for c in commands if re.search(rf"\buv {verb}\b", c)]
 
 
-JOBS = job_commands()
+CI_JOBS = job_commands(WORKFLOWS / "ci.yml")
+MACOS_JOBS = job_commands(WORKFLOWS / "macos.yml")
+JOBS = {**CI_JOBS, **MACOS_JOBS}
 PYTHON_JOBS = [name for name, commands in JOBS.items() if uv_commands(commands, "sync")]
 
 
 def test_the_workflow_parses_into_its_jobs():
-    assert set(JOBS) == {"build-and-test", "macos", "platform-skips", "memory-harness", "ci-gate", "ci-report"}
-    assert PYTHON_JOBS == ["build-and-test", "macos", "memory-harness"]
+    assert set(CI_JOBS) == {"build-and-test", "memory-harness", "ci-gate", "ci-report"}
+    assert set(MACOS_JOBS) == {"linux", "macos", "platform-skips"}
+    assert PYTHON_JOBS == ["build-and-test", "memory-harness", "linux", "macos"]
 
 
 @pytest.mark.parametrize("job", PYTHON_JOBS)

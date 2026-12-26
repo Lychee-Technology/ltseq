@@ -1,6 +1,6 @@
 """Check that the macOS run skips only what Linux skips alike, or Linux-only tests (#329).
 
-CI runs the whole Python suite on Linux and on macOS, and each run writes a
+macos.yml runs the whole Python suite on Linux and on macOS, and each run writes a
 JUnit XML report. A test may skip on macOS when the Linux run of the same
 Python version skipped it with the same reason (a missing optional
 dependency skips on both, for the same cause), or when its skip reason

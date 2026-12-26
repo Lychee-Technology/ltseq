@@ -3,7 +3,7 @@
 rust-toolchain.toml names the compiler, the channel DataFusion's own
 rust-toolchain.toml names at the tag of the release Cargo.toml pins (AGENTS.md).
 These tests hold that every build reads its compiler from that file: each
-ci.yml job that runs cargo installs it through tools/install_rust_toolchain.sh
+ci.yml and macos.yml job that runs cargo installs it through tools/install_rust_toolchain.sh
 before its first cargo call, the release builds its wheels with the channel
 the sdist's copy names, and the sdist ships the file. They read the files and
 run the install script against stand-ins for rustup, rustc and cargo; they
@@ -64,9 +64,9 @@ def test_the_channel_line_is_the_one_the_install_script_reads():
     assert lines == [f'channel = "{PIN["channel"]}"']
 
 
-# --- ci.yml ------------------------------------------------------------------
+# --- ci.yml and macos.yml ------------------------------------------------------------------
 
-CI_JOBS = workflow_steps(WORKFLOWS / "ci.yml")
+CI_JOBS = {**workflow_steps(WORKFLOWS / "ci.yml"), **workflow_steps(WORKFLOWS / "macos.yml")}
 
 
 def builds_rust(step: dict) -> bool:
@@ -78,7 +78,7 @@ RUST_JOBS = [job for job, steps in CI_JOBS.items() if any(builds_rust(step) for 
 
 
 def test_the_jobs_that_build_rust_are_the_ones_expected():
-    assert RUST_JOBS == ["build-and-test", "macos", "memory-harness"]
+    assert RUST_JOBS == ["build-and-test", "memory-harness", "linux", "macos"]
 
 
 @pytest.mark.parametrize("job", RUST_JOBS)

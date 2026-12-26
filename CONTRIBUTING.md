@@ -39,7 +39,7 @@ uv run --no-sync python -c "import ltseq; print(ltseq.__version__)"
 
 ## Running the tests and checks
 
-Run the tests your change affects; CI runs everything on every pull request, on Linux and macOS and on Python 3.13 and 3.14.
+Run the tests your change affects; CI runs everything on every pull request, on Linux and on Python 3.13 and 3.14. The macOS run is not part of it: a maintainer starts it by hand for a change that could behave differently there, and it runs on every version tag.
 
 ```bash
 pytest py-ltseq/tests/test_derive.py -v                 # one file
@@ -72,7 +72,7 @@ pyright py-ltseq/typecheck_tests
 
 - **No materialization in query APIs.** A method that returns a table (`LTSeq`, `NestedTable`, `LinkedTable`, `PartitionedTable`) stays on the DataFusion plan: it does not call `to_pandas()`, `to_arrow()`, `from_arrow()`, `from_pandas()` or `_from_rows()`. The exceptions are listed in AGENTS.md and inventoried in [ADR 0005](docs/adr/0005-no-materialization-rule.md); `test_no_materialization_rule.py` guards the rule.
 - **Rust ops follow the GIL and stack rules.** Work that executes or does I/O runs with the GIL released (`gil::detached`), and an op that plans an expression or works on a table's plan runs through `stack::planned`, so that a deep expression cannot overflow a small thread's stack. AGENTS.md describes both; the Rust style guide is [docs/rust-coding-std.md](docs/rust-coding-std.md).
-- **Tests are independent and run anywhere.** They run in parallel locally, so a test writes only under `tmp_path`, and its parametrize IDs must not depend on object addresses. A result can depend on the partition count, which is the CPU count by default; pin it with the `engine_layout` or `engine_config` fixtures. A test may skip on macOS only for a reason that names Linux (CI compares the two platforms' skips); a macOS failure is fixed, not skipped.
+- **Tests are independent and run anywhere.** They run in parallel locally, so a test writes only under `tmp_path`, and its parametrize IDs must not depend on object addresses. A result can depend on the partition count, which is the CPU count by default; pin it with the `engine_layout` or `engine_config` fixtures. A test may skip on macOS only for a reason that names Linux (the macOS workflow compares the two platforms' skips); a macOS failure is fixed, not skipped.
 - **Tutorials change in both languages.** A change that alters what a notebook cell prints updates the cell's `> **Expected output**` block in `en/` and the `> **预期输出**` block in `cn/`, and the rendered Markdown pages. Notebooks are committed without outputs.
 - **Behavior changes are recorded.** A pull request that changes behavior adds an entry under *Unreleased* in [CHANGELOG.md](CHANGELOG.md) and updates the affected docstrings and the shipped `.pyi` stubs. Do not edit the frozen pre-v0.5 archives under `docs/archive/`.
 - **Issues and pull request descriptions explain why.** Write for a reader who was not there: the problem, what changes, the choices you made and why, the risks, and how you tested it, not a list of files touched. [docs/non-code-rules.md](docs/non-code-rules.md) has the full rules. Lasting decisions go into an ADR under [docs/adr/](docs/adr/).

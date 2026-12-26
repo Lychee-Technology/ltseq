@@ -29,7 +29,7 @@ assert spec is not None and spec.loader is not None
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 
-JOBS = ["build-and-test", "macos", "platform-skips", "memory-harness"]
+JOBS = ["build-and-test", "memory-harness"]
 # Jobs that need the gate and so run after it, outside what it decides.
 AFTER_GATE = {"ci-report"}
 
@@ -55,7 +55,7 @@ def needs_with(**results: str) -> dict:
 def test_every_job_succeeding_passes(monkeypatch, capsys):
     status, out = run(monkeypatch, capsys, needs_with())
     assert status == 0
-    assert "all 4 jobs succeeded" in out
+    assert "all 2 jobs succeeded" in out
 
 
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped", "neutral", "timed_out", ""])
@@ -67,19 +67,16 @@ def test_any_other_result_of_any_job_fails(monkeypatch, capsys, job, result):
 
 
 def test_a_failed_job_and_the_job_it_skipped_both_fail_the_gate(monkeypatch, capsys):
-    # A job GitHub skipped because one it needs failed, such as platform-skips
-    # if its `if: ${{ !cancelled() }}` were dropped.
-    status, out = run(monkeypatch, capsys, needs_with(build_and_test="failure", platform_skips="skipped"))
+    # A job GitHub skipped because one it needs failed.
+    status, out = run(monkeypatch, capsys, needs_with(build_and_test="failure", memory_harness="skipped"))
     assert status == 1
     assert "build-and-test: failure -- FAIL" in out
-    assert "platform-skips: skipped -- FAIL: skipped, and no policy allows" in out
+    assert "memory-harness: skipped -- FAIL: skipped, and no policy allows" in out
 
 
 def test_a_cancelled_run_fails(monkeypatch, capsys):
     # A run cancelled by a newer push: what finished succeeded, the rest is cancelled.
-    status, _ = run(
-        monkeypatch, capsys, needs_with(macos="cancelled", platform_skips="skipped", memory_harness="cancelled")
-    )
+    status, _ = run(monkeypatch, capsys, needs_with(memory_harness="cancelled"))
     assert status == 1
 
 
@@ -93,10 +90,10 @@ def test_a_missing_job_fails(monkeypatch, capsys):
 
 def test_a_job_with_no_result_fails(monkeypatch, capsys):
     needs = needs_with()
-    needs["macos"] = {"outputs": {}}
+    needs["memory-harness"] = {"outputs": {}}
     status, out = run(monkeypatch, capsys, needs)
     assert status == 1
-    assert "macos: None -- FAIL: no result" in out
+    assert "memory-harness: None -- FAIL: no result" in out
 
 
 def test_a_job_it_does_not_expect_fails(monkeypatch, capsys):
@@ -116,7 +113,7 @@ def test_unreadable_or_empty_results_fail(monkeypatch, capsys, raw):
 def test_a_skip_passes_only_for_a_job_allowed_to_skip(monkeypatch, capsys):
     needs = needs_with(memory_harness="skipped")
     assert run(monkeypatch, capsys, needs, may_skip=["memory-harness"])[0] == 0
-    assert run(monkeypatch, capsys, needs, may_skip=["macos"])[0] == 1
+    assert run(monkeypatch, capsys, needs, may_skip=["build-and-test"])[0] == 1
 
 
 @pytest.mark.parametrize("result", ["failure", "cancelled"])
@@ -133,12 +130,12 @@ def test_allowing_a_skip_of_a_job_it_does_not_expect_is_a_usage_error(monkeypatc
 
 def test_the_step_summary_tables_every_job(monkeypatch, capsys, tmp_path):
     summary = tmp_path / "summary.md"
-    run(monkeypatch, capsys, needs_with(macos="cancelled"), summary=summary)
+    run(monkeypatch, capsys, needs_with(memory_harness="cancelled"), summary=summary)
     text = summary.read_text()
     assert text.startswith("### CI gate: failed")
     for job in JOBS:
         assert f"| `{job}` |" in text
-    assert "| `macos` | cancelled | cancelled |" in text
+    assert "| `memory-harness` | cancelled | cancelled |" in text
 
 
 # The workflow.

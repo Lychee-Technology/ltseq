@@ -50,21 +50,23 @@ def job_keys(workflow: Path) -> dict[str, dict[str, str]]:
 
 
 CI = job_keys(WORKFLOWS / "ci.yml")
+MACOS = job_keys(WORKFLOWS / "macos.yml")
 RELEASE_PLATFORM = job_keys(WORKFLOWS / "release-platform.yml")
 # The jobs that run the Python suite, the tutorials or the memory harness.
-SUITE_JOBS = [CI["build-and-test"], CI["macos"], CI["memory-harness"], RELEASE_PLATFORM["test"]]
+SUITE_JOBS = [CI["build-and-test"], CI["memory-harness"], MACOS["linux"], MACOS["macos"], RELEASE_PLATFORM["test"]]
 
 PER_TEST_SECONDS = float(PYTEST_INI["faulthandler_timeout"])
 
 
 def test_the_workflows_parse_into_their_jobs():
-    assert set(CI) == {"build-and-test", "macos", "platform-skips", "memory-harness", "ci-gate", "ci-report"}
+    assert set(CI) == {"build-and-test", "memory-harness", "ci-gate", "ci-report"}
+    assert set(MACOS) == {"linux", "macos", "platform-skips"}
     assert set(RELEASE_PLATFORM) == {"wheels", "test"}
 
 
-@pytest.mark.parametrize("job", sorted(CI))
+@pytest.mark.parametrize("job", sorted({**CI, **MACOS}))
 def test_every_ci_job_has_a_timeout_well_under_githubs_six_hours(job):
-    minutes = CI[job].get("timeout-minutes")
+    minutes = {**CI, **MACOS}[job].get("timeout-minutes")
     assert minutes is not None and minutes.isdigit(), f"{job} has no timeout-minutes"
     assert 0 < int(minutes) <= 120
 
@@ -89,8 +91,8 @@ def test_a_hung_test_ends_long_before_its_job_does():
 
 
 def test_the_skip_comparison_runs_when_a_suite_job_failed():
-    assert CI["platform-skips"]["needs"] == "[build-and-test, macos]"
-    assert CI["platform-skips"]["if"] == "${{ !cancelled() }}"
+    assert MACOS["platform-skips"]["needs"] == "[linux, macos]"
+    assert MACOS["platform-skips"]["if"] == "${{ !cancelled() }}"
 
 
 def pytest_env() -> dict[str, str]:

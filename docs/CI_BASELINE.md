@@ -357,6 +357,8 @@ makes it, and its jobs' step times are already in the API.
 ## Workflow inventory
 
 As of commit `9c611d7`, the default-branch head this baseline starts from.
+The `macos` and `platform-skips` jobs moved to `macos.yml` on 2026-12-26
+(`docs/CI_CHANGE_AWARE.md`), which changes the matrix again.
 
 `ci.yml` runs on every push to `main` and every pull request against it,
 with no path filter and no `concurrency` group, so a push to a pull request

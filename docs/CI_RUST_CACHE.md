@@ -215,8 +215,8 @@ Run it against the current cache on the same commits, at least twice each:
 For each, read the restore's size and time and the save's from the
 `actions/cache` (or `rust-cache`) log, the Rust steps' times, and the
 `ci-metrics:` line, against the baseline of #434 (`docs/CI_BASELINE.md`,
-`tools/ci_baseline.py`), on the Linux 3.13 and 3.14 jobs, the memory
-harness and both macOS jobs. Then read the repository's cache list
+`tools/ci_baseline.py`), on the Linux 3.13 and 3.14 jobs and the memory
+harness (the macOS jobs left `ci.yml` on 2026-12-26 and use no cache). Then read the repository's cache list
 (`GET /repos/{owner}/{repo}/actions/caches`) for each entry's size. Adopt
 the candidate only if, weighted by how often each kind of run happens, the
 sum of transfer and build time is lower and the entries fit the quota with

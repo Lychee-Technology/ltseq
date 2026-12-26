@@ -107,9 +107,9 @@ CACHE_JOBS = [job for job, _, _ in CACHES]
 
 
 def test_the_parser_reads_the_workflow():
-    assert set(JOBS) == {"build-and-test", "macos", "platform-skips", "memory-harness", "ci-gate", "ci-report"}
+    assert set(JOBS) == {"build-and-test", "memory-harness", "ci-gate", "ci-report"}
     assert all(step.get("name") or step.get("uses") for steps in JOBS.values() for step in steps)
-    assert CACHE_JOBS == ["build-and-test", "macos", "memory-harness"]
+    assert CACHE_JOBS == ["build-and-test", "memory-harness"]
 
 
 def test_the_parser_reads_block_scalars_and_mappings():
@@ -145,7 +145,7 @@ def test_the_key_names_the_image_the_toolchain_the_manifest_and_the_lockfile(job
     assert parts[-1] == "hashFiles('Cargo.toml', 'Cargo.lock')", key
     # A job that builds pyo3 for more than one interpreter keys each apart (#401).
     python_matrix = "matrix.python-version" in key
-    assert python_matrix == (job in ("build-and-test", "macos")), key
+    assert python_matrix == (job == "build-and-test"), key
 
 
 @pytest.mark.parametrize("job, index, step", CACHES, ids=CACHE_JOBS)
@@ -189,11 +189,12 @@ def test_no_workflow_runs_in_the_base_context_for_a_fork(path):
     assert not re.search(r"^\s*(pull_request_target|workflow_run)\s*:", text, re.MULTILINE), path.name
 
 
-@pytest.mark.parametrize("name", ["release.yml", "release-platform.yml"])
-def test_the_release_workflow_builds_without_a_cache(name):
+@pytest.mark.parametrize("name", ["release.yml", "release-platform.yml", "macos.yml"])
+def test_the_workflows_a_tag_starts_build_without_a_cache(name):
     # A published wheel is built from a clean tree, never from a cache;
     # #443 evaluated a cache for the manylinux builds and left them without
-    # one (docs/CI_RELEASE.md).
+    # one (docs/CI_RELEASE.md). macos.yml runs too rarely for an entry to
+    # survive until its next run, and would only take ci.yml's quota.
     text = (WORKFLOWS / name).read_text()
     assert "actions/cache" not in text
     assert "rust-cache" not in text and "sccache" not in text
