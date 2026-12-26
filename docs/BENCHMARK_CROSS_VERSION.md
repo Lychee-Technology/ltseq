@@ -60,7 +60,11 @@ timed.
 
 Wheels, builds, environments and generated datasets are kept in `~/.cache/ltseq-bench`
 (`--store`). It can be deleted at any time, at the cost of building again and
-of wheels that `--like` can no longer find.
+of wheels that `--like` can no longer find. Several commands may use one store
+at the same time: each build has its own working directory, the first of two
+builds of one recipe is the one recorded, and an environment or a catalog file
+is made by one command while the others wait. Do not measure while another
+command builds.
 
 ## The suite interface
 

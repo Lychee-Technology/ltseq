@@ -211,27 +211,29 @@ def prepare(
     """The verified file, its description, and how it was obtained (never part of a measurement)."""
     started = time.perf_counter()
     cache = cache.expanduser().resolve()
-    repository = pinned_repository(store, dataset, clone, offline)
-    manifest = read_manifest(repository, dataset)
-    description = describe(dataset, manifest)
-    path = prepared_path(cache, dataset, manifest)
+    # The repository, the tool and what it writes to the cache are shared by all datasets.
+    with store.making("catalog"):
+        repository = pinned_repository(store, dataset, clone, offline)
+        manifest = read_manifest(repository, dataset)
+        description = describe(dataset, manifest)
+        path = prepared_path(cache, dataset, manifest)
 
-    def check_sources() -> list[str]:
-        """Check the upstream files the cache holds, and name them."""
-        held = [s for s in manifest["sources"] if source_path(cache, s).exists()]
-        for source in held:
-            check_file(source_path(cache, source), source["sha256"], f"{dataset.id}: the source {source['source_id']}")
-        return [source["source_id"] for source in held]
+        def check_sources() -> list[str]:
+            """Check the upstream files the cache holds, and name them."""
+            held = [s for s in manifest["sources"] if source_path(cache, s).exists()]
+            for source in held:
+                check_file(source_path(cache, source), source["sha256"], f"{dataset.id}: the source {source['source_id']}")
+            return [source["source_id"] for source in held]
 
-    checked = check_sources()  # Before the tool reads them.
-    replayed = path.exists()
-    report: dict[str, Any] = {}
-    if not replayed:
-        python, source = tool(store, repository, dataset.commit, offline)
-        report = materialize(python, source, cache, dataset, offline)
-        checked = check_sources()
-        if not path.exists():
-            raise InvalidInput(f"{dataset.id}: the catalog's tool left no file at {path}")
+        checked = check_sources()  # Before the tool reads them.
+        replayed = path.exists()
+        report: dict[str, Any] = {}
+        if not replayed:
+            python, source = tool(store, repository, dataset.commit, offline)
+            report = materialize(python, source, cache, dataset, offline)
+            checked = check_sources()
+            if not path.exists():
+                raise InvalidInput(f"{dataset.id}: the catalog's tool left no file at {path}")
     check_file(path, description["sha256"], f"{dataset.id}: the prepared file")
     return path, description, {
         "offline": offline,

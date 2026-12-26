@@ -16,7 +16,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 import pyarrow as pa
@@ -209,31 +211,73 @@ def test_no_two_builds_share_a_target_directory(repo, tmp_path, monkeypatch):
     assert len(set(targets)) == len(targets) == 2  # The third is the first's, from its record.
 
 
-def test_the_first_of_two_builds_of_one_recipe_is_recorded(tmp_path, repo, monkeypatch):
-    """The builds may differ in their bytes; both then stand for the recorded wheel."""
+def test_two_builds_of_one_recipe_at_once_leave_each_other_alone(tmp_path, repo, monkeypatch):
+    """Both used one directory, which each of them deleted under the other. The first to finish is recorded."""
     root, git = repo
     (root / "Cargo.toml").write_text("[profile.release]\n")
     git("add", "Cargo.toml")
     git("commit", "-q", "-m", "three")
     store, execute = subjects.Store(tmp_path / "store"), subjects.run
-    other = store.add_wheel(make_wheel(tmp_path / WHEEL, extensions=("ltseq_core.other.so",)))["wheel_sha256"]
+    resolved = subjects.resolve_commit(root, "commit", "HEAD")
+    compiling, first_is_done = threading.Barrier(2, timeout=30), threading.Event()
+    made = {}
 
     def run(command, **options):
         if command[0] == "git" or command[0] == "tar":
             return execute(command, **options)
         if "maturin" in command:
-            out = Path(command[-1])
-            out.mkdir(parents=True)
-            make_wheel(out / WHEEL)
-            # Meanwhile another process finishes the same recipe.
-            path = store.root / "builds" / f"{out.name}.json"
-            output.write_new({path: output.to_json({"commit": git("rev-parse", "HEAD"), "wheel_sha256": other})})
+            name = threading.current_thread().name
+            out, target = Path(command[-1]), Path(options["env"]["CARGO_TARGET_DIR"])
+            target.mkdir(parents=True)
+            (target / name).touch()
+            compiling.wait()  # Neither has found a record, and both have set up.
+            if name.startswith("second"):
+                assert first_is_done.wait(30)  # With its cleanup.
+            assert [p.name for p in target.iterdir()] == [name]
+            assert (options["cwd"] / "Cargo.toml").exists()
+            # One recipe can give two wheels.
+            made[name] = subjects.sha256_file(make_wheel(out / WHEEL, extensions=(f"ltseq_core.{name}.so",)))
         return "stated"
 
+    def build():
+        return subjects.build(store, root, resolved, lambda message: None)
+
     monkeypatch.setattr(subjects, "run", run)
-    built = subjects.build(store, root, subjects.resolve_commit(root, "commit", "HEAD"), lambda message: None)
-    assert built["wheel_sha256"] == other
+    with ThreadPoolExecutor(1, "first") as one, ThreadPoolExecutor(1, "second") as other:
+        first, second = one.submit(build), other.submit(build)
+        built = first.result(60)
+        first_is_done.set()
+        assert second.result(60) == built
+    assert len(set(made.values())) == 2
+    assert built["wheel_sha256"] == made["first_0"]
     assert [json.loads(p.read_text()) for p in (store.root / "builds").iterdir()] == [built]
+    assert list((store.root / "src").iterdir()) == []
+
+
+def test_an_environment_is_made_by_one_process_at_a_time(tmp_path, monkeypatch):
+    """The second to come deleted the environment that the first was still installing."""
+    store = subjects.Store(tmp_path / "store")
+    digest = store.add_wheel(make_wheel(tmp_path / WHEEL))["wheel_sha256"]
+    commands, others = [], []
+
+    def run(command, **options):
+        commands.append(command[1:3])
+        if command[1] == "venv":
+            (command[-1] / "bin").mkdir(parents=True)
+            (command[-1] / "bin" / "python").touch()
+            if not others:
+                others.append(pool.submit(subjects.environment, store, digest))
+                wait(others, timeout=0.5)  # Time enough to do harm.
+        else:
+            assert command[command.index("--python") + 1].exists()
+        return ""
+
+    monkeypatch.setattr(subjects, "run", run)
+    with ThreadPoolExecutor(1) as pool:
+        python = subjects.environment(store, digest)
+        assert others[0].result(60) == python
+    assert python.exists()
+    assert [c[0] for c in commands] == ["venv", "pip", "pip", "pip"]
 
 
 def test_every_build_compiles_the_commits_own_sources(repo, tmp_path, monkeypatch):
@@ -607,6 +651,25 @@ def test_a_catalog_dataset_is_prepared_once_and_then_read_offline(repo, manifest
     # A cache without the upstream file still has a verified prepared one.
     only(tmp_path / "cache" / "raw", "*").unlink()
     assert prepare(dataset, offline=True)[2]["sources_checked"] == []
+
+
+def test_a_catalog_dataset_is_prepared_by_one_process_at_a_time(repo, manifest, prepare, monkeypatch):
+    dataset = commit_catalog(repo, manifest)
+    execute, others = catalog.run, []
+
+    def run(command, **options):
+        if command[0] == "uv":
+            assert not others  # The second to come finds the file.
+            others.append(pool.submit(prepare, dataset))
+            wait(others, timeout=0.5)
+        return execute(command, **options)
+
+    monkeypatch.setattr(catalog, "run", run)
+    with ThreadPoolExecutor(1) as pool:
+        path, described, how = prepare(dataset)
+        again, same, replayed = others[0].result(60)
+    assert (again, same) == (path, described)
+    assert (how["from_prepared_cache"], replayed["from_prepared_cache"]) == (False, True)
 
 
 def test_a_released_file_is_checked_and_its_sources_are_not_claimed(repo, manifest, prepare, tmp_path):

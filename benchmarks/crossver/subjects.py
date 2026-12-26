@@ -32,11 +32,12 @@ import sys
 import tempfile
 import tomllib
 import zipfile
+from contextlib import AbstractContextManager
 from email.parser import Parser
 from pathlib import Path
 from typing import Any
 
-from .output import OutputExists, keep, to_json, write_new
+from .output import OutputExists, keep, locked, to_json, write_new
 
 MATURIN = "1.14.1"
 # As release-platform.yml builds the published wheels, but outside its manylinux container.
@@ -147,6 +148,10 @@ class Store:
                 return record
         return None
 
+    def making(self, name: str) -> AbstractContextManager[None]:
+        """Held by whoever makes, or looks for, something that every process makes in the same place."""
+        return locked(self.root / "locks" / name)
+
 
 # --- Builds -------------------------------------------------------------------
 
@@ -195,18 +200,20 @@ def build(store: Store, repo: Path, resolved: dict[str, Any], log: Any) -> dict[
     sources = store.root / "src"
     sources.mkdir(exist_ok=True)
     # Never kept for the next build: the record states the commit, and files
-    # that stayed in the store may have changed since they were extracted.
+    # that stayed in the store may have changed since they were extracted. Nor
+    # shared with a build that runs at the same time, even of the same commit:
+    # all that a build writes before its wheel and its record is in here.
     with tempfile.TemporaryDirectory(prefix=f"{resolved['commit'][:12]}-", dir=sources) as directory:
         source = Path(directory, "source")
         source.mkdir()
         archive = Path(directory, "source.tar")
         run(["git", "-C", repo, "archive", "--format=tar", "-o", archive, resolved["commit"]])
         run(["tar", "-xf", archive, "-C", source])
-        return build_export(store, source, resolved, log)
+        return build_export(store, source, Path(directory, "out"), resolved, log)
 
 
-def build_export(store: Store, source: Path, resolved: dict[str, Any], log: Any) -> dict[str, Any]:
-    """``build`` for the commit's sources, just extracted to ``source``."""
+def build_export(store: Store, source: Path, out: Path, resolved: dict[str, Any], log: Any) -> dict[str, Any]:
+    """``build`` for the commit's sources, just extracted to ``source``, in ``out``, which only this build uses."""
     environment = {k: v for k, v in os.environ.items() if not BUILD_VARIABLES.search(k)}
     interpreter = run(["uv", "python", "find", "--no-project", PYTHON], cwd=store.root)
     recipe = {
@@ -226,8 +233,6 @@ def build_export(store: Store, source: Path, resolved: dict[str, Any], log: Any)
     if path.exists():
         return recorded_build(store, path)
     log(f"building {resolved['commit'][:12]} in release mode (fat LTO; this takes minutes)")
-    out = store.root / "out" / key
-    shutil.rmtree(out, ignore_errors=True)
     # Never shared between builds: cargo identifies the crate by its path within
     # the workspace and its files' times, which `git archive` sets to the
     # commit's, so it takes one revision's library for another's.
@@ -245,7 +250,6 @@ def build_export(store: Store, source: Path, resolved: dict[str, Any], log: Any)
         if not path.exists():
             raise
         record = recorded_build(store, path)  # Another process was first.
-    shutil.rmtree(out)
     return record
 
 
@@ -265,22 +269,24 @@ def environment(store: Store, wheel_sha256: str | None) -> Path:
     name = f"{(wheel_sha256 or 'reference')[:16]}-{lock[:16]}-py{PYTHON}"
     root = store.root / "envs" / name
     python = root / "bin" / "python"
-    if (root / "complete").exists():
-        return python
-    shutil.rmtree(root, ignore_errors=True)
-    root.parent.mkdir(parents=True, exist_ok=True)
-    options = {"cwd": store.root}
-    run(["uv", "venv", "--no-project", "--python", PYTHON, root], **options)
-    pip = ["uv", "pip"]
-    run([*pip, "install", "--python", python, "--require-hashes", "-r", REQUIREMENTS], **options)
-    if wheel_sha256 is not None:
-        try:
-            run([*pip, "install", "--python", python, "--no-deps", store.wheel_path(wheel_sha256)], **options)
-            run([*pip, "check", "--python", python], **options)
-        except InvalidInput as error:
-            shutil.rmtree(root, ignore_errors=True)
-            raise EnvironmentMismatch(str(error)) from error
-    (root / "complete").touch()
+    # Made in place, since an environment holds its own path.
+    with store.making(name):
+        if (root / "complete").exists():
+            return python
+        shutil.rmtree(root, ignore_errors=True)
+        root.parent.mkdir(parents=True, exist_ok=True)
+        options = {"cwd": store.root}
+        run(["uv", "venv", "--no-project", "--python", PYTHON, root], **options)
+        pip = ["uv", "pip"]
+        run([*pip, "install", "--python", python, "--require-hashes", "-r", REQUIREMENTS], **options)
+        if wheel_sha256 is not None:
+            try:
+                run([*pip, "install", "--python", python, "--no-deps", store.wheel_path(wheel_sha256)], **options)
+                run([*pip, "check", "--python", python], **options)
+            except InvalidInput as error:
+                shutil.rmtree(root, ignore_errors=True)
+                raise EnvironmentMismatch(str(error)) from error
+        (root / "complete").touch()
     return python
 
 
