@@ -14,6 +14,7 @@ go with this page.
 
 - **RC-verified**: the release candidate's own wheel was installed and its suite passed here, in the run recorded under Release-candidate record.
 - **CI-tested**: a CI job runs the suite here on every pull request and push to `main`.
+- **CI-tested on tags**: a CI job runs the suite here on version tags and when a maintainer starts it, not on pull requests or pushes to `main`.
 - **CI-tested before the RC**: a release-workflow run before the candidate installed the wheel here and passed; the candidate itself has not been run.
 - **manually verified**: verified by hand; no CI job runs here.
 - **built, untested**: an artifact is built here, and nothing has been run on it.
@@ -51,9 +52,9 @@ publication" steps do, which builds a version-specific debug extension.
 
 | Platform | CPython 3.13 | CPython 3.14 | CPython 3.15 |
 |---|---|---|---|
-| Linux x86_64 | CI-tested ([E2](#e2-ciyml-on-every-pull-request-and-push)) | CI-tested ([E2](#e2-ciyml-on-every-pull-request-and-push)) | untested |
+| Linux x86_64 | CI-tested ([E2](#e2-the-suite-on-a-source-build-on-linux-and-macos)) | CI-tested ([E2](#e2-the-suite-on-a-source-build-on-linux-and-macos)) | untested |
 | Linux aarch64 | untested | untested | untested |
-| macOS arm64 | CI-tested ([E2](#e2-ciyml-on-every-pull-request-and-push)) | CI-tested ([E2](#e2-ciyml-on-every-pull-request-and-push)) | untested |
+| macOS arm64 | CI-tested on tags ([E2](#e2-the-suite-on-a-source-build-on-linux-and-macos)) | CI-tested on tags ([E2](#e2-the-suite-on-a-source-build-on-linux-and-macos)) | untested |
 
 ## Other environments
 
@@ -89,14 +90,16 @@ the Intel macOS wheel (#481), so it is evidence for these cells but not for
 the release candidate. #328 records the tests deselected in it (the GIL
 heartbeat tests, followed up in #460).
 
-### E2: ci.yml on every pull request and push
+### E2: the suite on a source build, on Linux and macOS
 
-`ci.yml` builds the extension from the checkout and runs the whole suite on
-Linux x86_64 (`ubuntu-latest`) and macOS arm64 (`macos-15`) with CPython 3.13
-and 3.14, on every pull request and push to `main`. The push run for `e5ca1f0`,
+CI builds the extension from the checkout and runs the whole suite with
+CPython 3.13 and 3.14: on Linux x86_64 (`ubuntu-latest`) on every pull request
+and push to `main` (`ci.yml`), and on macOS arm64 (`macos-15`) on version tags
+and by hand (`macos.yml`). Until 2026-12-26 `ci.yml` ran both, and its push run
+for `e5ca1f0`,
 [49049465919](https://github.com/Lychee-Technology/ltseq/actions/runs/49049465919),
-passed. Its `platform-skips` job fails when a test skips on macOS for a reason
-it does not skip for on Linux.
+passed on both. The `platform-skips` job fails when a test skips on macOS for a
+reason it does not skip for on Linux.
 
 ### E3: WSL2 is unverified
 

@@ -1544,6 +1544,7 @@ def render_api(model: Model) -> str:
 STATUS_TEXT = {
     "rc-verified": "RC-verified",
     "ci": "CI-tested",
+    "ci-tag": "CI-tested on tags",
     "ci-pre-rc": "CI-tested before the RC",
     "manual": "manually verified",
     "built-only": "built, untested",

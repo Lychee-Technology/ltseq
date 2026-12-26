@@ -15,8 +15,10 @@ name: Release
 #   after #328's OD-L3 experiment). A new Python version needs no new
 #   wheel, only a new entry in the test matrix. Free-threaded builds
 #   (3.13t, 3.14t) cannot load an abi3 wheel and build from the sdist.
-#   A pull request or a manual run builds and tests exactly what a tag
-#   would publish, and never publishes.
+#   A manual run builds and tests exactly what a tag would publish, and
+#   never publishes. A pull request does the same without macOS, which runs
+#   on tags and by hand only (docs/CI_CHANGE_AWARE.md, "macOS runs outside
+#   the gate").
 # - Publishing uses Trusted Publishing (OIDC); no token is stored. The
 #   `testpypi` and `pypi` environments must be registered as trusted
 #   publishers of `ltseq` on TestPyPI and PyPI for this workflow file.
@@ -32,7 +34,7 @@ on:
   push:
     tags: ["v*"]
   # A pull request that changes what the artifacts are built from or how
-  # they are checked builds and tests them too, without publishing.
+  # they are checked builds and tests the Linux ones too, without publishing.
   pull_request:
     branches: [main]
     paths:
@@ -127,6 +129,9 @@ jobs:
           # Apple Silicon only: Intel macOS was dropped before the first
           # release (#481).
           - { os: macos-15, target: aarch64 }
+        # No macOS on a pull request. The entry is named in full, so it
+        # matches the one above whether or not a partial match would.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"platform":{"os":"macos-15","target":"aarch64"}}]' || '[]') }}
     uses: ./.github/workflows/release-platform.yml
     with:
       os: ${{ matrix.platform.os }}

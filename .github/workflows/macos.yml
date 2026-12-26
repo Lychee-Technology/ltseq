@@ -1,0 +1,182 @@
+name: macOS
+
+# The suite on macOS, on a version tag and by hand, never on a pull request
+# or a push to main. ci.yml ran it on every pull request until 2026-12-26;
+# GitHub often had no macOS runner within its 15-minute limit, and the
+# required ci-gate then failed for want of a machine
+# (docs/CI_CHANGE_AWARE.md, "macOS runs outside the gate").
+#
+# Nothing waits for this workflow: a tag's publish jobs are in release.yml,
+# which tests the macOS wheel itself. So run it by hand before tagging, and
+# on a branch that changes macOS-only code:
+#
+#     gh workflow run macos.yml --ref BRANCH
+#
+# It runs too rarely for a cargo cache to survive between runs (GitHub
+# drops an entry unused for 7 days), so its jobs build from nothing and
+# leave the cache's quota to ci.yml.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    # The reference platform-skips compares with: the same suite on the same
+    # commit and Python version. It is run here rather than read from
+    # ci.yml's run of the commit, which may not exist (a branch without a
+    # pull request) or not have finished (a tag pushed right after a merge).
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.14"]
+    runs-on: ubuntu-latest
+    # As in ci.yml (#456).
+    timeout-minutes: 90
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned Rust toolchain
+        run: bash tools/install_rust_toolchain.sh
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.0.1
+
+      # One debug build, as in ci.yml (#435).
+      - name: Install Python dependencies
+        run: uv sync --locked --group dev --no-install-project
+
+      - name: Build Rust extension
+        run: uv run --no-sync maturin develop --locked
+
+      - name: Run tests
+        run: uv run --no-sync pytest py-ltseq/tests/ -n 4 --dist worksteal -v -rs --junitxml=pytest-results.xml
+
+      - name: Upload the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pytest-linux-py${{ matrix.python-version }}
+          path: pytest-results.xml
+
+  macos:
+    # macOS is supported alongside Linux, and its file semantics differ:
+    # extended ACLs, /dev/fd, F_FULLFSYNC, a new file taking its directory's
+    # group. This job compiles and lints the macOS-only code, runs the Rust
+    # tests, and runs the whole Python suite on the same Python versions as
+    # ci.yml (#329). macos-15 is Apple Silicon (arm64). The Rust steps do
+    # not depend on the Python version, so they run in the first entry only.
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.14"]
+    runs-on: macos-15
+    # As in ci.yml (#456).
+    timeout-minutes: 90
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned Rust toolchain
+        run: bash tools/install_rust_toolchain.sh
+
+      # As in ci.yml: Python first, named in PYO3_PYTHON for the cargo
+      # steps, so pyo3 never builds against the image's own Python (#401).
+      - name: Set up Python ${{ matrix.python-version }}
+        id: python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run clippy
+        if: matrix.python-version == '3.13'
+        env:
+          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: cargo clippy --all-targets -- -D warnings
+
+      # The two `lowering_coerces_each_node_once` tests nest expressions 200
+      # deep and overflowed the test threads' 2 MiB in an arm64 debug build
+      # (#320). Planning now grows its stack (#335), and the tests run on a
+      # 256 KiB thread through it, so they run here too.
+      - name: Run Rust tests
+        if: matrix.python-version == '3.13'
+        env:
+          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: cargo test
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.0.1
+
+      # Without the project: maturin develop builds the extension below, and
+      # installing the project would build it again in release mode.
+      - name: Install Python dependencies
+        run: uv sync --locked --group dev --no-install-project
+
+      - name: Build Rust extension
+        run: uv run --no-sync maturin develop --locked
+
+      - name: Import the package
+        run: uv run --no-sync python -c "import ltseq, ltseq.ltseq_core; print(ltseq.__file__)"
+
+      - name: Describe the runner's CPUs
+        run: |
+          echo "runner-cpus: $(sysctl -n hw.logicalcpu) $(sysctl -n machdep.cpu.brand_string)"
+
+      # Every skip is listed (-rs). platform-skips checks them against the
+      # Linux run's: Linux-only tests (/proc descriptor links, POSIX ACLs,
+      # the LD_PRELOAD shim, mount namespaces) skip here with a reason that
+      # names Linux, and no other test may skip only here. One worker per
+      # core of macos-15 (3), as on Linux.
+      - name: Run tests
+        run: uv run --no-sync pytest py-ltseq/tests/ -n 3 --dist worksteal -v -rs --durations=50 --junitxml=pytest-results.xml
+
+      - name: Upload the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pytest-macos-py${{ matrix.python-version }}
+          path: pytest-results.xml
+
+  platform-skips:
+    # A test may skip on macOS only when it also skipped on Linux, on the
+    # same Python version and with the same reason, or when its reason names
+    # a Linux-only facility (#329). The peak-memory harness is Linux-only
+    # too; it is deselected from both runs and has a job of its own in ci.yml.
+    needs: [linux, macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.14"]
+    # It compares skips, so it runs even when a suite job failed (a test that
+    # hit the per-test limit included, #456), as long as both reports were
+    # uploaded; a missing report fails its download.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: pytest-linux-py${{ matrix.python-version }}
+          path: linux
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: pytest-macos-py${{ matrix.python-version }}
+          path: macos
+
+      - name: Check the macOS skips
+        run: python3 tools/check_platform_skips.py linux/pytest-results.xml macos/pytest-results.xml

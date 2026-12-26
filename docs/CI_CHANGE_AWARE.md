@@ -14,6 +14,8 @@ This page records what was done, after the fact:
 - `ci.yml` has a `ci-gate` job that passes only when every other job
   succeeded. Since 2026-12-17 it is the one check `main` requires
   ("Required" below).
+- On 2026-12-26 the owner moved the macOS jobs out of `ci.yml`, and so out
+  of the gate ("macOS runs outside the gate" below).
 - No job is skipped on any change. Every job of `ci.yml` is an approved
   gate, so a skip policy needs the owner's approval, and the evidence below
   says the saving would be small. That is the no-go.
@@ -24,8 +26,8 @@ This page records what was done, after the fact:
 
 ## The gate
 
-`ci-gate` needs `build-and-test`, `macos`, `platform-skips` and
-`memory-harness`, runs with `if: always()`, and hands GitHub's `needs`
+`ci-gate` needs `build-and-test` and `memory-harness` (and, until
+2026-12-26, `macos` and `platform-skips`), runs with `if: always()`, and hands GitHub's `needs`
 context to `tools/ci_gate.py` with the list of jobs it expects:
 
 | A job's result | Gate |
@@ -87,9 +89,48 @@ A pull request merges only once `ci-gate` passes, and a direct push to
 jobs' own checks are not required, so adding, removing or renaming a job
 needs no ruleset change, only the gate's two lists.
 
+## macOS runs outside the gate
+
+Until 2026-12-26 `ci.yml` ran the suite on macOS on every pull request and
+push to `main` (#329), and the gate required it. On that day the owner
+decided that macOS runs only on a version tag and by hand. The jobs moved
+to `macos.yml`.
+
+**Why.** Of the 40 latest runs of `ci.yml` before the change, 6 failed. In 4
+of those the only cause was that both `macos` jobs were cancelled after 15
+minutes with no step run: GitHub had not given them a runner. The gate
+counts a cancelled job as a failure, as it must, so each blocked a merge, or
+left `main` red, until someone re-ran it.
+
+**What is given up.** Of the other two, one failed on both platforms. In the
+other (run 50863036550, for #582) four cases of `test_lazy_tail.py` failed on
+macOS alone, the same four on both Python versions, all at a partition count
+of twice the CPU count. That was no runner problem, and the pull request
+would now merge with it. Such a failure is found by a manual run or at the
+next tag, and the longer it waits, the more commits it can be in.
+
+**Why another workflow and not a skipped job.** With `--may-skip` the gate
+would have to accept a `macos` job that did not run, which it exists to
+refuse. A manual or tag run of `ci.yml` would also report a second
+`ci-gate` on the commit, so a missing macOS runner could turn a pull
+request's required check red again. `macos.yml` has no job of that name.
+
+**What a tag does not wait for.** `release.yml` publishes after its own
+tests, the suite on the macOS wheel among them, and not after `macos.yml`.
+Clippy on the macOS-only code, the Rust tests on macOS and the skip
+comparison are only in `macos.yml`, so it is run by hand on `main` before
+tagging.
+
+**The release rehearsal.** `release.yml` also runs on a pull request that
+changes the packaging files it lists. It leaves macOS out there too, though
+the gate never required it. A change to the build of the macOS wheel is
+therefore rehearsed by a manual run of `release.yml` on its branch, which
+builds and tests every platform and publishes nothing.
+
 ## Why no job is skipped
 
-The jobs and what approved them:
+The jobs and what approved them, when this was written; the two macOS rows
+are in `macos.yml` now:
 
 | Job | What it gates |
 | --- | --- |

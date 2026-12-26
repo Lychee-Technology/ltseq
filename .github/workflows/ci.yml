@@ -1,5 +1,9 @@
 name: CI
 
+# Linux only. The macOS suite runs in macos.yml, on version tags and by hand:
+# waiting for macOS runners failed pull requests that had nothing wrong with
+# them (docs/CI_CHANGE_AWARE.md, "macOS runs outside the gate").
+
 on:
   push:
     branches: [main]
@@ -59,7 +63,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      # ImageOS names the runner image (ubuntu24, ubuntu26, macos15).
+      # ImageOS names the runner image (ubuntu24, ubuntu26).
       # Build outputs from one image are not reused on another (#401). A
       # step reads it because the `env` context holds only the variables a
       # workflow sets, not the runner's own.
@@ -85,7 +89,7 @@ jobs:
 
       # rustfmt reads every module, including the macOS-only ones,
       # whatever their cfg, and needs no build, so this one step covers the
-      # crate for both jobs (#167).
+      # crate for macos.yml too (#167).
       - name: Check Rust formatting
         if: matrix.python-version == '3.13'
         run: cargo fmt --check
@@ -135,10 +139,9 @@ jobs:
         run: |
           echo "runner-cpus: $(nproc) $(lscpu | sed -n 's/^Model name: *//p')"
 
-      # The report is the reference the macOS run's skips are checked
-      # against (platform-skips). The report's per-test times and the 50
-      # slowest tests in the log are the suite's profile (#434). One worker
-      # per CPU of ubuntu-latest, with work stealing (docs/CI_PARALLEL_TESTS.md).
+      # The report's per-test times and the 50 slowest tests in the log are
+      # the suite's profile (#434). One worker per CPU of ubuntu-latest, with
+      # work stealing (docs/CI_PARALLEL_TESTS.md).
       - name: Run tests
         run: uv run --no-sync pytest py-ltseq/tests/ -n 4 --dist worksteal -v -rs --durations=50 --junitxml=pytest-results.xml
 
@@ -206,167 +209,6 @@ jobs:
           line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git) ref=$GITHUB_REF sha=$GITHUB_SHA"
           echo "$line"
           echo "\`$line\`" >> "$GITHUB_STEP_SUMMARY"
-
-  macos:
-    # macOS is supported alongside Linux, and its file semantics differ:
-    # extended ACLs, /dev/fd, F_FULLFSYNC, a new file taking its directory's
-    # group. This job compiles and lints the macOS-only code, runs the Rust
-    # tests, and runs the whole Python suite on the same Python versions as
-    # build-and-test (#329). macos-15 is Apple Silicon (arm64). The Rust
-    # steps do not depend on the Python version, so they run in the first
-    # entry only.
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.13", "3.14"]
-    runs-on: macos-15
-    # As in build-and-test (#456).
-    timeout-minutes: 90
-    env:
-      UV_PYTHON: ${{ matrix.python-version }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install the pinned Rust toolchain
-        run: bash tools/install_rust_toolchain.sh
-
-      # As in build-and-test: Python first, named in PYO3_PYTHON for the
-      # cargo steps, and the runner image and Python version in the cache
-      # key (#401).
-      - name: Set up Python ${{ matrix.python-version }}
-        id: python
-        uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Name the runner image
-        id: image
-        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
-
-      # cache-hit is "true" on the primary key, "false" on a restore key,
-      # and empty when nothing was restored; the last step logs it with the
-      # step's outcome, so a step that never ran is not counted cold (#434).
-      - name: Cache Cargo
-        id: cargo-cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('rust-toolchain.toml') }}-
-
-      - name: Run clippy
-        if: matrix.python-version == '3.13'
-        env:
-          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: cargo clippy --all-targets --timings -- -D warnings
-
-      # The two `lowering_coerces_each_node_once` tests nest expressions 200
-      # deep and overflowed the test threads' 2 MiB in an arm64 debug build
-      # (#320). Planning now grows its stack (#335), and the tests run on a
-      # 256 KiB thread through it, so they run here too.
-      - name: Run Rust tests
-        if: matrix.python-version == '3.13'
-        env:
-          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: cargo test --timings
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.1
-
-      # Without the project: maturin develop builds the extension below, and
-      # installing the project would build it again in release mode.
-      - name: Install Python dependencies
-        run: uv sync --locked --group dev --no-install-project
-
-      - name: Build Rust extension
-        run: uv run --no-sync maturin develop --locked
-
-      - name: Import the package
-        run: uv run --no-sync python -c "import ltseq, ltseq.ltseq_core; print(ltseq.__file__)"
-
-      # Every skip is listed (-rs). platform-skips checks them against the
-      # Linux run's: Linux-only tests (/proc descriptor links, POSIX ACLs,
-      # the LD_PRELOAD shim, mount namespaces) skip here with a reason that
-      # names Linux, and no other test may skip only here.
-      - name: Describe the runner's CPUs
-        run: |
-          echo "runner-cpus: $(sysctl -n hw.logicalcpu) $(sysctl -n machdep.cpu.brand_string)"
-
-      # One worker per core of macos-15 (3), as on Linux.
-      - name: Run tests
-        run: uv run --no-sync pytest py-ltseq/tests/ -n 3 --dist worksteal -v -rs --durations=50 --junitxml=pytest-results.xml
-
-      - name: Upload the test report
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: pytest-macos-py${{ matrix.python-version }}
-          path: pytest-results.xml
-
-      # As in build-and-test (#434).
-      - name: Upload the cargo timings
-        if: ${{ !cancelled() && matrix.python-version == '3.13' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: cargo-timings-macos
-          path: target/cargo-timings/cargo-timing-*.html
-          if-no-files-found: ignore
-
-      - name: Record the cargo cache state and size
-        if: always()
-        env:
-          CACHE_OUTCOME: ${{ steps.cargo-cache.outcome }}
-          CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
-        run: |
-          rm -rf target/cargo-timings
-          # Only a cache step that ran can be cold: one skipped after an
-          # earlier failure is unattempted, one that failed is unknown.
-          case "$CACHE_OUTCOME:$CACHE_HIT" in
-            success:true) state=exact ;;
-            success:false) state=partial ;;
-            success:) state=cold ;;
-            skipped:* | :*) state=unattempted ;;
-            *) state=unknown ;;
-          esac
-          kib() { if [ -e "$1" ]; then du -sk "$1" | cut -f1; else echo 0; fi; }
-          line="ci-metrics: cargo-cache=$state cargo-cache-outcome=$CACHE_OUTCOME cargo-cache-hit=$CACHE_HIT target_kib=$(kib target) registry_kib=$(kib ~/.cargo/registry) git_kib=$(kib ~/.cargo/git) ref=$GITHUB_REF sha=$GITHUB_SHA"
-          echo "$line"
-          echo "\`$line\`" >> "$GITHUB_STEP_SUMMARY"
-
-  platform-skips:
-    # A test may skip on macOS only when it also skipped on Linux, on the
-    # same Python version and with the same reason, or when its reason names
-    # a Linux-only facility (#329). The peak-memory harness is Linux-only
-    # too; it is deselected from both runs and has a job of its own.
-    needs: [build-and-test, macos]
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.13", "3.14"]
-    # It compares skips, so it runs even when a suite job failed (a test that
-    # hit the per-test limit included, #456), as long as both reports were
-    # uploaded; a missing report fails its download.
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: pytest-linux-py${{ matrix.python-version }}
-          path: linux
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: pytest-macos-py${{ matrix.python-version }}
-          path: macos
-
-      - name: Check the macOS skips
-        run: python3 tools/check_platform_skips.py linux/pytest-results.xml macos/pytest-results.xml
 
   memory-harness:
     # Peak-memory harness (#274): each run reads an input of ten budgets in a
@@ -464,7 +306,7 @@ jobs:
     # did not run count as passing. No job is skipped on any change, so the
     # gate allows no skip (--may-skip). test_ci_gate.py checks that its two
     # lists name every other job of the workflow, and nothing else.
-    needs: [build-and-test, macos, platform-skips, memory-harness]
+    needs: [build-and-test, memory-harness]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -474,7 +316,7 @@ jobs:
       - name: Check every job succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 tools/ci_gate.py --expect build-and-test macos platform-skips memory-harness
+        run: python3 tools/ci_gate.py --expect build-and-test memory-harness
 
   ci-report:
     # Continuous CI performance reporting (#445, docs/CI_REPORTING.md). It

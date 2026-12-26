@@ -10,8 +10,9 @@ to change to run in parallel, and what the measurements do not show.
 
 ## Decision: one worker per CPU, with work stealing
 
-Since #472, both `Run tests` steps of `ci.yml` run the suite in
-pytest-xdist workers:
+Since #472, CI's `Run tests` steps run the suite in pytest-xdist workers.
+The macOS one has been in `macos.yml` since 2026-12-26, and in `ci.yml`
+before:
 
 - **Linux (`ubuntu-latest`, 4 vCPUs):** `-n 4 --dist worksteal`.
 - **macOS (`macos-15`, 3 cores, Apple M1):** `-n 3 --dist worksteal`.

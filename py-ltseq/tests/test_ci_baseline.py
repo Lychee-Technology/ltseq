@@ -807,7 +807,7 @@ def metrics_steps():
 
 def test_every_instrumented_job_passes_the_cache_steps_outcome():
     steps = metrics_steps()
-    assert len(steps) == 3
+    assert len(steps) == 2
     for env, script in steps:
         assert env["CACHE_OUTCOME"] == "${{ steps.cargo-cache.outcome }}"
         assert env["CACHE_HIT"] == "${{ steps.cargo-cache.outputs.cache-hit }}"

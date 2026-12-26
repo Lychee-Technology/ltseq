@@ -13,6 +13,7 @@ outside release.yml. They cannot replace a run on GitHub
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -71,7 +72,7 @@ def test_every_platform_is_its_own_pipeline():
     assert key(job, "needs") == "sdist"
     assert re.search(r"^      fail-fast: false$", job, re.MULTILINE)
     # The platform is the only dimension: no kind of wheel is left to choose.
-    assert re.findall(r"^        (\w+):", job, re.MULTILINE) == ["platform"]
+    assert re.findall(r"^        (\w+):", job, re.MULTILINE) == ["platform", "exclude"]
     listed = re.findall(r"^          - \{ (.+) \}$", job, re.MULTILINE)
     expected = [
         f'os: {os}, target: {target}' + (f', manylinux: "{manylinux}"' if manylinux else "") for os, target, manylinux in PLATFORMS
@@ -80,6 +81,20 @@ def test_every_platform_is_its_own_pipeline():
     for name in ("os", "target"):
         assert re.search(rf"^      {name}: \$\{{\{{ matrix\.(platform\.)?{name} \}}\}}$", job, re.MULTILINE), name
     assert "      manylinux: ${{ matrix.platform.manylinux || '' }}\n" in job
+
+
+def test_only_a_pull_request_leaves_a_platform_out_and_only_macos():
+    # A tag publishes, and a manual run rehearses, every platform.
+    match = re.search(r"^        exclude: \$\{\{ fromJSON\((.+) == 'pull_request' && '(.+)' \|\| '(.+)'\) \}\}$", RELEASE_JOBS["platform"], re.MULTILINE)
+    assert match and match.group(1) == "github.event_name"
+    on_a_pull_request, otherwise = (json.loads(match.group(i)) for i in (2, 3))
+    assert otherwise == []
+    # Each excluded entry repeats its matrix entry in full, so it cannot miss it.
+    assert on_a_pull_request == [
+        {"platform": {"os": os, "target": target, **({"manylinux": manylinux} if manylinux else {})}}
+        for os, target, manylinux in PLATFORMS
+        if os.startswith("macos")
+    ]
 
 
 def test_a_platforms_tests_wait_for_its_own_wheels_only():

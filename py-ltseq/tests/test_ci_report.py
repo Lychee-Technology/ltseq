@@ -77,21 +77,20 @@ def job(jid, name, start, end, conclusion="success", created=0, labels=("ubuntu-
     }
 
 
-def ci_jobs(macos_end=1800, gate_status="completed", failure=None):
-    """A run of ci.yml's jobs: macOS ends last of the suites, so platform-skips waits for it."""
+GATE = 3  # The gate's place in `ci_jobs`; the jobs before the report are `[: GATE + 1]`.
+
+
+def ci_jobs(slow_end=1800, gate_status="completed", failure=None):
+    """A run of ci.yml's jobs: build-and-test (3.14) ends last of the suites, so the gate waits for it."""
     jobs = [
         job(1, "build-and-test (3.13)", 5, 1500, "failure" if failure == 1 else "success"),
-        job(2, "build-and-test (3.14)", 6, 1400),
-        job(3, "macos (3.13)", 20, macos_end, labels=("macos-15",)),
-        job(4, "macos (3.14)", 25, macos_end - 100, labels=("macos-15",)),
+        job(2, "build-and-test (3.14)", 20, slow_end),
         job(5, "memory-harness", 4, 900),
-        job(6, "platform-skips (3.13)", macos_end + 10, macos_end + 40, steps=[]),
-        job(7, "platform-skips (3.14)", macos_end - 80, macos_end - 50, steps=[]),
-        job(8, "ci-gate", macos_end + 50, macos_end + 60, "failure" if failure else "success", steps=[]),
-        job(9, "ci-report", macos_end + 70, macos_end + 70, status="in_progress", steps=[]),
+        job(8, "ci-gate", slow_end + 50, slow_end + 60, "failure" if failure else "success", steps=[]),
+        job(9, "ci-report", slow_end + 70, slow_end + 70, status="in_progress", steps=[]),
     ]
     if gate_status != "completed":
-        jobs[7] = job(8, "ci-gate", macos_end + 50, 0, status=gate_status, steps=[])
+        jobs[GATE] = job(8, "ci-gate", slow_end + 50, 0, status=gate_status, steps=[])
     return jobs
 
 
@@ -174,8 +173,8 @@ def summary(
         BASE[0] = START
     sha = run["head_sha"]
     ref = "refs/heads/main" if kind_event == "push" else "refs/pull/7/merge"
-    logs = {j["id"]: metrics_log(state, ref, sha) for j in jobs if j["id"] in (1, 2, 3, 4, 5)}
-    logs.update({j["id"]: "" for j in jobs if j["id"] in (6, 7, 8)})
+    logs = {j["id"]: metrics_log(state, ref, sha) for j in jobs if j["id"] in (1, 2, 5)}
+    logs.update({j["id"]: "" for j in jobs if j["id"] == 8})
     found = {e["suite"]: cr.suite_summary(SUITE) for e in cr.expected_suites(jobs, specs)}
     found.update(suites or {})
     for name in missing:
@@ -189,8 +188,7 @@ def summary(
 
 
 def test_the_needs_of_ci_yml():
-    assert NEEDS["platform-skips"] == ["build-and-test", "macos"]
-    assert NEEDS["ci-gate"] == ["build-and-test", "macos", "platform-skips", "memory-harness"]
+    assert NEEDS["ci-gate"] == ["build-and-test", "memory-harness"]
     assert NEEDS["ci-report"] == ["ci-gate"]
     assert NEEDS["build-and-test"] == []
 
@@ -217,21 +215,24 @@ outputs: {}
 
 
 def test_the_critical_path_walks_back_through_what_each_job_waited_for():
-    path = cr.critical_path(ci_jobs()[:8], NEEDS, START)
+    # A job between the suites and the gate, as ci.yml had until its macOS
+    # jobs moved to macos.yml: the gate waited for it, and it waited for
+    # build-and-test (3.14), the later of the two suites to end.
+    needs = {**NEEDS, "compare": ["build-and-test"], "ci-gate": [*NEEDS["ci-gate"], "compare"]}
+    jobs = [*ci_jobs()[: GATE + 1], job(10, "compare", 1810, 1840, steps=[])]
+    path = cr.critical_path(jobs, needs, START)
     names = [link["name"] for link in path["jobs"]]
-    # The gate waited for platform-skips (3.13), which waited for macos
-    # (3.13), the later of its two needs to end.
-    assert names == ["macos (3.13)", "platform-skips (3.13)", "ci-gate"]
+    assert names == ["build-and-test (3.14)", "compare", "ci-gate"]
     assert path["total_s"] == 1860
     assert sum(link["wait_s"] + link["execution_s"] for link in path["jobs"]) == path["total_s"]
     assert path["jobs"][0]["wait_s"] == 20  # from the attempt's start
 
 
 def test_the_critical_path_is_unknown_for_a_job_the_workflow_does_not_name():
-    jobs = ci_jobs()[:8] + [job(10, "renamed job", 1, 2)]
+    jobs = ci_jobs()[: GATE + 1] + [job(10, "renamed job", 1, 2)]
     path = cr.critical_path(jobs, NEEDS, START)
     assert path["jobs"] is None and "renamed job" in path["reason"]
-    assert cr.critical_path(ci_jobs()[:8], None, START)["jobs"] is None
+    assert cr.critical_path(ci_jobs()[: GATE + 1], None, START)["jobs"] is None
 
 
 @pytest.mark.parametrize(
@@ -339,12 +340,12 @@ def test_the_summary_of_a_run_reporting_itself():
     assert "ci-report" not in s["shape"]
     assert s["wall_s"] == 1860 and s["first_feedback_s"] == 1860
     assert s["critical_path"]["total_s"] == s["wall_s"]
-    assert s["runner_minutes"]["macos"] == 30 + 28  # 1780 s and 1675 s, each rounded up
+    assert s["runner_minutes"] == {"linux": 25 + 30 + 15 + 1}  # 1495 s, 1780 s, 896 s and 10 s, each rounded up
     assert s["queue"]["max_s"] == 1850  # the gate was created at the start and started at the end
     assert s["cache"] == "exact"
     by_name = {j["name"]: j for j in s["jobs"]}
-    assert by_name["macos (3.13)"]["cache"]["state"] == "exact"
-    assert by_name["macos (3.13)"]["cache"]["target_kib"] == 2048
+    assert by_name["build-and-test (3.14)"]["cache"]["state"] == "exact"
+    assert by_name["build-and-test (3.14)"]["cache"]["target_kib"] == 2048
     assert by_name["build-and-test (3.13)"]["runner_cpus"] == {"count": 4, "model": "AMD EPYC 7763"}
     assert by_name["ci-gate"]["cache"] is None
     assert s["same_repository"] is True
@@ -369,7 +370,7 @@ def test_a_failed_run_lists_its_failures():
 def test_a_job_without_a_readable_log_makes_the_cache_unknown():
     run = run_record()
     jobs = ci_jobs()
-    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2, 3, 4)}
+    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2)}
     logs[5] = None
     s = cr.summarise_run(run, jobs, logs, {}, NEEDS)
     assert s["cache"] == "unknown"
@@ -380,7 +381,7 @@ def test_a_partial_rerun_has_no_run_level_figures():
     run["run_started_at"] = at(3600)
     jobs = ci_jobs()
     # Only the gate ran again; the rest was carried over.
-    jobs[7] = job(8, "ci-gate", 3700, 3710, created=3600, steps=[])
+    jobs[GATE] = job(8, "ci-gate", 3700, 3710, created=3600, steps=[])
     s = cr.summarise_run(run, jobs, {}, {}, NEEDS)
     assert s["attempt_scope"] == "partial"
     assert s["wall_s"] is None and s["critical_path"]["jobs"] is None
@@ -392,7 +393,7 @@ def test_a_readable_log_without_a_cache_result_makes_the_cache_unknown():
     # nothing about its cache step; the run is not "exact".
     run = run_record()
     jobs = ci_jobs()
-    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2, 3, 4)}
+    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2)}
     logs[5] = "2026-12-01T10:00:01.0000000Z ##[group]Run cargo build\n2026-12-01T10:00:02.0000000Z    Compiling ltseq v0.1.0\n"
     s = cr.summarise_run(run, jobs, logs, {}, NEEDS)
     assert s["cache"] == "unknown"
@@ -404,7 +405,6 @@ def rerun_only_jobs():
     """Attempt 2 of a run that re-ran only build-and-test (3.13) and what needs it: its job list holds those alone."""
     return [
         job(11, "build-and-test (3.13)", 3610, 5000, created=3600),
-        job(12, "platform-skips (3.13)", 5010, 5040, created=3600, steps=[]),
         job(18, "ci-gate", 5050, 5060, created=3600, steps=[]),
         job(19, "ci-report", 5070, 5070, created=3600, status="in_progress", steps=[]),
     ]
@@ -421,10 +421,10 @@ def test_a_rerun_listing_only_the_jobs_it_reran_is_partial():
     run = run_record(attempt=2)
     run["run_started_at"] = at(3600)
     jobs = rerun_only_jobs()
-    logs = {11: metrics_log(), 12: "", 18: ""}
+    logs = {11: metrics_log(), 18: ""}
     s = cr.summarise_run(run, jobs, logs, {}, NEEDS, run_jobs=every_attempts_jobs())
     assert s["attempt_scope"] == "partial"
-    assert s["missing_jobs"] == ["build-and-test (3.14)", "macos", "macos (3.13)", "macos (3.14)", "memory-harness", "platform-skips (3.14)"]
+    assert s["missing_jobs"] == ["build-and-test (3.14)", "memory-harness"]
     assert "lacks" in s["attempt_note"]
     assert s["wall_s"] is None and s["first_feedback_s"] is None and s["runner_minutes"] is None
     assert s["critical_path"]["jobs"] is None and "partial" in s["critical_path"]["reason"]
@@ -484,19 +484,19 @@ def test_a_slower_run_is_flagged_and_an_unchanged_one_is_not():
     assert same["run: wall"] == "within"
     slow = verdicts(cr.compare(summary(wall_end=3000), past))
     assert slow["run: wall"] == "slower"
-    assert slow["job: macos (3.13)"] == "slower"
+    assert slow["job: build-and-test (3.14)"] == "slower"
     assert slow["job: build-and-test (3.13)"] == "within"
 
 
 def test_a_figure_is_flagged_only_past_both_margins():
     past = history(6)
-    # macOS 3.13 ran ~1780 s; +200 s is past the 120 s floor but not 25 %.
+    # build-and-test (3.14) ran ~1780 s; +200 s is past the 120 s floor but not 25 %.
     rows = verdicts(cr.compare(summary(wall_end=2000), past))
-    assert rows["job: macos (3.13)"] == "within"
+    assert rows["job: build-and-test (3.14)"] == "within"
     # A 10 s step doubling passes 25 % but not the floor.
     tiny = [summary(run_id=10 + i, created=f"2026-11-{10 + i:02d}T10:00:00Z") for i in range(6)]
     rows = verdicts(cr.compare(summary(), tiny))
-    assert rows["step: macos (3.13) / Cache Cargo"] == "within"
+    assert rows["step: build-and-test (3.14) / Cache Cargo"] == "within"
 
 
 def test_another_cohort_is_not_a_baseline():
@@ -510,7 +510,7 @@ def test_failed_runs_give_no_run_level_baseline_but_their_green_jobs_count():
     failed = history(6, failure=1)
     rows = {r["figure"]: r for r in cr.compare(summary(), failed)}
     assert rows["run: wall"]["n"] == 0
-    assert rows["job: macos (3.13)"]["n"] == 6
+    assert rows["job: build-and-test (3.14)"]["n"] == 6
     assert rows["job: build-and-test (3.14)"]["verdict"] == "within"
 
 
@@ -546,13 +546,11 @@ def test_ci_yml_names_a_test_step_for_every_report_it_uploads():
         if line.strip().startswith("name: " + cr.JUNIT_PREFIX) and any("actions/upload-artifact" in prev for prev in text[max(0, i - 3) : i])
     ]
     templates = [s["artifact"] for spec in SPECS.values() for s in spec["suites"]]
-    assert sorted(templates) == sorted(uploads) and len(uploads) == 4
+    assert sorted(templates) == sorted(uploads) and len(uploads) == 3
     assert all(s["test_step"] and s["upload_step"] for spec in SPECS.values() for s in spec["suites"])
     assert EXPECTED == [
         "pytest-linux-py3.13",
         "pytest-linux-py3.14",
-        "pytest-macos-py3.13",
-        "pytest-macos-py3.14",
         "pytest-memory",
         "pytest-tutorials-linux-py3.13",
         "pytest-tutorials-linux-py3.14",
@@ -620,7 +618,7 @@ def test_a_failed_test_steps_readable_report_is_not_compared():
     assert_not_compared(pr, reference, "pytest-linux-py3.13", "its test step ended failure")
     assert_not_compared(pr, reference, "pytest-tutorials-linux-py3.13", "its test step ended skipped")
     # The suites with evidence are still compared.
-    assert pr["inventory"]["suites"]["pytest-macos-py3.13"]["complete"] is True
+    assert pr["inventory"]["suites"]["pytest-linux-py3.14"]["complete"] is True
 
 
 def test_a_report_recording_a_collection_error_is_not_compared():
@@ -649,7 +647,7 @@ def test_an_unreadable_report_is_unavailable_even_in_a_green_run():
     jobs = ci_jobs()
     reports = reports_for(jobs, pr["suites"])
     reports["pytest-memory"]["state"] = "unreadable"
-    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2, 3, 4, 5)}
+    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2, 5)}
     pr = cr.summarise_run(run_record(), jobs, logs, pr_suites, NEEDS, reports=reports, specs=SPECS)
     assert pr["conclusion"] == "success"
     assert_not_compared(pr, reference, "pytest-memory", "its report could not be read")
@@ -724,7 +722,7 @@ def broken_summary(defect, name, run_id=100, created=START):
         break_suite(defect, name, jobs, suites, reports)
     finally:
         BASE[0] = START
-    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2, 3, 4, 5)}
+    logs = {j["id"]: metrics_log() for j in jobs if j["id"] in (1, 2, 5)}
     return cr.summarise_run(run_record(run_id, created=created), jobs, logs, suites, NEEDS, reports=reports, specs=SPECS)
 
 
@@ -1368,7 +1366,7 @@ def test_run_writes_the_summary_and_the_trend(tmp_path, monkeypatch, capsys):
     assert s["problems"] == ["no log for job ci-gate: HTTP 404"]
     t = json.loads((out / "trend.json").read_text())
     assert t["history_read"] == 6 and t["history_skipped"]["fork"] == 1
-    assert {r["figure"] for r in t["flagged"]} >= {"run: wall", "job: macos (3.13)"}
+    assert {r["figure"] for r in t["flagged"]} >= {"run: wall", "job: build-and-test (3.14)"}
     assert summary_file.read_text() == (out / "trend.md").read_text()
     assert not any("999" in url for url in gh.urls if "blob" in url or "zip" in url)
     printed = capsys.readouterr().out
@@ -1381,7 +1379,7 @@ def test_run_reports_a_rerun_of_some_jobs_as_partial(tmp_path, monkeypatch):
     gh = fake()
     gh.run = {**run_record(attempt=2), "run_started_at": at(3600)}
     gh.jobs, gh.run_jobs = rerun_only_jobs(), every_attempts_jobs()
-    gh.logs = {11: metrics_log(), 12: "", 18: ""}
+    gh.logs = {11: metrics_log(), 18: ""}
     assert cr.run_command(cr.argparse.Namespace(**{**vars(args(tmp_path)), "attempt": 2}), gh) == 0
     s = json.loads((tmp_path / "out" / "run.json").read_text())
     assert s["attempt_scope"] == "partial" and s["wall_s"] is None and s["runner_minutes"] is None
