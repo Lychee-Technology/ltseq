@@ -5,7 +5,7 @@ A pytest plugin and a command-line tool in one module.
 As a plugin, loaded with `-p pytest_shard` (with `tools/` on `PYTHONPATH`),
 it keeps one shard of the collected tests and deselects the rest:
 
-    PYTHONPATH=tools pytest py-ltseq/tests/ -p pytest_shard \\
+    PYTHONPATH=tools pytest py-seqframe/tests/ -p pytest_shard \\
         --shards 4 --shard-index 0 --shard-durations previous.xml \\
         --shard-run-id "$RUN" --shard-manifest shard-0.json --junitxml=shard-0.xml \\
         [-n 4 --dist worksteal]
@@ -94,7 +94,7 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 
-FORMAT = "ltseq-pytest-shard/2"
+FORMAT = "seqframe-pytest-shard/2"
 # A run identity: what a CI expression such as `<sha>-<run id>-<attempt>` gives.
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}")
 GROUPINGS = ("module", "function", "item")
@@ -248,7 +248,7 @@ class _State:
         self.session: Any = None
 
 
-_KEY = "_ltseq_pytest_shard"
+_KEY = "_seqframe_pytest_shard"
 
 
 def _state(config: Any) -> _State | None:

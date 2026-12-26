@@ -1,6 +1,6 @@
 //! PyExpr type definition and deserialization
 
-use crate::error::{validation_error, LtseqError, PyExprError};
+use crate::error::{validation_error, PyExprError, SeqFrameError};
 use crate::stack::MAX_EXPR_DEPTH;
 use datafusion::arrow::array::timezone::Tz;
 use datafusion::arrow::datatypes::TimeUnit;
@@ -83,7 +83,7 @@ impl LiteralValue {
 
     /// An integer argument: an `Int64`, or a `Decimal128` with an integral
     /// value that fits. Anything else is an error naming `what`.
-    pub fn require_i64(&self, what: &str) -> Result<i64, LtseqError> {
+    pub fn require_i64(&self, what: &str) -> Result<i64, SeqFrameError> {
         match self {
             LiteralValue::Int64(v) => Ok(*v),
             LiteralValue::Decimal128 { value, scale, .. } => {
@@ -101,7 +101,7 @@ impl LiteralValue {
 
     /// A numeric argument: an `Int64`, `Float64` or `Decimal128` (the
     /// correctly rounded float of its decimal value).
-    pub fn require_f64(&self, what: &str) -> Result<f64, LtseqError> {
+    pub fn require_f64(&self, what: &str) -> Result<f64, SeqFrameError> {
         match self {
             LiteralValue::Int64(v) => Ok(*v as f64),
             LiteralValue::Float64(v) => Ok(*v),
@@ -111,7 +111,7 @@ impl LiteralValue {
     }
 
     /// A string argument; only a `String` literal qualifies.
-    pub fn require_str(&self, what: &str) -> Result<&str, LtseqError> {
+    pub fn require_str(&self, what: &str) -> Result<&str, SeqFrameError> {
         match self {
             LiteralValue::String(v) => Ok(v),
             _ => Err(validation_error!("{what} must be a string, got {self}")),
@@ -853,7 +853,7 @@ fn walk<'py>(
 }
 
 // The Python-facing decoder needs an interpreter and is covered by
-// py-ltseq/tests/test_literal_protocol.py; these pin the pure helpers.
+// py-seqframe/tests/test_literal_protocol.py; these pin the pure helpers.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -887,7 +887,7 @@ mod tests {
     }
 
     /// A `require_*` result with its error as the message Python sees.
-    fn msg<T>(result: Result<T, LtseqError>) -> Result<T, String> {
+    fn msg<T>(result: Result<T, SeqFrameError>) -> Result<T, String> {
         result.map_err(|e| e.to_string())
     }
 

@@ -1,7 +1,7 @@
 """Public data from the independent dataset catalog, pinned by commit and manifest digest (#599).
 
 It shows that a suite can read the catalog, on data whose nulls, skew and run
-lengths nobody designed. Like ``foundation`` it is not a survey of LTSeq's
+lengths nobody designed. Like ``foundation`` it is not a survey of SeqFrame's
 operators: BENCH-02 to BENCH-05 pin the same catalog in suites of their own.
 
 To move to another snapshot, change the pin below. That changes the suite's
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from crossver.api import SCALAR, SUM_TOLERANCE, Adapter, CatalogDataset, Suite, Workload
+from crossver.api import SCALAR, SUM_TOLERANCE, Adapter, CatalogDataset, Suite, Workload, table_class
 
 
 def taxi(profile: str, variant: str) -> CatalogDataset:
@@ -29,12 +29,12 @@ def taxi(profile: str, variant: str) -> CatalogDataset:
     )
 
 
-def scan(ltseq: Any, path: str) -> Any:
-    return ltseq.LTSeq.read_parquet(path)
+def scan(package: Any, path: str) -> Any:
+    return table_class(package).read_parquet(path)
 
 
-def scan_by_zone(ltseq: Any, path: str) -> Any:
-    return scan(ltseq, path).assume_sorted("PULocationID")
+def scan_by_zone(package: Any, path: str) -> Any:
+    return scan(package, path).assume_sorted("PULocationID")
 
 
 def expect_long_trips(t: Any) -> Any:

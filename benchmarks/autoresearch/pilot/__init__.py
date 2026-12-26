@@ -1,1 +1,1 @@
-# Benchmark autoresearch pilot for LTSeq.
+# Benchmark autoresearch pilot for SeqFrame.

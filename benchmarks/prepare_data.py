@@ -3,7 +3,7 @@
 Data preparation script for the ClickBench benchmark.
 
 Downloads the ClickBench hits.parquet dataset and creates a pre-sorted version
-optimized for LTSeq's ordered operations.
+optimized for SeqFrame's ordered operations.
 
 Usage:
     uv run --group bench python benchmarks/prepare_data.py \
@@ -36,7 +36,7 @@ HITS_SAMPLE = os.path.join(DATA_DIR, "hits_sample.parquet")
 SAMPLE_ROWS = 1_000_000
 
 # The order both data files are written in, and the order bench_vs.py declares
-# with ``assume_sorted("userid", "eventtime", "watchid")``. LTSeq trusts that
+# with ``assume_sorted("userid", "eventtime", "watchid")``. SeqFrame trusts that
 # declaration without checking it, so a file that breaks it gives wrong
 # results rather than an error.
 SORT_KEYS = ("userid", "eventtime", "watchid")
@@ -130,10 +130,10 @@ def _lowercase_projection(con, source):
     """Build a ``SELECT`` column list that renames every column to lowercase.
 
     The raw ClickBench parquet uses PascalCase names (``URL``, ``UserID``,
-    ``EventTime``, ``WatchID``); both ``bench_vs.py`` and LTSeq's schema lookups
+    ``EventTime``, ``WatchID``); both ``bench_vs.py`` and SeqFrame's schema lookups
     (DataFusion is case-sensitive) require lowercase.  ``sort_data`` applies this
     rename, and any sample taken from the raw file must apply it too — otherwise
-    a fallback-to-raw sample keeps PascalCase and every LTSeq round fails with
+    a fallback-to-raw sample keeps PascalCase and every SeqFrame round fails with
     "Column 'url' not found".  Re-applying it to an already-lowercase source
     (``hits_sorted.parquet``) is a harmless no-op.
     """
@@ -145,7 +145,7 @@ def _has_lowercase_columns(path):
     """Return True if every column name in *path* is already lowercase.
 
     A sample generated before the lowercase fix keeps the raw ClickBench
-    PascalCase names (``URL``, ``UserID``, …) and fails every LTSeq round.
+    PascalCase names (``URL``, ``UserID``, …) and fails every SeqFrame round.
     ``create_sample`` uses this to regenerate such a stale sample in place
     instead of requiring a manual delete, so the fix is self-healing on the
     next data-prep run. Unreadable → treated as not-lowercase so the caller
@@ -288,7 +288,7 @@ def sort_data(mem_limit=None):
     Sort key is (userid, eventtime, watchid).  watchid is used as a tiebreaker
     for the ~5M rows that share the same (userid, eventtime).  This makes the
     sort order fully deterministic and matches the physical row order that
-    LTSeq's parallel pattern matcher relies on (via assume_sorted).
+    SeqFrame's parallel pattern matcher relies on (via assume_sorted).
 
     The DuckDB funnel query uses ORDER BY eventtime, watchid to match this
     ordering, ensuring both engines produce identical results.
@@ -331,7 +331,7 @@ def _load_order_verifier():
 
     here = os.path.dirname(os.path.abspath(__file__))
     path = os.path.join(here, "verify_parquet_order.py")
-    spec = importlib.util.spec_from_file_location("ltseq_verify_parquet_order", path)
+    spec = importlib.util.spec_from_file_location("seqframe_verify_parquet_order", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -435,7 +435,7 @@ def create_sample(mem_limit=None):
             os.remove(HITS_SAMPLE)
         elif not _has_lowercase_columns(HITS_SAMPLE):
             # Pre-fix sample built from the raw PascalCase file: it would fail
-            # every LTSeq round. Regenerate in place so the fix is self-healing.
+            # every SeqFrame round. Regenerate in place so the fix is self-healing.
             print(
                 "  hits_sample.parquet exists but has non-lowercase (PascalCase) "
                 "columns from a pre-fix run; regenerating..."
@@ -460,7 +460,7 @@ def create_sample(mem_limit=None):
     )
     con = _connect_duckdb(mem_limit)
     # Lowercase the columns so a sample taken from the raw PascalCase file still
-    # matches bench_vs.py / LTSeq's case-sensitive lowercase column names.
+    # matches bench_vs.py / SeqFrame's case-sensitive lowercase column names.
     select_str = _lowercase_projection(con, source)
     cutoff = _sample_cutoff(con, source)
     _atomic_copy_parquet(

@@ -112,7 +112,7 @@ impl PhysicalOptimizerRule for DropFloatStatistics {
     }
 
     fn name(&self) -> &str {
-        "ltseq_drop_float_statistics"
+        "seqframe_drop_float_statistics"
     }
 
     fn schema_check(&self) -> bool {
@@ -504,10 +504,10 @@ mod tests {
         assert!(Arc::ptr_eq(&after, &before));
     }
 
-    /// A session with one partition, as ltseq builds it or as DataFusion
-    /// does with ltseq's scan options.
-    fn session(ltseq: bool) -> Arc<SessionContext> {
-        if ltseq {
+    /// A session with one partition, as seqframe builds it or as DataFusion
+    /// does with seqframe's scan options.
+    fn session(seqframe: bool) -> Arc<SessionContext> {
+        if seqframe {
             return session_context_with(LayoutOverrides {
                 target_partitions: NonZeroUsize::new(1),
                 batch_size: None,
@@ -594,10 +594,10 @@ mod tests {
         assert_eq!(pruned_row_groups(&plan), 2);
 
         // A filter on `i` prunes the same row groups with and without the rule.
-        for ltseq in [true, false] {
-            let (kept, plan) = scan(&session(ltseq), path, col("i").gt(lit(7_i64)));
+        for seqframe in [true, false] {
+            let (kept, plan) = scan(&session(seqframe), path, col("i").gt(lit(7_i64)));
             assert_eq!(kept, [8, 9, 10, 11]);
-            assert_eq!(pruned_row_groups(&plan), 2, "ltseq: {ltseq}");
+            assert_eq!(pruned_row_groups(&plan), 2, "seqframe: {seqframe}");
         }
     }
 

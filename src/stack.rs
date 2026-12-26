@@ -1,7 +1,7 @@
 //! Stack for planning deep expressions (issue #335).
 //!
 //! Deserializing, lowering, coercing, planning and evaluating an expression
-//! recurse once per level of it, in LTSeq's code and in DataFusion's.
+//! recurse once per level of it, in SeqFrame's code and in DataFusion's.
 //! Unchecked, a few hundred levels overflowed a 2 MiB thread in a debug
 //! build, and fewer on a smaller one, and the overflow killed the
 //! interpreter. Three measures replace that crash:
@@ -18,7 +18,7 @@
 //!   accepted holds the expression, and cloning, ordering, joining, printing
 //!   or dropping the plan recurses through it. Execution runs through
 //!   `gil::detached`, a table drops its plan through it, so does an Arrow
-//!   stream that ends, and LTSeq's lowering calls it once per level.
+//!   stream that ends, and SeqFrame's lowering calls it once per level.
 //! - The Tokio runtime's threads, which evaluate a plan's physical
 //!   expressions, get [`WORKER_STACK`] each.
 //!
@@ -50,15 +50,15 @@
 //! produces runs detached on the thread's stack
 //! (`gil::detached_on_own_stack`).
 
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use pyo3::{PyErr, PyResult};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// The deepest expression LTSeq plans: the most nodes on a path from the
+/// The deepest expression SeqFrame plans: the most nodes on a path from the
 /// root to a leaf. A column or a literal is one level, `r.a + 1` two.
 ///
 /// Python's default recursion limit (1000) already stops a lambda building
-/// a deeper expression while LTSeq serializes it, so the limit refuses only
+/// a deeper expression while SeqFrame serializes it, so the limit refuses only
 /// expressions a program that raises the recursion limit can pass.
 pub(crate) const MAX_EXPR_DEPTH: usize = 1000;
 
@@ -76,7 +76,7 @@ const PER_LEVEL: usize = if cfg!(debug_assertions) {
     2 << 10
 };
 
-/// Levels LTSeq can add above an expression it is given while it plans it
+/// Levels SeqFrame can add above an expression it is given while it plans it
 /// (an alias, a cast, a window over it, the `CASE` of `update`).
 const ADDED_LEVELS: usize = 8;
 
@@ -90,7 +90,7 @@ pub(crate) fn saw_depth(depth: usize) {
 }
 
 /// The least stack [`guarded`] leaves its closure: enough for the deepest
-/// expression deserialized so far, with LTSeq's own levels above it.
+/// expression deserialized so far, with SeqFrame's own levels above it.
 fn red_zone() -> usize {
     red_zone_for(DEEPEST.load(Ordering::Relaxed))
 }
@@ -108,9 +108,9 @@ pub(crate) const WORKER_STACK: usize = if cfg!(debug_assertions) {
 };
 
 /// Plan parsed expressions on a [`guarded`] stack. `plan` takes no Python
-/// object and reports an [`LtseqError`], which becomes a `PyErr` here, back
+/// object and reports a [`SeqFrameError`], which becomes a `PyErr` here, back
 /// on the thread's own stack: building one can import a module.
-pub(crate) fn planned<T>(plan: impl FnOnce() -> Result<T, LtseqError>) -> PyResult<T> {
+pub(crate) fn planned<T>(plan: impl FnOnce() -> Result<T, SeqFrameError>) -> PyResult<T> {
     guarded(plan).map_err(PyErr::from)
 }
 

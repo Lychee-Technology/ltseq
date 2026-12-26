@@ -9,7 +9,7 @@
 **Learning goals**
 
 - One line for the drawdown series via the running peak (`cum_max()`)
-- Meet LTSeq's **state machine operator** `fold`: a stateful loop as a declaration
+- Meet SeqFrame's **state machine operator** `fold`: a stateful loop as a declaration
 - Extract scalar conclusions with whole-table `agg` (no `by`)
 
 ## The problem
@@ -24,7 +24,7 @@ Given 90 days of fund NAV:
 ```python
 import random
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 rng = random.Random(5)
 nav, navs = 1.0, []
@@ -32,7 +32,7 @@ for _ in range(90):
     nav = max(0.2, nav * (1 + rng.gauss(0.001, 0.02)))
     navs.append(round(nav, 4))
 
-t = LTSeq.from_dict({"day": list(range(1, 91)), "nav": navs}).sort("day")
+t = SeqFrame.from_dict({"day": list(range(1, 91)), "nav": navs}).sort("day")
 t.head(3).show()
 ```
 

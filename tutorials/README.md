@@ -1,20 +1,20 @@
-# LTSeq Tutorials · LTSeq 实战案例集
+# SeqFrame Tutorials · SeqFrame 实战案例集
 
 **中英双语合并排版 · Bilingual (Chinese + English in one page)**
 
-一组可以直接在 Jupyter 里跑的 LTSeq Cookbook：28 个来自真实业务场景的有序计算案例，覆盖**金融时序、电商用户行为、日志与时序监控、IoT 传感器**四个领域。
+一组可以直接在 Jupyter 里跑的 SeqFrame Cookbook：28 个来自真实业务场景的有序计算案例，覆盖**金融时序、电商用户行为、日志与时序监控、IoT 传感器**四个领域。
 
-A hands-on LTSeq cookbook you can run in Jupyter: 28 ordered-computing cases drawn from real business scenarios, covering **financial time series, e-commerce user behavior, log/monitoring streams, and IoT sensors**.
+A hands-on SeqFrame cookbook you can run in Jupyter: 28 ordered-computing cases drawn from real business scenarios, covering **financial time series, e-commerce user behavior, log/monitoring streams, and IoT sensors**.
 
 ---
 
 ## 为什么是"序列思维" · Why "sequence thinking"
 
-LTSeq 把表当作**有顺序的序列**而不是无序集合：`shift` 看邻居、`rolling` 滑窗、`group_ordered` 抓连续段、`asof_join` 对齐两条时间线、`fold` 传状态。凡是"顺序有业务含义"的数据——行情、埋点、日志、流水——用这套算子表达，比绕 SQL 窗口函数或手写循环直接得多。这 28 个案例就是这条主张的证据链。
+SeqFrame 把表当作**有顺序的序列**而不是无序集合：`shift` 看邻居、`rolling` 滑窗、`group_ordered` 抓连续段、`asof_join` 对齐两条时间线、`fold` 传状态。凡是"顺序有业务含义"的数据——行情、埋点、日志、流水——用这套算子表达，比绕 SQL 窗口函数或手写循环直接得多。这 28 个案例就是这条主张的证据链。
 
-顺序必须显式声明：`shift`、`rolling`、`diff`、`cum_sum` 这类序列窗口，以及 `group_ordered`、`fold`、`search_pattern`，都沿表的声明顺序计算；之前没有 `sort()` 或 `assume_sorted()`，LTSeq 直接抛 `SortRequiredError`，而不是按行碰巧到达的顺序算出一个结果。显式写了 `.over(order_by=...)` 的窗口（`rank()`、`ntile()` 通常这样用）自带顺序，不需要先给全表排序。声明的顺序也是行输出的顺序：不管之前接了什么 `filter`、`derive` 或窗口，`show()` 都按它打印行，`to_pandas()`、`head()`、`tail()`、`fold` 和写文件都按它返回行。
+顺序必须显式声明：`shift`、`rolling`、`diff`、`cum_sum` 这类序列窗口，以及 `group_ordered`、`fold`、`search_pattern`，都沿表的声明顺序计算；之前没有 `sort()` 或 `assume_sorted()`，SeqFrame 直接抛 `SortRequiredError`，而不是按行碰巧到达的顺序算出一个结果。显式写了 `.over(order_by=...)` 的窗口（`rank()`、`ntile()` 通常这样用）自带顺序，不需要先给全表排序。声明的顺序也是行输出的顺序：不管之前接了什么 `filter`、`derive` 或窗口，`show()` 都按它打印行，`to_pandas()`、`head()`、`tail()`、`fold` 和写文件都按它返回行。
 
-LTSeq treats tables as **ordered sequences** rather than unordered sets: `shift` sees neighbors, `rolling` slides, `group_ordered` captures runs, `asof_join` aligns two timelines, `fold` threads state. For data whose order carries business meaning — quotes, events, logs, transaction streams — these operators express the intent far more directly than SQL window gymnastics or hand-written loops. These 28 cases are the evidence.
+SeqFrame treats tables as **ordered sequences** rather than unordered sets: `shift` sees neighbors, `rolling` slides, `group_ordered` captures runs, `asof_join` aligns two timelines, `fold` threads state. For data whose order carries business meaning — quotes, events, logs, transaction streams — these operators express the intent far more directly than SQL window gymnastics or hand-written loops. These 28 cases are the evidence.
 
 Order has to be declared. Sequence windows such as `shift`, `rolling`, `diff` and `cum_sum`, as well as `group_ordered`, `fold` and `search_pattern`, follow the table's declared order: without a prior `sort()` or `assume_sorted()` they raise `SortRequiredError` instead of computing over whatever order the rows arrived in. A window with an explicit `.over(order_by=...)`, the usual way to call `rank()` or `ntile()`, carries its own order and needs no table sort. The declared order is also the order rows come out in: after any filter, derive or window, `show()` prints rows in it, and `to_pandas()`, `head()`, `tail()`, `fold` and the writers return rows in it.
 
@@ -32,15 +32,15 @@ tutorials/
 
 ## 安装 · Install
 
-> LTSeq 要求 Python 3.13+，目前从源码安装：`uv sync` 会编译 Rust 内核，所以需要 [uv](https://docs.astral.sh/uv/) 和 stable 版 Rust 工具链（可用 [rustup](https://rustup.rs) 安装）。
+> SeqFrame 要求 Python 3.13+，目前从源码安装：`uv sync` 会编译 Rust 内核，所以需要 [uv](https://docs.astral.sh/uv/) 和 stable 版 Rust 工具链（可用 [rustup](https://rustup.rs) 安装）。
 >
-> LTSeq requires Python 3.13+ and is installed from source for now: `uv sync` compiles the Rust kernel, so you need [uv](https://docs.astral.sh/uv/) and a stable Rust toolchain (for example from [rustup](https://rustup.rs)).
+> SeqFrame requires Python 3.13+ and is installed from source for now: `uv sync` compiles the Rust kernel, so you need [uv](https://docs.astral.sh/uv/) and a stable Rust toolchain (for example from [rustup](https://rustup.rs)).
 
 ```bash
-git clone https://github.com/Lychee-Technology/ltseq
-cd ltseq
+git clone https://github.com/seqframe/seqframe
+cd seqframe
 uv sync                 # 创建环境并构建 Rust 内核 / create the env and build the Rust kernel
-uv run python -c "import ltseq; print('ok')"
+uv run python -c "import seqframe; print('ok')"
 ```
 
 Jupyter 不在项目依赖里，用 `--with` 临时带上 · Jupyter is not a project dependency; `--with` adds it for the session:
@@ -52,9 +52,9 @@ uv run --with jupyterlab jupyter lab tutorials/cn/01_hello_sequence.ipynb
 30 秒感受一下序列思维 · A 30-second taste:
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-t = LTSeq.from_dict({"date": ["D1", "D2", "D3", "D4"], "close": [10.0, 10.8, 10.5, 11.2]})
+t = SeqFrame.from_dict({"date": ["D1", "D2", "D3", "D4"], "close": [10.0, 10.8, 10.5, 11.2]})
 (
     t.sort("date")
      .derive(chg=lambda r: r.close - r.close.shift(1))     # 上一行 / previous row
@@ -66,7 +66,7 @@ t = LTSeq.from_dict({"date": ["D1", "D2", "D3", "D4"], "close": [10.0, 10.8, 10.
 
 | # | 中文标题 | English title | 领域 / Domain | 核心 API | 难度 |
 |---|---------|---------------|---------------|----------|------|
-| 01 | [序列思维入门](cn/01_hello_sequence.ipynb) | [Hello LTSeq: Think in Sequences](en/01_hello_sequence.ipynb) | 通用 | `from_dict` `filter` `derive` `sort` `shift` `cum_sum` | ★ |
+| 01 | [序列思维入门](cn/01_hello_sequence.ipynb) | [Hello SeqFrame: Think in Sequences](en/01_hello_sequence.ipynb) | 通用 | `from_dict` `filter` `derive` `sort` `shift` `cum_sum` | ★ |
 | 02 | [股价技术指标](cn/02_stock_indicators.ipynb) | [Stock Indicators: MA & Returns](en/02_stock_indicators.ipynb) | 金融时序 | `rolling` `pct_change` `when` `fill_null` | ★★ |
 | 03 | [金叉死叉与状态段](cn/03_golden_cross.ipynb) | [Golden Cross: State Runs](en/03_golden_cross.ipynb) | 金融时序 | `group_ordered` `agg` `cum_sum` `search_first` | ★★★ |
 | 04 | [逐笔成交聚合 K 线](cn/04_kline_ohlc.ipynb) | [Ticks to Candles: Ordered Grouping](en/04_kline_ohlc.ipynb) | 金融时序 | `dt.*` `partition` `group_sorted` `pivot` | ★★★ |
@@ -126,7 +126,7 @@ t = LTSeq.from_dict({"date": ["D1", "D2", "D3", "D4"], "close": [10.0, 10.8, 10.
 
 ## 相关文档 · See also
 
-- 仓库首页 · Repo: <https://github.com/Lychee-Technology/ltseq>
+- 仓库首页 · Repo: <https://github.com/seqframe/seqframe>
 - 用户心智模型 · User model: [`docs/USER_MODEL.md`](../docs/USER_MODEL.md)（[中文](../docs/USER_MODEL.cn.md)）
 - API 参考 · API reference: [`docs/api.md`](../docs/api.md)（[中文](../docs/api.cn.md)），记录当前实现状态 / tracks implementation status；v0.5 API 合同 · the v0.5 API contract: [`docs/proposals/v0.5/`](../docs/proposals/v0.5/README.md)
 - Linking 指南 · Linking guide: [`docs/LINKING_GUIDE.md`](../docs/LINKING_GUIDE.md)

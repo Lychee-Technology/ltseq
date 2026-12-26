@@ -67,7 +67,7 @@ well, so it would have saved a new entry anyway; what the pin removes is
 the silent change between two commits.
 
 **Most of each entry is rebuilt in every run.** A fresh checkout gives
-every source file a new modification time, so cargo rebuilds `ltseq_core`
+every source file a new modification time, so cargo rebuilds `seqframe_core`
 in every run whatever the cache holds. Its debug test binaries are over
 1.3 GB each before compression, and the extension is about as large again.
 With its incremental state, they are about half of `target/`: in the
@@ -130,7 +130,7 @@ The two configurations:
 | Current | warm, `84843cc` from the `3773e84` entry | 150, 157 s | 34, 28 s | |
 | `rust-cache` | warm, `84843cc` from the `3773e84` entry | 119, 126 s | 17, 16 s | |
 
-In every warm run each build compiled one unit, `ltseq_core`. In the
+In every warm run each build compiled one unit, `seqframe_core`. In the
 current entry, `target/` is 10.5 GiB before compression and the cargo home
 0.27 GiB. In `rust-cache`'s, they are 5.3 GiB and 0.10 GiB: the cleaning
 kept only the dependencies' `.crate` archives and index entries, and of
@@ -142,7 +142,7 @@ What it shows:
   is the common case, because an entry is saved only when its key changes.
   Building 16 commits later, `rust-cache` took 119–126 s against 150–157 s
   for the five builds, and 135–142 s against 184–185 s with the extraction.
-  Without incremental compilation, `ltseq_core` builds faster from scratch,
+  Without incremental compilation, `seqframe_core` builds faster from scratch,
   and the old commit's incremental state saved nothing.
 - **The same-commit re-run.** The current entry is faster when the commit
   that saved it is built again, by its incremental state: 46–78 s against
@@ -234,7 +234,7 @@ the interpreter in `PYO3_PYTHON`, which pyo3's build script watches. That
 holds for every configuration measured here: on a `target/` built for
 Python 3.13, setting `PYO3_PYTHON` to 3.14 rebuilt exactly `pyo3`,
 `pyo3-ffi`, `arrow`, `arrow-pyarrow`, the 28 DataFusion crates and
-`ltseq_core`. Both candidates only remove files from what they save, which
+`seqframe_core`. Both candidates only remove files from what they save, which
 can only cause rebuilds. `rust-cache` needs the image and Python version
 passed in its `key:` input to keep #401's separation, since its own key
 names neither.

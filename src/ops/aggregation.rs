@@ -1,4 +1,4 @@
-//! Aggregation operations for LTSeqTable
+//! Aggregation operations for SeqFrameTable
 //!
 //! Fully native DataFusion `df.aggregate()` path (issue #91): the plan stays
 //! lazy — no collect, no MemTable, no SQL string round-trip. Aggregates that
@@ -6,10 +6,10 @@
 //! two stages: hidden aggregate parts in the Aggregate node, combined by a
 //! post-aggregation projection.
 
-use crate::error::{validation_error, LtseqError, PyExprError};
+use crate::error::{validation_error, PyExprError, SeqFrameError};
 use crate::transpiler::{min_max, narrow_decimals, Resolver};
 use crate::types::{arg, dict_to_py_expr, Arg, PyExpr};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::datatypes::{DataType, Schema as ArrowSchema};
 use datafusion::common::Column;
 use datafusion::functions_aggregate::expr_fn as agg_fn;
@@ -36,7 +36,7 @@ enum AggPlan {
 /// (`transpiler::parse_column_expr`): a missing one is `ColumnNotFound`
 /// before DataFusion plans anything, as in the aggregates that lower an
 /// expression (#152).
-fn user_column(name: &str, schema: &ArrowSchema) -> Result<Expr, LtseqError> {
+fn user_column(name: &str, schema: &ArrowSchema) -> Result<Expr, SeqFrameError> {
     crate::transpiler::parse_column_expr(name, schema)
 }
 
@@ -49,7 +49,7 @@ fn pyexpr_to_agg_plan(
     schema: &ArrowSchema,
     out_key: &str,
     table_order: &[SortExpr],
-) -> Result<AggPlan, LtseqError> {
+) -> Result<AggPlan, SeqFrameError> {
     let PyExpr::Call { func, on, args, .. } = py_expr else {
         return Err(validation_error!("Expected aggregate function call"));
     };
@@ -140,7 +140,7 @@ fn pyexpr_to_agg_plan(
                 // as decimal128, as `sum` sums it (#241).
                 "sum_if" => {
                     let summed = match Resolver::new(schema)
-                        .map_err(LtseqError::Validation)?
+                        .map_err(SeqFrameError::Validation)?
                         .value_type(&col_expr)
                     {
                         Ok(value_type) => narrow_decimals::widened(col_expr, &value_type),
@@ -284,7 +284,7 @@ fn pyexpr_to_agg_plan(
             })
         }
         // First/last row value within each group, NULL included, in table
-        // order. group_by().agg() and LTSeq.agg() read the input's declared
+        // order. group_by().agg() and SeqFrame.agg() read the input's declared
         // order (#314), which `agg_parsed` has already required.
         // NestedTable.agg names the column holding its in-group row number:
         // `__first__`/`__last__`, which no lambda can write, so that a user's
@@ -362,8 +362,8 @@ fn reads_table_order(py_expr: &PyExpr) -> bool {
 
 /// The error for an expression that does not deserialize. A refused argument
 /// is the user's to correct, so its message stands alone.
-fn parse_error(what: &str, err: PyExprError) -> LtseqError {
-    LtseqError::Validation(match err {
+fn parse_error(what: &str, err: PyExprError) -> SeqFrameError {
+    SeqFrameError::Validation(match err {
         PyExprError::Arguments(message) => message,
         err => format!("Failed to parse{what}: {err}"),
     })
@@ -373,12 +373,12 @@ fn parse_error(what: &str, err: PyExprError) -> LtseqError {
 /// declared order. Hash aggregation keeps no row order of its own, so the
 /// group's first row is defined only by the order the input declares
 /// (positional tier, contract §9.3).
-fn table_order_required(py_expr: &PyExpr, out_key: &str) -> LtseqError {
+fn table_order_required(py_expr: &PyExpr, out_key: &str) -> SeqFrameError {
     let func = match py_expr {
         PyExpr::Call { func, .. } => func.as_str(),
         _ => "first",
     };
-    LtseqError::SortRequired(format!(
+    SeqFrameError::SortRequired(format!(
         "agg() output '{out_key}': {func}() reads each group's rows in table order, \
          and the table declares none. Call .sort(...) first, or .assume_sorted(...) \
          if the data is already ordered. For a group's smallest or largest value, \
@@ -390,7 +390,7 @@ fn table_order_required(py_expr: &PyExpr, out_key: &str) -> LtseqError {
 fn parse_group_exprs(
     group_expr: Option<PyExpr>,
     schema: &ArrowSchema,
-) -> Result<Vec<Expr>, LtseqError> {
+) -> Result<Vec<Expr>, SeqFrameError> {
     let Some(py_expr) = group_expr else {
         return Ok(Vec::new());
     };
@@ -404,10 +404,10 @@ fn parse_group_exprs(
 /// Fully lazy: builds an Aggregate (plus, when needed, a post-aggregation
 /// projection) on the logical plan and returns without collecting.
 pub fn agg_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     group_expr: Option<Bound<'_, PyDict>>,
     agg_dict: &Bound<'_, PyDict>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     let (df, schema) = table.require_df_and_schema()?;
     // A later failure drops the expressions already parsed on a guarded stack.
     let group_expr = crate::stack::Parsed::new(
@@ -419,11 +419,11 @@ pub fn agg_impl(
     for (key, value) in agg_dict.iter() {
         let key_str = key
             .extract::<String>()
-            .map_err(|_| LtseqError::TypeMismatch("Agg key must be string".into()))?;
+            .map_err(|_| SeqFrameError::TypeMismatch("Agg key must be string".into()))?;
 
         let val_dict = value
             .cast::<PyDict>()
-            .map_err(|_| LtseqError::TypeMismatch("Agg value must be dict".into()))?;
+            .map_err(|_| SeqFrameError::TypeMismatch("Agg value must be dict".into()))?;
 
         let py_expr = dict_to_py_expr(val_dict).map_err(|e| parse_error("", e))?;
         aggs.push((key_str, py_expr));
@@ -434,17 +434,17 @@ pub fn agg_impl(
 
 /// [`agg_impl`] once its expressions are deserialized.
 fn agg_parsed(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     df: &Arc<DataFrame>,
     schema: &ArrowSchema,
     group_expr: Option<PyExpr>,
     aggs: Vec<(String, PyExpr)>,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     // Each aggregate is resolved as an expression is, so its arguments are
     // coerced (a decimal32/64 widened for `sum` and `mean`, #241) before
     // the Aggregate stores its schema.
-    let rx = Resolver::new(schema).map_err(LtseqError::Validation)?;
-    let resolve = |expr: Expr| rx.resolve(expr).map_err(LtseqError::Validation);
+    let rx = Resolver::new(schema).map_err(SeqFrameError::Validation)?;
+    let resolve = |expr: Expr| rx.resolve(expr).map_err(SeqFrameError::Validation);
     let table_order = crate::metadata::sort_specs_to_df_sort_exprs(&table.sort_specs);
 
     // Plan each requested aggregate.
@@ -483,7 +483,7 @@ fn agg_parsed(
     let agg_df = (**df)
         .clone()
         .aggregate(group_exprs, agg_exprs)
-        .map_err(|e| LtseqError::Runtime(format!("Aggregate failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Aggregate failed: {}", e)))?;
 
     let result_df = if any_staged {
         // Group columns come first in the Aggregate output schema.
@@ -504,14 +504,14 @@ fn agg_parsed(
         }
 
         agg_df.select(select_exprs).map_err(|e| {
-            LtseqError::Runtime(format!("Post-aggregation projection failed: {}", e))
+            SeqFrameError::Runtime(format!("Post-aggregation projection failed: {}", e))
         })?
     } else {
         agg_df
     };
 
     // Aggregation redefines row identity: no sort metadata, no fast-path token.
-    Ok(LTSeqTable::from_df(
+    Ok(SeqFrameTable::from_df(
         Arc::clone(&table.session),
         result_df,
         Vec::new(),

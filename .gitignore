@@ -27,7 +27,7 @@ build/
 # local git worktrees (scratch)
 .worktrees/
 .vscode/
-libltseq_core.dylib.dSYM/
+libseqframe_core.dylib.dSYM/
 docs/superpowers/
 
 # Files the tutorial notebooks write next to themselves when run

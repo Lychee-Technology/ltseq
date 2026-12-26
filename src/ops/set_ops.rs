@@ -28,16 +28,16 @@
 //!
 //! GIL layering (issue #142): key-column parsing happens under the GIL; the
 //! position snapshot (`rvs` / `step` / keyed `distinct`) and the `is_subset`
-//! count run through `gil::detached`, so those halves return `LtseqError`.
+//! count run through `gil::detached`, so those halves return `SeqFrameError`.
 //! The rest of each operation clones and joins plans that may hold deep
 //! expressions, so it runs through `stack::planned` once its keys are
 //! parsed (#335).
 
 use crate::engine::RUNTIME;
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::gil::detached;
 use crate::ops::common::{column, free_names, join_on_columns, select_windowed};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::datatypes::{DataType, Schema as ArrowSchema};
 use datafusion::common::Column;
 use datafusion::functions_window::expr_fn::row_number;
@@ -67,20 +67,20 @@ fn get_compare_columns(
     };
 
     if compare_cols.is_empty() {
-        return Err(LtseqError::Validation("No columns specified for comparison".into()).into());
+        return Err(SeqFrameError::Validation("No columns specified for comparison".into()).into());
     }
     Ok(compare_cols)
 }
 
-/// Create result LTSeqTable from DataFrame.
+/// Create result SeqFrameTable from DataFrame.
 ///
 /// Set operations (union/intersect/diff) and rvs merge or reorder rows, so
 /// the input sort metadata no longer describes the result: always empty.
 fn create_result_table(
     session: &Arc<SessionContext>,
     result_df: datafusion::dataframe::DataFrame,
-) -> LTSeqTable {
-    LTSeqTable::from_df(Arc::clone(session), result_df, Vec::new(), None)
+) -> SeqFrameTable {
+    SeqFrameTable::from_df(Arc::clone(session), result_df, Vec::new(), None)
 }
 
 /// All columns of the schema as unqualified column expressions.
@@ -113,25 +113,25 @@ fn row_position_expr() -> Expr {
 /// fewer and registers nothing.
 ///
 /// The collected batches are read back as they are, one stream in their
-/// order (`LTSeqTable::read_collected`), not copied into one batch first
+/// order (`SeqFrameTable::read_collected`), not copied into one batch first
 /// (#155): that copy held the table twice while it was made. A MemTable of
 /// the batches would not do, since DataFusion splits one into partitions
 /// once it holds enough batches, and the partitions come back in any order.
 fn snapshot_single_partition(
-    table: &LTSeqTable,
-) -> Result<datafusion::dataframe::DataFrame, LtseqError> {
+    table: &SeqFrameTable,
+) -> Result<datafusion::dataframe::DataFrame, SeqFrameError> {
     // Positions count rows in table order.
     let df = table.ordered_df()?;
     let plan_schema = Arc::clone(df.schema().inner());
     let batches = RUNTIME.block_on(df.collect()).map_err(|e| {
-        LtseqError::Runtime(format!("Failed to collect for position snapshot: {}", e))
+        SeqFrameError::Runtime(format!("Failed to collect for position snapshot: {}", e))
     })?;
 
     // A zero-row plan can collect to no batches: the snapshot then has the
     // plan's schema, so the result is a zero-row table, not NoData.
     let schema = batches.first().map(|b| b.schema()).unwrap_or(plan_schema);
-    LTSeqTable::read_collected(&table.session, batches, schema, &[])
-        .map_err(|e| LtseqError::Runtime(format!("Failed to read snapshot: {}", e)))
+    SeqFrameTable::read_collected(&table.session, batches, schema, &[])
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to read snapshot: {}", e)))
 }
 
 // ============================================================================
@@ -142,16 +142,16 @@ fn snapshot_single_partition(
 ///
 /// Args:
 ///     py: GIL token; the keyed path snapshots the table with the GIL released
-///     table: Reference to LTSeqTable
+///     table: Reference to SeqFrameTable
 ///     key_exprs: Column expressions to determine uniqueness (empty = use all columns)
 pub fn distinct_impl(
     py: Python<'_>,
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     key_exprs: Vec<Bound<'_, PyDict>>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     // A never-loaded table yields another never-loaded table
     if table.dataframe.is_none() {
-        return Ok(LTSeqTable::unloaded(Arc::clone(&table.session)));
+        return Ok(SeqFrameTable::unloaded(Arc::clone(&table.session)));
     }
 
     let (df, schema) = table.require_df_and_schema()?;
@@ -170,16 +170,16 @@ pub fn distinct_impl(
 
 /// Simple distinct on all columns
 fn distinct_all_columns(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     df: &Arc<datafusion::dataframe::DataFrame>,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     // Plan building only; nothing executes here.
     let distinct_df = (**df)
         .clone()
         .distinct()
-        .map_err(|e| LtseqError::Runtime(format!("Distinct execution failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Distinct execution failed: {}", e)))?;
 
-    Ok(LTSeqTable::from_df_with_schema(
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(&table.session),
         distinct_df,
         // SAFETY: schema validated by require_df_and_schema() before this function
@@ -202,7 +202,7 @@ fn extract_key_cols_from_exprs(
         let col_name = match &*py_expr {
             crate::types::PyExpr::Column(name) => name.clone(),
             _ => {
-                return Err(LtseqError::Validation(
+                return Err(SeqFrameError::Validation(
                     "distinct() key expressions must be simple column references".into(),
                 )
                 .into())
@@ -210,7 +210,7 @@ fn extract_key_cols_from_exprs(
         };
 
         if !schema.fields().iter().any(|f| f.name() == &col_name) {
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "Column '{}' not found in schema",
                 col_name
             ))
@@ -229,10 +229,10 @@ fn extract_key_cols_from_exprs(
 /// snapshot — because a partitioned window over a lazy multi-partition plan
 /// does not preserve input order.
 fn distinct_with_keys(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     schema: &Arc<ArrowSchema>,
     key_cols: &[String],
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let key_exprs: Vec<Expr> = key_cols
         .iter()
         .map(|c| Expr::Column(Column::new_unqualified(c)))
@@ -247,7 +247,7 @@ fn distinct_with_keys(
         .partition_by(key_exprs)
         .order_by(vec![SortExpr::new(column(&pos), true, false)])
         .build()
-        .map_err(|e| LtseqError::Runtime(format!("Failed to build distinct window: {}", e)))?
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to build distinct window: {}", e)))?
         .alias(&rn_name);
 
     // The windows are staged under free names too (`select_windowed`).
@@ -261,9 +261,9 @@ fn distinct_with_keys(
         .and_then(|d| d.filter(column(&rn_name).eq(lit(1i64))))
         .and_then(|d| d.sort(vec![SortExpr::new(column(&pos), true, false)]))
         .and_then(|d| d.select(all_column_exprs(schema)))
-        .map_err(|e| LtseqError::Runtime(format!("Distinct execution failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Distinct execution failed: {}", e)))?;
 
-    Ok(LTSeqTable::from_df_with_schema(
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(&table.session),
         distinct_df,
         // SAFETY: schema validated by require_df_and_schema() before this function
@@ -280,7 +280,10 @@ fn distinct_with_keys(
 ///
 /// It clones plans that may hold deep expressions, so `lib.rs` runs it
 /// through `stack::planned` (#335).
-pub fn union_impl(table1: &LTSeqTable, table2: &LTSeqTable) -> Result<LTSeqTable, LtseqError> {
+pub fn union_impl(
+    table1: &SeqFrameTable,
+    table2: &SeqFrameTable,
+) -> Result<SeqFrameTable, SeqFrameError> {
     let (df1, schema1) = table1.require_df_and_schema()?;
     let (df2, schema2) = table2.require_df_and_schema()?;
 
@@ -289,7 +292,7 @@ pub fn union_impl(table1: &LTSeqTable, table2: &LTSeqTable) -> Result<LTSeqTable
     let cols2: Vec<&str> = schema2.fields().iter().map(|f| f.name().as_str()).collect();
 
     if cols1 != cols2 {
-        return Err(LtseqError::SchemaMismatch(format!(
+        return Err(SeqFrameError::SchemaMismatch(format!(
             "Schema mismatch: {:?} vs {:?}",
             cols1, cols2
         )));
@@ -298,7 +301,7 @@ pub fn union_impl(table1: &LTSeqTable, table2: &LTSeqTable) -> Result<LTSeqTable
     // Plan building only; nothing executes here.
     let union_df = widened_for_union(df1, schema1, schema2)
         .and_then(|left| left.union(widened_for_union(df2, schema2, schema1)?))
-        .map_err(|e| LtseqError::Runtime(format!("Union failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Union failed: {}", e)))?;
 
     Ok(create_result_table(&table1.session, union_df))
 }
@@ -339,17 +342,17 @@ fn widened_for_union(
 /// (the legacy SQL used SELECT DISTINCT ... WHERE EXISTS).
 /// If no key expression provided, uses all columns.
 pub fn intersect_impl(
-    table1: &LTSeqTable,
-    table2: &LTSeqTable,
+    table1: &SeqFrameTable,
+    table2: &SeqFrameTable,
     key_expr_dict: Option<Bound<'_, PyDict>>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     let compare_cols = compare_columns(table1, table2, key_expr_dict)?;
     crate::stack::planned(|| {
         let joined = semi_anti_on_keys(table1, table2, &compare_cols, JoinType::LeftSemi)?;
         // LeftSemi does not deduplicate the left side; the legacy semantics did.
         let deduped = joined
             .distinct()
-            .map_err(|e| LtseqError::Runtime(format!("Intersect distinct failed: {}", e)))?;
+            .map_err(|e| SeqFrameError::Runtime(format!("Intersect distinct failed: {}", e)))?;
         Ok(create_result_table(&table1.session, deduped))
     })
 }
@@ -360,10 +363,10 @@ pub fn intersect_impl(
 /// preserving left-side duplicates (the legacy SQL had no DISTINCT here).
 /// If no key expression provided, uses all columns.
 pub fn diff_impl(
-    table1: &LTSeqTable,
-    table2: &LTSeqTable,
+    table1: &SeqFrameTable,
+    table2: &SeqFrameTable,
     key_expr_dict: Option<Bound<'_, PyDict>>,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     let compare_cols = compare_columns(table1, table2, key_expr_dict)?;
     crate::stack::planned(|| {
         let joined = semi_anti_on_keys(table1, table2, &compare_cols, JoinType::LeftAnti)?;
@@ -377,8 +380,8 @@ pub fn diff_impl(
 /// If no key expression provided, uses all columns.
 pub fn is_subset_impl(
     py: Python<'_>,
-    table1: &LTSeqTable,
-    table2: &LTSeqTable,
+    table1: &SeqFrameTable,
+    table2: &SeqFrameTable,
     key_expr_dict: Option<Bound<'_, PyDict>>,
 ) -> PyResult<bool> {
     // t1 ⊆ t2 iff anti-join(t1, t2) is empty. count() is a scalar terminal,
@@ -388,7 +391,7 @@ pub fn is_subset_impl(
         let anti = semi_anti_on_keys(table1, table2, &compare_cols, JoinType::LeftAnti)?;
         RUNTIME
             .block_on(anti.count())
-            .map_err(|e| LtseqError::Runtime(format!("Subset count failed: {}", e)))
+            .map_err(|e| SeqFrameError::Runtime(format!("Subset count failed: {}", e)))
     })?;
     Ok(missing == 0)
 }
@@ -397,8 +400,8 @@ pub fn is_subset_impl(
 /// key expression under the GIL, once both tables are checked to have a
 /// plan and a schema.
 fn compare_columns(
-    table1: &LTSeqTable,
-    table2: &LTSeqTable,
+    table1: &SeqFrameTable,
+    table2: &SeqFrameTable,
     key_expr_dict: Option<Bound<'_, PyDict>>,
 ) -> PyResult<Vec<String>> {
     let (_, schema1) = table1.require_df_and_schema()?;
@@ -410,15 +413,15 @@ fn compare_columns(
 /// columns. NULL keys never match (join equality), which is exactly the
 /// legacy EXISTS / NOT EXISTS behavior.
 fn semi_anti_on_keys(
-    table1: &LTSeqTable,
-    table2: &LTSeqTable,
+    table1: &SeqFrameTable,
+    table2: &SeqFrameTable,
     compare_cols: &[String],
     join_type: JoinType,
-) -> Result<datafusion::dataframe::DataFrame, LtseqError> {
+) -> Result<datafusion::dataframe::DataFrame, SeqFrameError> {
     let (df1, schema1) = table1.require_df_and_schema()?;
     let (df2, schema2) = table2.require_df_and_schema()?;
 
-    let failed = |e| LtseqError::Runtime(format!("Set operation join failed: {}", e));
+    let failed = |e| SeqFrameError::Runtime(format!("Set operation join failed: {}", e));
     if let Some(on) = widened_set_keys(compare_cols, schema1, schema2) {
         // Both sides name each key alike, so they are told apart by alias.
         return (**df1)
@@ -431,8 +434,8 @@ fn semi_anti_on_keys(
     join_on_columns((**df1).clone(), (**df2).clone(), join_type, &keys, &keys).map_err(failed)
 }
 
-const LEFT: &str = "__ltseq_left";
-const RIGHT: &str = "__ltseq_right";
+const LEFT: &str = "__seqframe_left";
+const RIGHT: &str = "__seqframe_right";
 
 /// The equalities of the compared columns when one pair has a decimal32/64
 /// to widen to decimal128 (`join::widened_key_equalities`, #241), on the
@@ -465,7 +468,7 @@ fn widened_set_keys(
 /// it away. Determinism matches the legacy SQL: single in-order partition.
 ///
 /// Runs with the GIL released (`lib.rs::rvs` wraps it in `gil::detached`).
-pub fn rvs_impl(table: &LTSeqTable) -> Result<LTSeqTable, LtseqError> {
+pub fn rvs_impl(table: &SeqFrameTable) -> Result<SeqFrameTable, SeqFrameError> {
     let (_, schema) = table.require_df_and_schema()?;
 
     // Named against the input, which may have a column of this name (#346).
@@ -476,9 +479,9 @@ pub fn rvs_impl(table: &LTSeqTable) -> Result<LTSeqTable, LtseqError> {
     let result_df = select_windowed(snapshot_single_partition(table)?, stage)
         .and_then(|d| d.sort(vec![SortExpr::new(column(&pos), false, true)]))
         .and_then(|d| d.select(all_column_exprs(schema)))
-        .map_err(|e| LtseqError::Runtime(format!("rvs failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("rvs failed: {}", e)))?;
 
-    Ok(LTSeqTable::from_df_with_schema(
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(&table.session),
         result_df,
         Arc::clone(schema),
@@ -490,9 +493,9 @@ pub fn rvs_impl(table: &LTSeqTable) -> Result<LTSeqTable, LtseqError> {
 /// Step: Take every nth row (0-based, rows 0, n, 2n, …)
 ///
 /// Runs with the GIL released (`lib.rs::step` wraps it in `gil::detached`).
-pub fn step_impl(table: &LTSeqTable, n: usize) -> Result<LTSeqTable, LtseqError> {
+pub fn step_impl(table: &SeqFrameTable, n: usize) -> Result<SeqFrameTable, SeqFrameError> {
     if n == 0 {
-        return Err(LtseqError::Validation("step() n must be >= 1".into()));
+        return Err(SeqFrameError::Validation("step() n must be >= 1".into()));
     }
 
     let (_, schema) = table.require_df_and_schema()?;
@@ -508,9 +511,9 @@ pub fn step_impl(table: &LTSeqTable, n: usize) -> Result<LTSeqTable, LtseqError>
         .and_then(|d| d.filter((column(&pos) % lit(n as i64)).eq(lit(0i64))))
         .and_then(|d| d.sort(vec![SortExpr::new(column(&pos), true, false)]))
         .and_then(|d| d.select(all_column_exprs(schema)))
-        .map_err(|e| LtseqError::Runtime(format!("step failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("step failed: {}", e)))?;
 
-    Ok(LTSeqTable::from_df_with_schema(
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(&table.session),
         result_df,
         Arc::clone(schema),
@@ -538,7 +541,7 @@ fn extract_key_columns(
     match &*py_expr {
         PyExpr::Column(name) => columns.push(name.clone()),
         _ => {
-            return Err(LtseqError::Validation(
+            return Err(SeqFrameError::Validation(
                 "on= argument must be a single column reference (e.g., lambda r: r.id). \
                  For multiple columns, leave on=None to use all columns."
                     .into(),
@@ -549,7 +552,7 @@ fn extract_key_columns(
 
     for col in &columns {
         if schema.field_with_name(col).is_err() {
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "Column '{}' not found in schema. Available columns: {:?}",
                 col,
                 schema.fields().iter().map(|f| f.name()).collect::<Vec<_>>()

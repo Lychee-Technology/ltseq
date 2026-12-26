@@ -4,7 +4,7 @@
 
 > **Level** ★★☆ · **Domain** General / logs · **Prereqs** Case 01
 >
-> **APIs used**: `LTSeq.scan` / `Cursor` (iteration / `count` / `to_pandas` / `schema` / `columns`) / `read_csv` / `write_parquet` / `scan_parquet`
+> **APIs used**: `SeqFrame.scan` / `Cursor` (iteration / `count` / `to_pandas` / `schema` / `columns`) / `read_csv` / `write_parquet` / `scan_parquet`
 
 **Learning goals**
 
@@ -49,13 +49,13 @@ print("access_log.csv ready")
 
 ## Step 1 · Cursor: schema, batch iteration, early exit
 
-`LTSeq.scan(path)` returns a `Cursor` **without loading the file**; iterating
+`SeqFrame.scan(path)` returns a `Cursor` **without loading the file**; iterating
 yields `pyarrow.RecordBatch` objects.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-cursor = LTSeq.scan("access_log.csv")
+cursor = SeqFrame.scan("access_log.csv")
 print("columns:", cursor.columns)
 print("schema: ", cursor.schema)
 
@@ -104,11 +104,11 @@ first three.
 
 ```python
 # 2) pure counting: consume the whole stream, materialize nothing
-total = LTSeq.scan("access_log.csv").count()
+total = SeqFrame.scan("access_log.csv").count()
 print("total rows:", total)
 
 # 3) partial iteration + materialize the rest
-cursor = LTSeq.scan("access_log.csv")
+cursor = SeqFrame.scan("access_log.csv")
 first = next(iter(cursor))              # pull only the first batch
 rest = cursor.to_pandas()               # materialize from the current position
 print("first batch:", first.num_rows, "/ remaining:", len(rest))
@@ -138,10 +138,10 @@ above.
 ## Step 3 · Parquet: smaller, faster, typed
 
 ```python
-t = LTSeq.read_csv("access_log.csv")
+t = SeqFrame.read_csv("access_log.csv")
 t.write_parquet("access_log.parquet", compression="zstd")
 
-cursor = LTSeq.scan_parquet("access_log.parquet")
+cursor = SeqFrame.scan_parquet("access_log.parquet")
 print("parquet rows:", cursor.count())
 ```
 
@@ -161,7 +161,7 @@ print("parquet rows:", cursor.count())
   are re-inferred from text: ISO dates and timestamps survive, but a decimal
   comes back as float64 and a date like `2024/01/02` as a string.
 - **Pre-sorted Parquet + windows** are a golden combo:
-  `LTSeq.read_parquet(...)` then `assume_sorted("ts")` skips the physical
+  `SeqFrame.read_parquet(...)` then `assume_sorted("ts")` skips the physical
   sort and goes straight into window computation (a cursor has no
   `assume_sorted`). The declaration must be true, so write such a file from
   a sorted table, `t.sort("ts").write_parquet(...)`: until issue #148 is
@@ -178,7 +178,7 @@ print("parquet rows:", cursor.count())
    file, "just the first N batches" costs a few batches, not the whole file.
 3. **CSV in, Parquet stored**: one conversion, long-term payoff (size, speed,
    types).
-4. **LTSeq is also an Arrow producer**: every `LTSeq` implements
+4. **SeqFrame is also an Arrow producer**: every `SeqFrame` implements
    `__arrow_c_stream__` — `pa.table(t)`, `duckdb.sql("... FROM t")`,
    `pl.from_arrow(t)` consume it directly, so every stage of a streaming
    pipeline can mix Arrow-ecosystem parts.
@@ -186,13 +186,13 @@ print("parquet rows:", cursor.count())
 ## Exercises
 
 - Big-file sessionization: write the log sorted by `user_id, ts`, read it
-  back with `LTSeq.read_parquet` + `assume_sorted("user_id", "ts")`, then
+  back with `SeqFrame.read_parquet` + `assume_sorted("user_id", "ts")`, then
   run case 10's trio = a complete big-file pipeline. (A cursor only yields
   raw batches, so the trio runs on the table.)
 - Batched writes: iterate the cursor and hand
   `pa.Table.from_batches([batch])` to your writer.
 - Open the repo's `benchmarks/README.md` and ClickBench harness to see how
-  LTSeq stacks up against DuckDB on the ClickBench `hits` dataset.
+  SeqFrame stacks up against DuckDB on the ClickBench `hits` dataset.
 
 ---
 **Previous**: [11 · Error bursts](11_error_burst.md) · **Next**: [13 · Top-N within groups](13_topn_within_group.md)

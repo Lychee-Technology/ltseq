@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-autoresearch/runner.py — Automated performance research for LTSeq.
+autoresearch/runner.py — Automated performance research for SeqFrame.
 
 Research loop:
-  1. Run bench_vs.py (LTSeq vs DuckDB) + bench_core.py
+  1. Run bench_vs.py (SeqFrame vs DuckDB) + bench_core.py
   2. Profile hot rounds with py-spy or perf (optional)
   3. Extract Top-N hotspot functions from flamegraph SVGs
   4. Match hotspots against known optimization patterns → hypotheses
@@ -39,12 +39,12 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-# Ensure the benchmarks/ directory is on sys.path for ltseq imports
+# Ensure the benchmarks/ directory is on sys.path for seqframe imports
 REPO_ROOT = Path(__file__).parent.parent.parent
 BENCHMARKS_DIR = Path(__file__).parent.parent
 AUTORESEARCH_DIR = Path(__file__).parent
 RESULTS_DIR = AUTORESEARCH_DIR / "results"
-sys.path.insert(0, str(REPO_ROOT / "py-ltseq"))
+sys.path.insert(0, str(REPO_ROOT / "py-seqframe"))
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(AUTORESEARCH_DIR.parent))
@@ -225,7 +225,7 @@ def run_research(
     dataset_label = describe_dataset(data_flag)
 
     print(f"\n{'='*60}")
-    print(f"LTSeq autoresearch — {date_str}")
+    print(f"SeqFrame autoresearch — {date_str}")
     print(f"Dataset: {dataset_label} | Rounds: {rounds}")
     print(f"{'='*60}")
 
@@ -318,7 +318,7 @@ def run_research(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="LTSeq autoresearch: automated performance research tool",
+        description="SeqFrame autoresearch: automated performance research tool",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )

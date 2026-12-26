@@ -13,7 +13,7 @@ The project needs both a fluent, Pythonic API (lambdas, method chaining, good er
 
 Split the system into two layers with a strict ownership boundary: Python owns the expressive syntax, Rust owns the execution semantics.
 
-- **Python layer** (`py-ltseq/ltseq/`): the public API surface. Owns expression capture (see [ADR 0007](0007-lambda-dsl-schemaproxy.md)) and the choice of which wrapper object to return (see [ADR 0010](0010-four-table-object-types.md)); schema/sort metadata is read from the Rust kernel ([ADR 0009](0009-metadata-single-source-of-truth.md)). It is intentionally thin and must not do heavy data processing itself.
+- **Python layer** (`py-seqframe/seqframe/`): the public API surface. Owns expression capture (see [ADR 0007](0007-lambda-dsl-schemaproxy.md)) and the choice of which wrapper object to return (see [ADR 0010](0010-four-table-object-types.md)); schema/sort metadata is read from the Rust kernel ([ADR 0009](0009-metadata-single-source-of-truth.md)). It is intentionally thin and must not do heavy data processing itself.
 - **Rust layer** (`src/`): owns planning, expression transpilation, execution, and specialized sequence algorithms.
 - **Boundary**: PyO3 0.27.2 bindings, compiled with maturin (`maturin develop` after any Rust change).
 

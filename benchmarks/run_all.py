@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-LTSeq Benchmark Runner
+SeqFrame Benchmark Runner
 ======================
 
-One-shot orchestrator that runs the LTSeq benchmark suite in order and prints a
+One-shot orchestrator that runs the SeqFrame benchmark suite in order and prints a
 consolidated PASS / SKIP / FAIL summary. It shells out to the existing scripts
 (bench_core.py, bench_vs.py) via ``sys.executable`` and does not reimplement
 any measurement logic.
@@ -11,8 +11,8 @@ any measurement logic.
 By default it runs a fast smoke test:
 
   1. maturin develop --release   (rebuild the extension; skip with --skip-build)
-  2. bench_core.py               (LTSeq-only micro-benchmarks; no external data)
-  3. bench_vs.py --sample        (LTSeq vs DuckDB on the 1M-row sample)
+  2. bench_core.py               (SeqFrame-only micro-benchmarks; no external data)
+  3. bench_vs.py --sample        (SeqFrame vs DuckDB on the 1M-row sample)
 
 The ClickBench comparison (bench_vs.py) needs prepared parquet data under
 benchmarks/data/. This runner never downloads the ~14 GB ClickBench dataset on
@@ -117,7 +117,7 @@ def skip_step(name, reason):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Run the LTSeq benchmark suite and print a consolidated summary."
+        description="Run the SeqFrame benchmark suite and print a consolidated summary."
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(

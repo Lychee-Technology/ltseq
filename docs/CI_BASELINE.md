@@ -17,9 +17,9 @@ using `tools/ci_baseline.py` at commit `c29a31c`, on 2026-12-01. They
 are published on #434, unedited and split in two only for GitHub's comment
 size limit:
 
-- [part 1](https://github.com/Lychee-Technology/ltseq/issues/434#issuecomment-7305570734):
+- [part 1](https://github.com/seqframe/seqframe/issues/434#issuecomment-7305570734):
   the CI workflow;
-- [part 2](https://github.com/Lychee-Technology/ltseq/issues/434#issuecomment-7305571335):
+- [part 2](https://github.com/seqframe/seqframe/issues/434#issuecomment-7305571335):
   the Release and macOS-probe workflows, the Actions caches, and the
   rulesets and branch protection.
 
@@ -44,7 +44,7 @@ also provides:
 
 ## Collected baseline (2026-12-01)
 
-The operator ran `collect --repo Lychee-Technology/ltseq --runs 10 --junit
+The operator ran `collect --repo seqframe/seqframe --runs 10 --junit
 --out ci-baseline/`, then `report ci-baseline/`, at commit `c29a31c`. The
 raw directory (77 MB with logs and JUnit reports) stays on the operator's
 machine and is not published. Its runs can be read again through the API
@@ -87,9 +87,9 @@ None reads `tag`. The coverage rows the published report shows as
 ### Correction: Release · pr (group 6), re-run attempts
 
 Two of the five runs of group 6 are re-runs of only their failed jobs:
-[46379139300](https://github.com/Lychee-Technology/ltseq/actions/runs/46379139300)
+[46379139300](https://github.com/seqframe/seqframe/actions/runs/46379139300)
 (attempt 2, 22 of its 27 jobs carried over from attempt 1) and
-[46544448413](https://github.com/Lychee-Technology/ltseq/actions/runs/46544448413)
+[46544448413](https://github.com/seqframe/seqframe/actions/runs/46544448413)
 (attempt 3, 24 of 27 carried over). The collector at `c29a31c` timed them
 from the run's first creation, so their wall time and first feedback
 included the hours between the attempts, and it counted the carried-over
@@ -146,44 +146,44 @@ at the median; the published figures hid that.
 
 | Group | Run | Attempt | Ref | Head commit | Conclusion |
 | --- | --- | --- | --- | --- | --- |
-| 1 | [46590427390](https://github.com/Lychee-Technology/ltseq/actions/runs/46590427390) | 1 | `main` | `9c611d706c75bb35dcd087c9c06161239c4027dd` | success |
-| 2 | [46063569342](https://github.com/Lychee-Technology/ltseq/actions/runs/46063569342) | 1 | `main` | `3773e844fedc8abdd8ce8cca03c87d0e3d5b9e82` | success |
-| 2 | [46090091372](https://github.com/Lychee-Technology/ltseq/actions/runs/46090091372) | 1 | `main` | `cb4fd5829957f88817b90f7ac77431a9f23ca835` | success |
-| 2 | [46161065667](https://github.com/Lychee-Technology/ltseq/actions/runs/46161065667) | 1 | `main` | `ca59086f848e295276d7eea01a46da0fcf0d566e` | success |
-| 2 | [46222161892](https://github.com/Lychee-Technology/ltseq/actions/runs/46222161892) | 1 | `main` | `738af10a4f39431b9b871abc4eb34777ce155430` | success |
-| 2 | [46239321830](https://github.com/Lychee-Technology/ltseq/actions/runs/46239321830) | 1 | `main` | `e43c47a6b933ecb3ed3c157c039d5d1c2ef57725` | success |
-| 2 | [46319524464](https://github.com/Lychee-Technology/ltseq/actions/runs/46319524464) | 1 | `main` | `ab7b37e76cf919b5cf4d7c9c4a8786a6388f950a` | success |
-| 2 | [46337851057](https://github.com/Lychee-Technology/ltseq/actions/runs/46337851057) | 1 | `main` | `8df7904394dfbd2e222f762a169ae5dac90caa49` | success |
-| 2 | [46502560284](https://github.com/Lychee-Technology/ltseq/actions/runs/46502560284) | 1 | `main` | `48b7b5192aff9fb0cba22be542f023fd52ee176c` | success |
-| 2 | [46535770932](https://github.com/Lychee-Technology/ltseq/actions/runs/46535770932) | 1 | `main` | `b0ae34eaff0330591a8471faed8ac07654d95b07` | success |
-| 3 | [46540892949](https://github.com/Lychee-Technology/ltseq/actions/runs/46540892949) | 1 | `autoforge/329` | `95c02d639d9dbf0e405b9c3654b67d0d3b8766a5` | success |
-| 3 | [46544080057](https://github.com/Lychee-Technology/ltseq/actions/runs/46544080057) | 1 | `autoforge/329` | `5153269e21deeb892bf05e0c9504d9bbccb29c57` | success |
-| 3 | [46544448531](https://github.com/Lychee-Technology/ltseq/actions/runs/46544448531) | 1 | `autoforge/329` | `f28d1f3ea7b2d144783a645ea335ae2475399643` | success |
-| 4 | [46299617601](https://github.com/Lychee-Technology/ltseq/actions/runs/46299617601) | 1 | `autoforge/167` | `ac993db1d948730b69e0dae9ef99cf2533712107` | success |
-| 4 | [46323459120](https://github.com/Lychee-Technology/ltseq/actions/runs/46323459120) | 1 | `autoforge/348` | `fe9e95aa9118883d9c1e490b53e3e521047baf69` | success |
-| 4 | [46324133355](https://github.com/Lychee-Technology/ltseq/actions/runs/46324133355) | 1 | `autoforge/348` | `e16f5bad83d94d734363311fb7c90fbfaee3532a` | success |
-| 4 | [46348459214](https://github.com/Lychee-Technology/ltseq/actions/runs/46348459214) | 1 | `autoforge/328` | `2b5301a90adb5909066e7637da29be5ee76ee3ea` | success |
-| 4 | [46351668786](https://github.com/Lychee-Technology/ltseq/actions/runs/46351668786) | 1 | `autoforge/328` | `62ce6b1f3c2f32e3f39d3b3de398228d0aff269c` | success |
-| 4 | [46379139488](https://github.com/Lychee-Technology/ltseq/actions/runs/46379139488) | 1 | `autoforge/328` | `6892622e596be225149496512dd9ce360f753fea` | success |
-| 4 | [46502825486](https://github.com/Lychee-Technology/ltseq/actions/runs/46502825486) | 1 | `gil-test-pinned-partitions` | `baac1149c41e9771cfdd8fc24205646f0547803d` | success |
-| 5 | [22775893173](https://github.com/Lychee-Technology/ltseq/actions/runs/22775893173) | 1 | `cudf` | `ca50f44ef43a3f37f019dc3d15622c32cfcb4b87` | failure |
-| 5 | [22779787900](https://github.com/Lychee-Technology/ltseq/actions/runs/22779787900) | 1 | `cudf` | `faf8fdf6c27a8544bfe60fac0d42b000f34528ae` | success |
-| 5 | [22779904772](https://github.com/Lychee-Technology/ltseq/actions/runs/22779904772) | 1 | `cudf` | `a52d7e652969da3e25101c94c50ecd4ff1130567` | success |
-| 5 | [24224880410](https://github.com/Lychee-Technology/ltseq/actions/runs/24224880410) | 1 | `cudf` | `194e4cf6a9ecbebb99fd0640c5ffa4a5756e9d49` | failure |
-| 5 | [24226509132](https://github.com/Lychee-Technology/ltseq/actions/runs/24226509132) | 1 | `cudf` | `a01a2957c09219eb584897a69a1054234b931ed1` | failure |
-| 5 | [24226600960](https://github.com/Lychee-Technology/ltseq/actions/runs/24226600960) | 1 | `cudf` | `93a226007e7a36c35837ee5ecea0156f5a017f07` | failure |
-| 5 | [24227391037](https://github.com/Lychee-Technology/ltseq/actions/runs/24227391037) | 1 | `cudf` | `a6debee0c2696e10430511794e5b8194637de2fc` | failure |
-| 5 | [24228477506](https://github.com/Lychee-Technology/ltseq/actions/runs/24228477506) | 1 | `cudf` | `7b5c1eaf97df334a1e3c5860d367c4eda57f6047` | failure |
-| 5 | [24230738529](https://github.com/Lychee-Technology/ltseq/actions/runs/24230738529) | 1 | `cudf` | `3229a65a06d98fdea3801f00985bc5ba6c82976a` | failure |
-| 5 | [24230870814](https://github.com/Lychee-Technology/ltseq/actions/runs/24230870814) | 1 | `cudf` | `1ede42e40cbd4dc6000d4aaf3228c76617e9eb09` | success |
-| 6 | [46351668780](https://github.com/Lychee-Technology/ltseq/actions/runs/46351668780) | 1 | `autoforge/328` | `62ce6b1f3c2f32e3f39d3b3de398228d0aff269c` | failure |
-| 6 | [46379139300](https://github.com/Lychee-Technology/ltseq/actions/runs/46379139300) | 2 (partial: 22 jobs carried over) | `autoforge/328` | `6892622e596be225149496512dd9ce360f753fea` | success |
-| 6 | [46540892922](https://github.com/Lychee-Technology/ltseq/actions/runs/46540892922) | 1 | `autoforge/329` | `95c02d639d9dbf0e405b9c3654b67d0d3b8766a5` | failure |
-| 6 | [46544080111](https://github.com/Lychee-Technology/ltseq/actions/runs/46544080111) | 1 | `autoforge/329` | `5153269e21deeb892bf05e0c9504d9bbccb29c57` | failure |
-| 6 | [46544448413](https://github.com/Lychee-Technology/ltseq/actions/runs/46544448413) | 3 (partial: 24 jobs carried over) | `autoforge/329` | `f28d1f3ea7b2d144783a645ea335ae2475399643` | failure |
-| 7 | [46348459267](https://github.com/Lychee-Technology/ltseq/actions/runs/46348459267) | 1 | `autoforge/328` | `2b5301a90adb5909066e7637da29be5ee76ee3ea` | failure |
-| 8 | [39523192101](https://github.com/Lychee-Technology/ltseq/actions/runs/39523192101) | 1 | `scratch/259-macos-probe` | `148c07a170d7e5bad0ffae730e647a30f3ef7ecf` | success |
-| 9 | [39520661712](https://github.com/Lychee-Technology/ltseq/actions/runs/39520661712) | 1 | `scratch/259-macos-probe` | `89616fae9d5687b82054bec7dc7669b6874a40d5` | success |
+| 1 | [46590427390](https://github.com/seqframe/seqframe/actions/runs/46590427390) | 1 | `main` | `9c611d706c75bb35dcd087c9c06161239c4027dd` | success |
+| 2 | [46063569342](https://github.com/seqframe/seqframe/actions/runs/46063569342) | 1 | `main` | `3773e844fedc8abdd8ce8cca03c87d0e3d5b9e82` | success |
+| 2 | [46090091372](https://github.com/seqframe/seqframe/actions/runs/46090091372) | 1 | `main` | `cb4fd5829957f88817b90f7ac77431a9f23ca835` | success |
+| 2 | [46161065667](https://github.com/seqframe/seqframe/actions/runs/46161065667) | 1 | `main` | `ca59086f848e295276d7eea01a46da0fcf0d566e` | success |
+| 2 | [46222161892](https://github.com/seqframe/seqframe/actions/runs/46222161892) | 1 | `main` | `738af10a4f39431b9b871abc4eb34777ce155430` | success |
+| 2 | [46239321830](https://github.com/seqframe/seqframe/actions/runs/46239321830) | 1 | `main` | `e43c47a6b933ecb3ed3c157c039d5d1c2ef57725` | success |
+| 2 | [46319524464](https://github.com/seqframe/seqframe/actions/runs/46319524464) | 1 | `main` | `ab7b37e76cf919b5cf4d7c9c4a8786a6388f950a` | success |
+| 2 | [46337851057](https://github.com/seqframe/seqframe/actions/runs/46337851057) | 1 | `main` | `8df7904394dfbd2e222f762a169ae5dac90caa49` | success |
+| 2 | [46502560284](https://github.com/seqframe/seqframe/actions/runs/46502560284) | 1 | `main` | `48b7b5192aff9fb0cba22be542f023fd52ee176c` | success |
+| 2 | [46535770932](https://github.com/seqframe/seqframe/actions/runs/46535770932) | 1 | `main` | `b0ae34eaff0330591a8471faed8ac07654d95b07` | success |
+| 3 | [46540892949](https://github.com/seqframe/seqframe/actions/runs/46540892949) | 1 | `autoforge/329` | `95c02d639d9dbf0e405b9c3654b67d0d3b8766a5` | success |
+| 3 | [46544080057](https://github.com/seqframe/seqframe/actions/runs/46544080057) | 1 | `autoforge/329` | `5153269e21deeb892bf05e0c9504d9bbccb29c57` | success |
+| 3 | [46544448531](https://github.com/seqframe/seqframe/actions/runs/46544448531) | 1 | `autoforge/329` | `f28d1f3ea7b2d144783a645ea335ae2475399643` | success |
+| 4 | [46299617601](https://github.com/seqframe/seqframe/actions/runs/46299617601) | 1 | `autoforge/167` | `ac993db1d948730b69e0dae9ef99cf2533712107` | success |
+| 4 | [46323459120](https://github.com/seqframe/seqframe/actions/runs/46323459120) | 1 | `autoforge/348` | `fe9e95aa9118883d9c1e490b53e3e521047baf69` | success |
+| 4 | [46324133355](https://github.com/seqframe/seqframe/actions/runs/46324133355) | 1 | `autoforge/348` | `e16f5bad83d94d734363311fb7c90fbfaee3532a` | success |
+| 4 | [46348459214](https://github.com/seqframe/seqframe/actions/runs/46348459214) | 1 | `autoforge/328` | `2b5301a90adb5909066e7637da29be5ee76ee3ea` | success |
+| 4 | [46351668786](https://github.com/seqframe/seqframe/actions/runs/46351668786) | 1 | `autoforge/328` | `62ce6b1f3c2f32e3f39d3b3de398228d0aff269c` | success |
+| 4 | [46379139488](https://github.com/seqframe/seqframe/actions/runs/46379139488) | 1 | `autoforge/328` | `6892622e596be225149496512dd9ce360f753fea` | success |
+| 4 | [46502825486](https://github.com/seqframe/seqframe/actions/runs/46502825486) | 1 | `gil-test-pinned-partitions` | `baac1149c41e9771cfdd8fc24205646f0547803d` | success |
+| 5 | [22775893173](https://github.com/seqframe/seqframe/actions/runs/22775893173) | 1 | `cudf` | `ca50f44ef43a3f37f019dc3d15622c32cfcb4b87` | failure |
+| 5 | [22779787900](https://github.com/seqframe/seqframe/actions/runs/22779787900) | 1 | `cudf` | `faf8fdf6c27a8544bfe60fac0d42b000f34528ae` | success |
+| 5 | [22779904772](https://github.com/seqframe/seqframe/actions/runs/22779904772) | 1 | `cudf` | `a52d7e652969da3e25101c94c50ecd4ff1130567` | success |
+| 5 | [24224880410](https://github.com/seqframe/seqframe/actions/runs/24224880410) | 1 | `cudf` | `194e4cf6a9ecbebb99fd0640c5ffa4a5756e9d49` | failure |
+| 5 | [24226509132](https://github.com/seqframe/seqframe/actions/runs/24226509132) | 1 | `cudf` | `a01a2957c09219eb584897a69a1054234b931ed1` | failure |
+| 5 | [24226600960](https://github.com/seqframe/seqframe/actions/runs/24226600960) | 1 | `cudf` | `93a226007e7a36c35837ee5ecea0156f5a017f07` | failure |
+| 5 | [24227391037](https://github.com/seqframe/seqframe/actions/runs/24227391037) | 1 | `cudf` | `a6debee0c2696e10430511794e5b8194637de2fc` | failure |
+| 5 | [24228477506](https://github.com/seqframe/seqframe/actions/runs/24228477506) | 1 | `cudf` | `7b5c1eaf97df334a1e3c5860d367c4eda57f6047` | failure |
+| 5 | [24230738529](https://github.com/seqframe/seqframe/actions/runs/24230738529) | 1 | `cudf` | `3229a65a06d98fdea3801f00985bc5ba6c82976a` | failure |
+| 5 | [24230870814](https://github.com/seqframe/seqframe/actions/runs/24230870814) | 1 | `cudf` | `1ede42e40cbd4dc6000d4aaf3228c76617e9eb09` | success |
+| 6 | [46351668780](https://github.com/seqframe/seqframe/actions/runs/46351668780) | 1 | `autoforge/328` | `62ce6b1f3c2f32e3f39d3b3de398228d0aff269c` | failure |
+| 6 | [46379139300](https://github.com/seqframe/seqframe/actions/runs/46379139300) | 2 (partial: 22 jobs carried over) | `autoforge/328` | `6892622e596be225149496512dd9ce360f753fea` | success |
+| 6 | [46540892922](https://github.com/seqframe/seqframe/actions/runs/46540892922) | 1 | `autoforge/329` | `95c02d639d9dbf0e405b9c3654b67d0d3b8766a5` | failure |
+| 6 | [46544080111](https://github.com/seqframe/seqframe/actions/runs/46544080111) | 1 | `autoforge/329` | `5153269e21deeb892bf05e0c9504d9bbccb29c57` | failure |
+| 6 | [46544448413](https://github.com/seqframe/seqframe/actions/runs/46544448413) | 3 (partial: 24 jobs carried over) | `autoforge/329` | `f28d1f3ea7b2d144783a645ea335ae2475399643` | failure |
+| 7 | [46348459267](https://github.com/seqframe/seqframe/actions/runs/46348459267) | 1 | `autoforge/328` | `2b5301a90adb5909066e7637da29be5ee76ee3ea` | failure |
+| 8 | [39523192101](https://github.com/seqframe/seqframe/actions/runs/39523192101) | 1 | `scratch/259-macos-probe` | `148c07a170d7e5bad0ffae730e647a30f3ef7ecf` | success |
+| 9 | [39520661712](https://github.com/seqframe/seqframe/actions/runs/39520661712) | 1 | `scratch/259-macos-probe` | `89616fae9d5687b82054bec7dc7669b6874a40d5` | success |
 
 ### Limitations of this collection
 
@@ -209,7 +209,7 @@ Export a token that can read the repository's Actions data as `GH_TOKEN`
 
 ```bash
 python tools/ci_baseline.py collect \
-    --repo Lychee-Technology/ltseq --runs 10 --junit --out ci-baseline/
+    --repo seqframe/seqframe --runs 10 --junit --out ci-baseline/
 python tools/ci_baseline.py report ci-baseline/ > ci-baseline/report.md
 python tools/ci_baseline.py report ci-baseline/ --provenance > ci-baseline/provenance.md
 ```
@@ -414,7 +414,7 @@ the cache has to hold and a cold run has to build:
    `pyo3/extension-module`, a feature `cargo test` cannot use. Changing
    pyo3's features rebuilds pyo3 and every crate that depends on it: in the
    local run below, 34 crates, from `pyo3` through `arrow` to the
-   DataFusion crates and `ltseq_core`.
+   DataFusion crates and `seqframe_core`.
 
 Forms 1 and 2 are built in the 3.13 entry only. Forms 3 and 4 are built in
 both entries, and each Python version keeps a cache of its own, so the 3.14
@@ -436,10 +436,10 @@ work each step does, not CI's timing. One run, so no percentiles.
 | `cargo test --timings` (262 tests pass in 7.5 s) | 112 s | 227 / 0 |
 | `cargo clippy --features m0 …` and `cargo test --features m0 --lib m0::` | 50 s | 1 / 1 |
 | `uv run maturin develop` | 90 s | 34 / 0 |
-| `uv run pyright py-ltseq/ltseq`, then `py-ltseq/typecheck_tests` | 4 s, 1 s | |
-| `uv run pytest py-ltseq/tests/ -rs --durations=0 --junitxml=…`, serially as CI runs it | stopped after 21 min at 15% of the tests | |
+| `uv run pyright py-seqframe/seqframe`, then `py-seqframe/typecheck_tests` | 4 s, 1 s | |
+| `uv run pytest py-seqframe/tests/ -rs --durations=0 --junitxml=…`, serially as CI runs it | stopped after 21 min at 15% of the tests | |
 | the same with `pytest-xdist`, `-n 8`, without `test_is_in_literal_items.py` (see below) | 18.5 min (25,081 passed, 53 skipped) | |
-| `pytest py-ltseq/tests/test_is_in_literal_items.py`, serially | 1 s (117 passed) | |
+| `pytest py-seqframe/tests/test_is_in_literal_items.py`, serially | 1 s (117 passed) | |
 | `uv run pytest tutorials/ --junitxml=…` | 109 s (224 passed) | |
 
 After these steps `target/` held 2.3 GB of debug and 0.48 GB of release
@@ -448,9 +448,9 @@ one Linux cache entry carries, per Python version.
 
 In cargo's own timings, `cargo test`'s critical path is the dependency
 chain into DataFusion: `datafusion-physical-plan` alone took 24 s and
-`ltseq_core`'s test binary 33 s, and the build's wall time was 105 s
+`seqframe_core`'s test binary 33 s, and the build's wall time was 105 s
 against 399 s of summed crate time, so it is bound by the chain, not by
-cores. The clippy build spent 18 s and 17 s checking `ltseq_core` (test
+cores. The clippy build spent 18 s and 17 s checking `seqframe_core` (test
 and library targets), and 12 s running `zstd-sys`'s build script.
 
 The serial suite was stopped after it had run 15% of the tests, by count,

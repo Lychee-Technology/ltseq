@@ -42,7 +42,7 @@ pub(crate) struct FloatListZeros;
 
 impl OptimizerRule for FloatListZeros {
     fn name(&self) -> &str {
-        "ltseq_float_list_zeros"
+        "seqframe_float_list_zeros"
     }
 
     fn apply_order(&self) -> Option<ApplyOrder> {

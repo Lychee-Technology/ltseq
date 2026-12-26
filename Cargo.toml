@@ -1,12 +1,12 @@
 [package]
-name = "ltseq_core"
+name = "seqframe_core"
 version = "0.1.0"
 edition = "2021"
 # DataFusion 56's own floor; nothing in this crate needs a later Rust (#328).
 rust-version = "1.95"
-description = "Rust core of LTSeq, built into the `ltseq` Python package"
+description = "Rust core of SeqFrame, built into the `seqframe` Python package"
 license = "MIT"
-repository = "https://github.com/Lychee-Technology/ltseq"
+repository = "https://github.com/seqframe/seqframe"
 publish = false
 # What the sdist carries from the crate (#328): maturin lists the crate's
 # files as `cargo package` does, then adds pyproject.toml and the Python
@@ -23,7 +23,7 @@ include = [
 ]
 
 [lib]
-name = "ltseq_core"
+name = "seqframe_core"
 crate-type = ["cdylib"]
 
 [dependencies]
@@ -99,13 +99,13 @@ libc = "0.2.189"
 
 # `maturin develop`, `cargo test` and CI build in the dev profile. Most of
 # the Python suite's time is spent in DataFusion and Arrow, so they are
-# optimized there, while ltseq_core keeps opt-level 0; debug assertions and
+# optimized there, while seqframe_core keeps opt-level 0; debug assertions and
 # overflow checks stay on everywhere (#472, docs/CI_TEST_PROFILE.md). Stack
 # frames of optimized code are smaller, so the small-thread cases of
 # test_expression_depth.py exercise less margin at the same DEEP; DEEP stays
 # at 500 until DataFusion's deep-plan planning time is fixed upstream.
 # Their debug info is off: with it, CI's target/ outgrew the repository's
-# 10 GB cache quota and the entries evicted each other. ltseq_core keeps
+# 10 GB cache quota and the entries evicted each other. seqframe_core keeps
 # its own, so backtraces name its lines but not the dependencies'.
 [profile.dev.package."*"]
 opt-level = 2

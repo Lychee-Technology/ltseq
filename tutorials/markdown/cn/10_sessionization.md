@@ -12,7 +12,7 @@
 - 掌握 `shift` 的组内模式：`shift(1, partition_by=)`
 - 用 `flatten()` 给每条记录回填组号，形成"明细 + 会话号"双输出
 
-**同类场景**：LTSeq 自己的 benchmark（`benchmarks/bench_vs.py` 第 2 轮）对
+**同类场景**：SeqFrame 自己的 benchmark（`benchmarks/bench_vs.py` 第 2 轮）对
 ClickBench `hits` 数据集做会话化，用的是同样的间隙标记——换用户或间隔超过 30 分钟
 就开新会话——再用 `group_ordered` 数出会话数。
 
@@ -26,7 +26,7 @@ ClickBench `hits` 数据集做会话化，用的是同样的间隙标记——�
 3. 展开回填：每条明细带上 `__group_id__` 会话编号。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 plans = {
     "u1": [(0, "home"), (120, "list"), (300, "detail"), (5400, "home"), (5700, "cart")],
@@ -38,7 +38,7 @@ for u, evs in plans.items():
     for ts, page in evs:
         rows.append({"user": u, "ts": ts, "page": page})
 
-events = LTSeq.from_rows(rows).sort("user", "ts")
+events = SeqFrame.from_rows(rows).sort("user", "ts")
 events.show()
 ```
 
@@ -73,7 +73,7 @@ u3 有 2 个（gap 2500 断开）——共 5 个会话。
 类问题的万能起手式。
 
 ```python
-from ltseq import if_else
+from seqframe import if_else
 
 flagged = (
     events
@@ -219,7 +219,7 @@ labeled.show()
 - 复合键会话：先 `derive` 把 `user` 和 `device` 拼成键列（如
   `r.user.s.concat("|", r.device)`），再 `partition_by`。
 - 大文件版：把事件按 `user, ts` 排好序写成 Parquet，用
-  `LTSeq.read_parquet(...).assume_sorted("user", "ts")`（案例 12）读回，三件套
+  `SeqFrame.read_parquet(...).assume_sorted("user", "ts")`（案例 12）读回，三件套
   原样照跑；`benchmarks/bench_vs.py` 也是这样加载 ClickBench `hits` 的。`scan`
   游标在这里用不上：它产出的是原始 Arrow 批，不是表。
 

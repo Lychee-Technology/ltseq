@@ -42,7 +42,7 @@ KNOWN_PATTERNS: list[dict] = [
         "expected_gain": "R3 -10~20%",
     },
     {
-        "match": "ltseq_core::transpiler",
+        "match": "seqframe_core::transpiler",
         "label": "Expression deserialization on every call",
         "hypothesis": (
             "Every filter()/derive() call fully deserializes the PyExpr dict from Python. "
@@ -56,15 +56,15 @@ KNOWN_PATTERNS: list[dict] = [
         "expected_gain": "filter/derive -5~10% globally",
     },
     {
-        "match": "ltseq::expr::proxy",
+        "match": "seqframe::expr::proxy",
         "label": "SchemaProxy rebuilt on every call",
         "hypothesis": (
             "The Python layer constructs a new SchemaProxy and performs schema column lookup "
             "on every filter()/derive() call. "
-            "Suggestion: cache the SchemaProxy instance on the LTSeq object and invalidate "
+            "Suggestion: cache the SchemaProxy instance on the SeqFrame object and invalidate "
             "only when the schema changes."
         ),
-        "files": ["py-ltseq/ltseq/expr/proxy.py", "py-ltseq/ltseq/transforms.py"],
+        "files": ["py-seqframe/seqframe/expr/proxy.py", "py-seqframe/seqframe/transforms.py"],
         "effort": "S",
         "round": "all",
         "expected_gain": "filter/derive -3~8%",

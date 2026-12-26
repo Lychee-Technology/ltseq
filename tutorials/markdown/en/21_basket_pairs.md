@@ -27,9 +27,9 @@ unique within an order). Goals:
    placement.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-orders = LTSeq.from_rows([
+orders = SeqFrame.from_rows([
     {"order_id": "O1", "product": "beer"},
     {"order_id": "O1", "product": "diaper"},
     {"order_id": "O2", "product": "beer"},
@@ -92,7 +92,7 @@ cartesian.count()
 - 18 of the 25 rows are noise: 11 (A,A) self-pairs, one per order line, and
   7 mirrors — every real pair appears twice, as (A,B) and (B,A). The next
   step eliminates both kinds with one filter.
-- LTSeq's join handles same-table joins, and the default hash join needs no
+- SeqFrame's join handles same-table joins, and the default hash join needs no
   ordering. `strategy="merge"` only checks that both inputs are already
   sorted by the key and then runs the same join, so it adds a safety check,
   not speed.
@@ -182,12 +182,12 @@ counted.show()
   (given uniqueness within orders). In `group_by().agg()`, `g.<column>` names
   a column and the aggregate hangs off it; the bare `g.count()` belongs to
   `group_ordered`/`group_sorted` groups. For fancier output,
-  `concat_agg(g.order_id)` (imported from `ltseq`) packs the order ids into
+  `concat_agg(g.order_id)` (imported from `seqframe`) packs the order ids into
   one cell.
 
 ## Key takeaways
 
-- **Self join = the universal escape hatch for combination expansion**: LTSeq
+- **Self join = the universal escape hatch for combination expansion**: SeqFrame
   has no dedicated combination operator, but join + an inequality filter
   expresses any "pairwise within a set" semantics — at the price of quadratic
   row counts.

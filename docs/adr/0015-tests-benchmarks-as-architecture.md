@@ -11,7 +11,7 @@ The hardest recurring questions in this codebase are empirical: where does DataF
 
 ## Decision
 
-Model the system with a fourth layer alongside API, orchestration, and execution: **validation & performance** (`py-ltseq/tests/`, `benchmarks/`, the baseline/candidate evaluation workflow).
+Model the system with a fourth layer alongside API, orchestration, and execution: **validation & performance** (`py-seqframe/tests/`, `benchmarks/`, the baseline/candidate evaluation workflow).
 
 ### Test organization
 
@@ -21,7 +21,7 @@ Model the system with a fourth layer alongside API, orchestration, and execution
 
 ### Benchmark protocol
 
-- Shared principles: warmup before timed iterations (default 1 + 3); LTSeq's data load and `assume_sorted` declaration happen **before** timed rounds and are reported separately; results go to machine-readable JSON; reproducibility rules apply (same machine/low load, rebuild `maturin develop --release`, "treat sample results as smoke-test evidence, not as full-dataset performance decisions").
+- Shared principles: warmup before timed iterations (default 1 + 3); SeqFrame's data load and `assume_sorted` declaration happen **before** timed rounds and are reported separately; results go to machine-readable JSON; reproducibility rules apply (same machine/low load, rebuild `maturin develop --release`, "treat sample results as smoke-test evidence, not as full-dataset performance decisions").
 - There are currently **two protocols**, not one: the **ClickBench comparison** (`bench_vs.py`) reports the **median**, records RSS memory delta, and **validates every round against DuckDB**; the **core suite** (`bench_core.py`) reports the **mean** over iterations and records no per-sample data, RSS, or validation. Commit and toolchain versions are captured in the core suite's host info but not in the ClickBench system info. Operational parameters (iteration counts, thresholds, result schemas) are specified in `BENCHMARK.md`, which is authoritative for them.
 - Workloads exercise the sequence thesis: top-URL aggregation, user sessionization, sequential URL funnel matching, plus the core suite over 10K/100K/1M rows.
 

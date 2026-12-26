@@ -12,7 +12,7 @@
 //! What a bound value may be (an integer, at least 1, ...), and how few
 //! arguments a function needs, stay with the planner that reads it.
 
-use crate::error::{transpile_error, LtseqError};
+use crate::error::{transpile_error, SeqFrameError};
 use crate::types::{LiteralValue, PyExpr};
 use std::collections::HashMap;
 
@@ -170,7 +170,7 @@ pub fn check<'a>(
 
 fn unexpected_keyword(func: &str, name: &str, signature: &Signature) -> String {
     if func == "rolling" && name == "min_periods" {
-        return "rolling() does not support min_periods; LTSeq rolling uses SQL partial-frame \
+        return "rolling() does not support min_periods; SeqFrame rolling uses SQL partial-frame \
                 semantics (the window start is clipped at the first row, so early rows \
                 aggregate over fewer than window rows)"
             .to_string();
@@ -210,7 +210,7 @@ pub fn bind(
 /// can bring one here. [`check`] refuses them for the functions it knows
 /// (`r.a.gcd(r.b, where=...)`); this covers a name it does not, which the
 /// planner of `search_pattern` or of a row expression may still accept.
-pub fn refuse_keywords(func: &str, kwargs: &HashMap<String, PyExpr>) -> Result<(), LtseqError> {
+pub fn refuse_keywords(func: &str, kwargs: &HashMap<String, PyExpr>) -> Result<(), SeqFrameError> {
     match kwargs.keys().min() {
         None => Ok(()),
         Some(name) => Err(transpile_error!(

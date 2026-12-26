@@ -14,14 +14,14 @@
 //!    stub or in the first half of the op, before `detached`.
 //! 2. **Execute detached.** The closure sees only plain Rust values. The
 //!    `Send` bound on `F` rejects a captured `Bound` at compile time.
-//! 3. **Convert after.** The closure reports failures as [`LtseqError`];
+//! 3. **Convert after.** The closure reports failures as [`SeqFrameError`];
 //!    the `PyErr` is built here, once the GIL is held again. Constructing or
 //!    formatting a `PyErr` inside the closure would re-attach the GIL from a
-//!    detached thread (`From<LtseqError> for PyErr` and `Display for PyErr`
+//!    detached thread (`From<SeqFrameError> for PyErr` and `Display for PyErr`
 //!    both call `Python::attach`), so the execution halves of `src/ops/*`
-//!    return `Result<_, LtseqError>` rather than `PyResult`.
+//!    return `Result<_, SeqFrameError>` rather than `PyResult`.
 
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use pyo3::{PyErr, PyResult, Python};
 
 /// Run a pure-Rust computation with the GIL released, on a stack deep
@@ -31,7 +31,7 @@ use pyo3::{PyErr, PyResult, Python};
 pub(crate) fn detached<T, F>(py: Python<'_>, f: F) -> PyResult<T>
 where
     T: Send,
-    F: Send + FnOnce() -> Result<T, LtseqError>,
+    F: Send + FnOnce() -> Result<T, SeqFrameError>,
 {
     py.detach(|| crate::stack::guarded(f)).map_err(PyErr::from)
 }
@@ -43,7 +43,7 @@ where
 pub(crate) fn detached_on_own_stack<T, F>(py: Python<'_>, f: F) -> PyResult<T>
 where
     T: Send,
-    F: Send + FnOnce() -> Result<T, LtseqError>,
+    F: Send + FnOnce() -> Result<T, SeqFrameError>,
 {
     py.detach(f).map_err(PyErr::from)
 }

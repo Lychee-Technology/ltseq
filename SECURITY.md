@@ -8,11 +8,11 @@ Do not report a vulnerability in a public issue, a Discussion or a pull request:
 
 A useful report says:
 
-- the LTSeq version (`python -c "import ltseq; print(ltseq.__version__)"`), the OS and CPU, the Python version, and whether LTSeq was installed from a wheel or built from source;
-- what an attacker controls (a file LTSeq reads, a path, an expression, a value) and what they can achieve;
+- the SeqFrame version (`python -c "import seqframe; print(seqframe.__version__)"`), the OS and CPU, the Python version, and whether SeqFrame was installed from a wheel or built from source;
+- what an attacker controls (a file SeqFrame reads, a path, an expression, a value) and what they can achieve;
 - the smallest program or input that shows it.
 
-A vulnerability in a dependency, such as Apache Arrow, DataFusion or PyO3, belongs to that project's own security process. Report it to LTSeq as well when LTSeq's use of the dependency exposes it.
+A vulnerability in a dependency, such as Apache Arrow, DataFusion or PyO3, belongs to that project's own security process. Report it to SeqFrame as well when SeqFrame's use of the dependency exposes it.
 
 ## Reporting a code-of-conduct breach
 
@@ -20,7 +20,7 @@ The same [advisory form](https://github.com/seqframe/seqframe/security/advisorie
 
 ## Supported versions
 
-LTSeq is in preview (0.x). Security fixes are made on `main` and released in the next version; earlier releases do not receive fixes.
+SeqFrame is in preview (0.x). Security fixes are made on `main` and released in the next version; earlier releases do not receive fixes.
 
 | Version | Supported |
 |---|---|
@@ -28,4 +28,4 @@ LTSeq is in preview (0.x). Security fixes are made on `main` and released in the
 | `main` | Yes |
 | Any earlier release | No |
 
-LTSeq supports Linux and macOS, and Windows only through WSL2 with the project in the Linux filesystem. A problem that occurs only on another platform, or only on a Windows drive mounted into WSL2 (under `/mnt/c`), is outside the supported configurations; report it anyway if you believe it is exploitable.
+SeqFrame supports Linux and macOS, and Windows only through WSL2 with the project in the Linux filesystem. A problem that occurs only on another platform, or only on a Windows drive mounted into WSL2 (under `/mnt/c`), is outside the supported configurations; report it anyway if you believe it is exploitable.

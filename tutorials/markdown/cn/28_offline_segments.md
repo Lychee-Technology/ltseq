@@ -27,9 +27,9 @@
 42 分钟；设备 B 0, 2, 4, 7 → 无离线。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-hb = LTSeq.from_rows([
+hb = SeqFrame.from_rows([
     {"device": "A", "ts": 0},
     {"device": "A", "ts": 3},
     {"device": "A", "ts": 6},
@@ -118,7 +118,7 @@ filter 出间隔超 5 的行，补上区间的起止 (start, end)（`gap` 就是
 `rank().over(partition_by=, order_by=, descending=)` 一次到位。
 
 ```python
-from ltseq import rank
+from seqframe import rank
 
 offline = gapped.filter(lambda r: r.gap > 5).derive(
     start=lambda r: r.prev,
@@ -183,7 +183,7 @@ worst.show()
 - 若还要看"第二长"，`severity <= 2`——排名列天然支持任意 Top-K。
 
 ```python
-from ltseq import count_if, max_if
+from seqframe import count_if, max_if
 
 per_device = (
     gapped
@@ -243,7 +243,7 @@ per_device.show()
    "拆分"操作（提示：给 offline 和一张小时槽表加上同一个常量键列并按它
    `join`，让每次离线与每个小时配对；保留有重叠的配对，再用 `if_else`
    把区间裁剪到该小时——体会区间拆分的难度）。
-4. 把阈值 5 参数化：LTSeq 的 lambda 能捕获外部变量——写一个
+4. 把阈值 5 参数化：SeqFrame 的 lambda 能捕获外部变量——写一个
    `def offline_report(hb, threshold): ...` 返回离线表，验证闭包变量在
    表达式 lambda 里的可用性。
 

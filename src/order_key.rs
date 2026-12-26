@@ -10,7 +10,7 @@
 //! and equal values are equal bit for bit, so a stable sort keeps them in
 //! input order.
 //!
-//! Every order LTSeq builds from a key goes through this: `sort`, the
+//! Every order SeqFrame builds from a key goes through this: `sort`, the
 //! declared order a terminal re-imposes (`SortSpec::to_df_sort_expr`), the
 //! order a source declares to DataFusion, window `ORDER BY` and ranking. The
 //! same function on the same column gives DataFusion the same expression
@@ -30,7 +30,7 @@ use datafusion::logical_expr::{
 use crate::ops::common::equal_floats_as_one;
 
 /// The name the function has in a plan.
-pub(crate) const ORDER_KEY_NAME: &str = "ltseq_order_key";
+pub(crate) const ORDER_KEY_NAME: &str = "seqframe_order_key";
 
 static ORDER_KEY: LazyLock<Arc<ScalarUDF>> =
     LazyLock::new(|| Arc::new(ScalarUDF::new_from_impl(OrderKey::new())));

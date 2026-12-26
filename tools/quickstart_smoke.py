@@ -1,4 +1,4 @@
-"""Run the README's Quickstart against the installed ltseq (#328).
+"""Run the README's Quickstart against the installed seqframe (#328).
 
 The release workflow runs this after installing a wheel into a clean
 virtual environment, so the code a new user copies first is checked against
@@ -62,8 +62,8 @@ def install_requirement(readme: str) -> str:
     if len(commands) != 1 or commands[0][:2] != ["pip", "install"] or len(commands[0]) != 3:
         raise SystemExit(f"Installation should hold one `pip install <requirement>` line, not {commands}")
     requirement = commands[0][2]
-    if not re.fullmatch(r"ltseq(\[[a-z0-9,-]+\])?", requirement):
-        raise SystemExit(f"Installation installs {requirement!r}, not ltseq")
+    if not re.fullmatch(r"seqframe(\[[a-z0-9,-]+\])?", requirement):
+        raise SystemExit(f"Installation installs {requirement!r}, not seqframe")
     return requirement
 
 
@@ -79,9 +79,9 @@ def main(argv: list[str]) -> int:
         return 0
     code = quickstart_code(text)
 
-    import ltseq
+    import seqframe
 
-    print(f"ltseq {ltseq.__version__} from {ltseq.__file__}")
+    print(f"seqframe {seqframe.__version__} from {seqframe.__file__}")
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copy(readme.parent / "examples" / "stock.csv", tmp)
         with chdir(tmp):

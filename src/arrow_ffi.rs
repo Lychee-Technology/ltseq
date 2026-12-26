@@ -48,7 +48,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
 
 use crate::engine::RUNTIME;
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 
 /// Capsule name mandated by the Arrow PyCapsule Interface for streams.
 const ARROW_STREAM_CAPSULE: &CStr = c"arrow_array_stream";
@@ -199,14 +199,14 @@ pub(crate) fn schema_from_capsule(obj: &Bound<'_, PyAny>) -> PyResult<Schema> {
 pub(crate) fn check_requested_schema(
     native: &Schema,
     requested: &Schema,
-) -> Result<(), LtseqError> {
+) -> Result<(), SeqFrameError> {
     fn names(schema: &Schema) -> Vec<&str> {
         schema.fields().iter().map(|f| f.name().as_str()).collect()
     }
     let native_names = names(native);
     let requested_names = names(requested);
     if native_names != requested_names {
-        return Err(LtseqError::Validation(format!(
+        return Err(SeqFrameError::Validation(format!(
             "requested_schema is not compatible with the table: table fields are \
              {native_names:?}, requested fields are {requested_names:?}; a schema request \
              may only ask for a different representation of the same fields"
@@ -256,7 +256,7 @@ impl ImportedStream {
         Ok(Self::try_new(stream)?)
     }
 
-    fn try_new(mut stream: FFI_ArrowArrayStream) -> Result<Self, LtseqError> {
+    fn try_new(mut stream: FFI_ArrowArrayStream) -> Result<Self, SeqFrameError> {
         if stream.release().is_none() {
             return Err(import_error("the stream is already released"));
         }
@@ -270,7 +270,7 @@ impl ImportedStream {
             return Err(stream_error(&mut stream));
         }
         let schema = Schema::try_from(&ffi_schema)
-            .map_err(|e| LtseqError::with_context(IMPORT_FAILED, e))?;
+            .map_err(|e| SeqFrameError::with_context(IMPORT_FAILED, e))?;
         Ok(Self {
             stream,
             schema: Arc::new(schema),
@@ -282,7 +282,7 @@ impl ImportedStream {
     /// Pure Rust and `Send`, so it may run detached. The batches reference the
     /// exporter's buffers; they stay valid for as long as the batches live,
     /// even after the Python source object is garbage collected.
-    pub(crate) fn read_all(mut self) -> Result<(SchemaRef, Vec<RecordBatch>), LtseqError> {
+    pub(crate) fn read_all(mut self) -> Result<(SchemaRef, Vec<RecordBatch>), SeqFrameError> {
         let mut batches = Vec::new();
         let mut rows_read = 0;
         while let Some(batch) = self.next_batch(rows_read)? {
@@ -294,7 +294,7 @@ impl ImportedStream {
 
     /// The next batch, or `None` at the end of the stream. `first_row` is the
     /// position of the batch's first row in the stream, for the error message.
-    fn next_batch(&mut self, first_row: usize) -> Result<Option<RecordBatch>, LtseqError> {
+    fn next_batch(&mut self, first_row: usize) -> Result<Option<RecordBatch>, SeqFrameError> {
         let get_next = self
             .stream
             .get_next()
@@ -312,12 +312,12 @@ impl ImportedStream {
         // SAFETY: the producer exports each array under the schema it reported,
         // a struct of `self.schema`'s fields.
         let data = unsafe { from_ffi_and_data_type(array, struct_type) }
-            .map_err(|e| LtseqError::with_context(IMPORT_FAILED, e))?;
+            .map_err(|e| SeqFrameError::with_context(IMPORT_FAILED, e))?;
         let rows = data.len();
         let (_, columns, nulls) = StructArray::from(data).into_parts();
         if let Some(nulls) = nulls.filter(|n| n.null_count() > 0) {
             let null_row = nulls.iter().position(|valid| !valid).unwrap_or_default();
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "The row at index {} of the struct input is NULL as a whole; a table row \
                  cannot be NULL. Flatten the input first to read that row's fields as NULL \
                  (for example with pyarrow.Table.from_struct_array), or drop the NULL rows",
@@ -327,12 +327,12 @@ impl ImportedStream {
         let options = RecordBatchOptions::new().with_row_count(Some(rows));
         RecordBatch::try_new_with_options(Arc::clone(&self.schema), columns, &options)
             .map(Some)
-            .map_err(|e| LtseqError::with_context(IMPORT_FAILED, e))
+            .map_err(|e| SeqFrameError::with_context(IMPORT_FAILED, e))
     }
 }
 
-fn import_error(message: &str) -> LtseqError {
-    LtseqError::with_context(
+fn import_error(message: &str) -> SeqFrameError {
+    SeqFrameError::with_context(
         IMPORT_FAILED,
         ArrowError::CDataInterface(message.to_string()),
     )
@@ -340,7 +340,7 @@ fn import_error(message: &str) -> LtseqError {
 
 /// The error a stream reported through a non-zero return code, with the
 /// producer's message when it gives one.
-fn stream_error(stream: &mut FFI_ArrowArrayStream) -> LtseqError {
+fn stream_error(stream: &mut FFI_ArrowArrayStream) -> SeqFrameError {
     let message = stream
         .get_last_error()
         .and_then(|get_last_error| {

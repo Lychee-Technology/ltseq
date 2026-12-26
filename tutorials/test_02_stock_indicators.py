@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 HERE = Path(__file__).parent
 
@@ -31,7 +31,7 @@ def test_indicators_are_computed_from_stock(lang, tmp_path, monkeypatch):
     namespace = {}
     exec(sample, namespace)
     os.remove("stock.csv")
-    namespace["stock"] = LTSeq.from_dict(
+    namespace["stock"] = SeqFrame.from_dict(
         {"date": ["2030-01-03", "2030-01-02", "2030-01-04"], "close": [11.0, 10.0, 12.1]}
     )
     for cell in steps:

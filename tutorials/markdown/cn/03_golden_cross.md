@@ -8,7 +8,7 @@
 
 **学习目标**
 
-- 掌握 LTSeq 最具特色的三件套：**状态翻转标记 → cum_sum 编号 → group_ordered 连续分组**
+- 掌握 SeqFrame 最具特色的三件套：**状态翻转标记 → cum_sum 编号 → group_ordered 连续分组**
 - 理解"点式信号"与"区间视角"的差别，学会把任意点判断升维成段
 - 用 `search_first` 做"找到第一条就停"的定位
 
@@ -36,7 +36,7 @@ seg_id:   1 1 2 2 2 3 3 4 4 4 4     ← cum_sum 累计翻转号 = 段编号
 ```python
 import random
 
-from ltseq import LTSeq, if_else
+from seqframe import SeqFrame, if_else
 
 rng = random.Random(11)
 price, closes = 50.0, []
@@ -45,7 +45,7 @@ for _ in range(40):
     closes.append(round(price, 2))
 
 t = (
-    LTSeq.from_dict({"date": [f"D{i:02d}" for i in range(1, 41)], "close": closes})
+    SeqFrame.from_dict({"date": [f"D{i:02d}" for i in range(1, 41)], "close": closes})
     .sort("date")
     .derive(lambda r: {
         "ma_5":  r.close.rolling(5).mean().round(2),
@@ -168,14 +168,14 @@ best.show()
 
 **解析**
 
-- `search_first(谓词)` 返回单行 `LTSeq`（找不到则为 0 行），适合"第一个穿均线日 /
+- `search_first(谓词)` 返回单行 `SeqFrame`（找不到则为 0 行），适合"第一个穿均线日 /
   第一笔大单 / 第一个报警"这类定位问题。
 - 口径提醒：`ma_20` 是部分帧均值，前 19 天的"金叉"用的是不满窗的均线。要严格
   口径，先过滤掉 `row_number().over(order_by=r.date) > 19` 之前的行再分析。
 
 ## 关键点解析
 
-1. **段三件套是 LTSeq 的灵魂**：`翻转标记 → cum_sum 编号 → group_ordered`。
+1. **段三件套是 SeqFrame 的灵魂**：`翻转标记 → cum_sum 编号 → group_ordered`。
    连续上涨、会话、报警事件段、刷卡配对……全是同一个骨架换一层皮。
 2. **group_ordered ≠ group_by**：前者按**连续相同值**分组，组按序列顺序输出，
    同一个键隔几行再出现会另起一组；后者把同键的行不论位置都归为一组，不保序。

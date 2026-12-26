@@ -22,10 +22,10 @@
 3. 按代码汇总平均价差与成交笔数。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 trades = (
-    LTSeq.from_rows([
+    SeqFrame.from_rows([
         {"time": 10, "symbol": "A", "px": 101.5, "qty": 200},
         {"time": 15, "symbol": "B", "px": 200.0, "qty": 100},
         {"time": 22, "symbol": "A", "px": 101.8, "qty": 300},
@@ -35,7 +35,7 @@ trades = (
 )
 
 quotes = (
-    LTSeq.from_rows([
+    SeqFrame.from_rows([
         {"time": 5,  "symbol": "A", "bid": 100.9, "ask": 101.2},
         {"time": 5,  "symbol": "B", "bid": 199.8, "ask": 200.3},
         {"time": 20, "symbol": "A", "bid": 101.4, "ask": 101.9},
@@ -94,7 +94,7 @@ aligned.show()
 
 ## 第二步 · 价差与汇总
 
-连接结果是一张普通 `LTSeq`，后面的处理与案例 01 完全同构：derive → group_by → agg。
+连接结果是一张普通 `SeqFrame`，后面的处理与案例 01 完全同构：derive → group_by → agg。
 
 ```python
 enriched = aligned.derive(
@@ -128,7 +128,7 @@ summary.show()
   `g.spread.mean()` / `g.px.count()`——列名点出来，方法链上去。
 - 全部聚合方法：`sum / avg(=mean) / count / min / max / median / var / std /
   percentile(p) / top_k(k)`；条件聚合 `count_if / sum_if / ...` 与统计聚合
-  `corr / covar / skew / concat_agg` 也在同一个上下文可用（`from ltseq import ...`）。
+  `corr / covar / skew / concat_agg` 也在同一个上下文可用（`from seqframe import ...`）。
 
 ## 关键点解析
 

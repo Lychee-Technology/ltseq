@@ -27,9 +27,9 @@ sales` — the denominator is **group-level**, the numerator is **row-level**;
 two levels must meet in one row.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-months = LTSeq.from_rows([
+months = SeqFrame.from_rows([
     {"year": 2023, "month": "2023-01", "sales": 30},
     {"year": 2023, "month": "2023-02", "sales": 40},
     {"year": 2023, "month": "2023-03", "sales": 50},
@@ -39,7 +39,7 @@ months = LTSeq.from_rows([
     {"year": 2024, "month": "2024-04", "sales": 40},
 ])
 
-fees = LTSeq.from_rows([
+fees = SeqFrame.from_rows([
     {"year": 2023, "fee": 12},
     {"year": 2024, "fee": 24},
 ])
@@ -148,7 +148,7 @@ enriched.show()
 **Notes**
 
 - `12 / 120 * 30`: integer `/` integer is true division, `0.1`, so the share
-  is `3`. An engine with SQL's truncating `/`, as LTSeq was before issue #218,
+  is `3`. An engine with SQL's truncating `/`, as SeqFrame was before issue #218,
   gives `0` here, and every share in the table becomes 0.
 - Sanity check: within each group the shares must sum to the group's fee
   (3+4+5=12 ✔; 4+6+6+8=24 ✔). Allocation results always deserve a
@@ -160,7 +160,7 @@ enriched.show()
 ## Step 3 · Route two: group broadcast (one join)
 
 `group_sorted` + `NestedTable.derive` **broadcasts** a group-level value to
-every row of the group — the LTSeq form of SQL's
+every row of the group — the SeqFrame form of SQL's
 `sum() OVER (PARTITION BY year)`. The external fee is joined in first; the
 yearly total is produced by the broadcast itself.
 

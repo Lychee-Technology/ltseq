@@ -1,1 +1,1 @@
-# autoresearch: automated performance research for LTSeq
+# autoresearch: automated performance research for SeqFrame

@@ -25,7 +25,7 @@ crossing users. The sample data below deliberately includes typical shapes so
 you can verify your understanding:
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 plans = {
     "u1": ["view", "cart", "order"],                    # full hit
@@ -45,7 +45,7 @@ for u, seq_ in plans.items():
         rows.append({"user": u, "ts": uts, "event": ev})
     ts += 1000
 
-events = LTSeq.from_rows(rows).sort("user", "ts")     # sort by (user, ts) first
+events = SeqFrame.from_rows(rows).sort("user", "ts")     # sort by (user, ts) first
 events.select("user", "ts", "event").head(6).show()
 ```
 

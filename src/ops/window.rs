@@ -15,10 +15,10 @@
 //! derive. Deeper nesting and ranking-over-window shapes surface as errors
 //! that suggest the two-step derive workaround.
 
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::transpiler::pyexpr_to_window_expr;
 use crate::types::{dict_to_py_expr, PyExpr};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::datatypes::Schema as ArrowSchema;
 use datafusion::common::Column;
 use datafusion::prelude::*;
@@ -31,12 +31,12 @@ use std::sync::Arc;
 /// This converts PyExpr window function calls directly to DataFusion `Expr::WindowFunction`
 /// and uses `df.select()` to add derived columns — no materialization required.
 pub fn derive_with_window_functions_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     derived_cols: &Bound<'_, PyDict>,
-) -> PyResult<LTSeqTable> {
-    let schema = table.schema.as_ref().ok_or(LtseqError::NoSchema)?;
+) -> PyResult<SeqFrameTable> {
+    let schema = table.schema.as_ref().ok_or(SeqFrameError::NoSchema)?;
 
-    let df = table.dataframe.as_ref().ok_or(LtseqError::NoData)?;
+    let df = table.dataframe.as_ref().ok_or(SeqFrameError::NoData)?;
 
     // Deserialize all expressions once
     let parsed_cols = parse_derived_cols(derived_cols)?;
@@ -49,11 +49,11 @@ pub fn derive_with_window_functions_impl(
 
 /// Internal entry point when expressions are already parsed (avoids double deserialization).
 pub(crate) fn derive_with_window_functions_from_parsed(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     schema: &ArrowSchema,
     df: &Arc<DataFrame>,
     parsed_cols: &[(String, PyExpr)],
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     // NOTE: Arrow shift fast path disabled.
     // The native DataFusion window path (below) stays lazy and benefits from column
     // pruning and predicate pushdown, making it ~150x faster for Parquet sources
@@ -72,13 +72,13 @@ pub(crate) fn derive_with_window_functions_from_parsed(
 /// hint, recognized by variant and exact text: any other error, such as a
 /// `ColumnNotFound` whose column name happens to contain those words, keeps
 /// its variant and its Python class (#152).
-fn nested_window_hint(err: LtseqError) -> LtseqError {
+fn nested_window_hint(err: SeqFrameError) -> SeqFrameError {
     if !crate::transpiler::is_window_in_row_context(&err) {
         return err;
     }
     match err {
         // Still the transpiler's refusal, now with the workaround.
-        LtseqError::Transpile(msg) => LtseqError::Transpile(format!(
+        SeqFrameError::Transpile(msg) => SeqFrameError::Transpile(format!(
             "{}. Window functions cannot be applied to another window function's \
              result in a single derive; split it into two steps, e.g. \
              t.derive(mid=lambda r: r.x.rolling(3).mean())\
@@ -98,10 +98,10 @@ pub(crate) fn parse_derived_cols(
     for (col_name, expr_item) in derived_cols.iter() {
         let col_name_str = col_name
             .extract::<String>()
-            .map_err(|_| LtseqError::Validation("Column name must be string".into()))?;
+            .map_err(|_| SeqFrameError::Validation("Column name must be string".into()))?;
         let expr_dict = expr_item
             .cast::<PyDict>()
-            .map_err(|_| LtseqError::Validation("Expression must be dict".into()))?;
+            .map_err(|_| SeqFrameError::Validation("Expression must be dict".into()))?;
         let py_expr = dict_to_py_expr(expr_dict)?;
         parsed.push((col_name_str, py_expr));
     }
@@ -219,10 +219,10 @@ fn build_staged_plan(schema: &ArrowSchema, parsed_cols: &[(String, PyExpr)]) -> 
                 return PyExpr::Column(name.clone());
             }
         }
-        let mut name = format!("__ltseq_stage_{}", counter);
+        let mut name = format!("__seqframe_stage_{}", counter);
         while used_names.contains(&name) {
             counter += 1;
-            name = format!("__ltseq_stage_{}", counter);
+            name = format!("__seqframe_stage_{}", counter);
         }
         counter += 1;
         used_names.insert(name.clone());
@@ -243,11 +243,11 @@ fn build_staged_plan(schema: &ArrowSchema, parsed_cols: &[(String, PyExpr)]) -> 
 
 /// Native window derive: convert PyExpr window calls to DataFusion Expr and use df.select()
 fn native_window_derive(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     schema: &ArrowSchema,
     df: &Arc<DataFrame>,
     parsed_cols: &[(String, PyExpr)],
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let plan = build_staged_plan(schema, parsed_cols);
 
     // Overwriting a sort key invalidates the declared order from that key on
@@ -271,8 +271,8 @@ fn native_window_derive(
         }
         let all_exprs = crate::ops::common::merge_derived_columns(schema, derived);
         let result_df = select((**df).clone(), all_exprs)
-            .map_err(|e| LtseqError::Runtime(format!("Native window derive failed: {}", e)))?;
-        return Ok(LTSeqTable::from_df(
+            .map_err(|e| SeqFrameError::Runtime(format!("Native window derive failed: {}", e)))?;
+        return Ok(SeqFrameTable::from_df(
             Arc::clone(&table.session),
             result_df,
             result_specs,
@@ -290,13 +290,13 @@ fn native_window_derive(
         stage1.push(window_expr.alias(hidden_name));
     }
     let stage_df = crate::ops::common::select_windowed((**df).clone(), stage1)
-        .map_err(|e| LtseqError::Runtime(format!("Nested window stage failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Nested window stage failed: {}", e)))?;
 
     // Stage 2: original columns + the rewritten user expressions (hidden
     // columns are consumed here and NOT selected — they never reach the
     // result schema). Replace-or-add applies here too; the base column list
     // comes from the ORIGINAL schema, so hidden stage-1 columns cannot leak.
-    let stage_schema = LTSeqTable::schema_from_df(stage_df.schema());
+    let stage_schema = SeqFrameTable::schema_from_df(stage_df.schema());
     let mut derived: Vec<(String, Expr)> = Vec::with_capacity(plan.final_cols.len());
     for (col_name_str, py_expr) in plan.final_cols.iter() {
         let window_expr = pyexpr_to_window_expr(py_expr.clone(), &stage_schema, &table.sort_specs)?;
@@ -304,9 +304,9 @@ fn native_window_derive(
     }
     let stage2 = crate::ops::common::merge_derived_columns(schema, derived);
     let result_df = select(stage_df, stage2)
-        .map_err(|e| LtseqError::Runtime(format!("Native window derive failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Native window derive failed: {}", e)))?;
 
-    Ok(LTSeqTable::from_df(
+    Ok(SeqFrameTable::from_df(
         Arc::clone(&table.session),
         result_df,
         result_specs,
@@ -328,17 +328,20 @@ fn original_columns(schema: &ArrowSchema) -> Vec<Expr> {
 /// Empty inputs need no special casing: the window select over an empty
 /// DataFrame yields an empty result whose schema already carries the new
 /// cumsum columns.
-pub fn cum_sum_impl(table: &LTSeqTable, cum_exprs: Vec<Bound<'_, PyDict>>) -> PyResult<LTSeqTable> {
+pub fn cum_sum_impl(
+    table: &SeqFrameTable,
+    cum_exprs: Vec<Bound<'_, PyDict>>,
+) -> PyResult<SeqFrameTable> {
     // A never-loaded table yields another never-loaded table
     if table.dataframe.is_none() {
-        return Ok(LTSeqTable::unloaded(Arc::clone(&table.session)));
+        return Ok(SeqFrameTable::unloaded(Arc::clone(&table.session)));
     }
 
     let (df, schema) = table.require_df_and_schema()?;
     let cum_exprs = crate::stack::parse_each(&cum_exprs, |expr_item| -> PyResult<_> {
         let expr_dict = expr_item
             .cast::<PyDict>()
-            .map_err(|_| LtseqError::Validation("Expression must be dict".into()))?;
+            .map_err(|_| SeqFrameError::Validation("Expression must be dict".into()))?;
         Ok(dict_to_py_expr(expr_dict)?)
     })?;
     crate::stack::planned(|| native_cum_sum(table, schema, df, cum_exprs))
@@ -346,11 +349,11 @@ pub fn cum_sum_impl(table: &LTSeqTable, cum_exprs: Vec<Bound<'_, PyDict>>) -> Py
 
 /// Native cum_sum implementation using DataFusion Expr
 fn native_cum_sum(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     schema: &ArrowSchema,
     df: &Arc<DataFrame>,
     cum_exprs: Vec<PyExpr>,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     use datafusion::logical_expr::expr::Sort;
     use datafusion::logical_expr::{WindowFrame, WindowFrameBound, WindowFrameUnits};
     use datafusion::scalar::ScalarValue;
@@ -366,7 +369,7 @@ fn native_cum_sum(
     let order_by: Vec<Sort> = crate::metadata::sort_specs_to_window_sorts(&table.sort_specs);
     // The running sum is resolved as `derive`'s windows are, so a
     // decimal32/64 column is summed as decimal128 (#241).
-    let rx = crate::transpiler::Resolver::new(schema).map_err(LtseqError::Transpile)?;
+    let rx = crate::transpiler::Resolver::new(schema).map_err(SeqFrameError::Transpile)?;
 
     // Add cumulative sum columns for each input column
     for (idx, py_expr) in cum_exprs.into_iter().enumerate() {
@@ -382,7 +385,7 @@ fn native_cum_sum(
             if let Ok(field) = schema.field_with_name(col_name_ref) {
                 let field_type = field.data_type();
                 if !crate::transpiler::is_numeric_type(field_type) {
-                    return Err(LtseqError::TypeMismatch(format!(
+                    return Err(SeqFrameError::TypeMismatch(format!(
                         "cum_sum() requires numeric columns. Column '{}' has type {:?}",
                         col_name_ref, field_type
                     )));
@@ -420,7 +423,7 @@ fn native_cum_sum(
             order_by.clone(),
             frame,
         )
-        .and_then(|window| rx.resolve(window).map_err(LtseqError::Transpile))?;
+        .and_then(|window| rx.resolve(window).map_err(SeqFrameError::Transpile))?;
 
         let cumsum_col_name = format!("{}_cumsum", col_name);
         all_exprs.push(cumsum_expr.alias(&cumsum_col_name));
@@ -429,9 +432,9 @@ fn native_cum_sum(
     // Stays lazy. The windows are staged under free names, so two sums
     // whose inputs differ only by a cast do not collide (#318).
     let result_df = crate::ops::common::select_windowed((**df).clone(), all_exprs)
-        .map_err(|e| LtseqError::Runtime(format!("Native cum_sum derive failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Native cum_sum derive failed: {}", e)))?;
 
-    Ok(LTSeqTable::from_df(
+    Ok(SeqFrameTable::from_df(
         Arc::clone(&table.session),
         result_df,
         table.sort_specs.clone(),

@@ -8,7 +8,7 @@
 //! The SQL temp-table guards and column-list builders that used to live here
 //! died with the SQL round-trip paths (issue #91).
 
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::metadata::SortSpec;
 use datafusion::arrow::array::ArrayRef;
 use datafusion::arrow::datatypes::{Field, Schema as ArrowSchema};
@@ -106,7 +106,7 @@ pub fn right_rename_map(
     left_schema: &ArrowSchema,
     right_schema: &ArrowSchema,
     suffix: &str,
-) -> Result<Vec<(String, String)>, LtseqError> {
+) -> Result<Vec<(String, String)>, SeqFrameError> {
     let left_names: HashSet<&str> = left_schema
         .fields()
         .iter()
@@ -127,7 +127,7 @@ pub fn right_rename_map(
             old.clone()
         };
         if taken.contains(&new) {
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "Join suffix collision: right column '{}' would become '{}', which already \
                  exists in the result. Choose a different suffix=.",
                 old, new
@@ -147,7 +147,7 @@ pub fn build_suffixed_join_schema(
     right_schema: &ArrowSchema,
     suffix: &str,
     drop_right_cols: &[String],
-) -> Result<Arc<ArrowSchema>, LtseqError> {
+) -> Result<Arc<ArrowSchema>, SeqFrameError> {
     let map = right_rename_map(left_schema, right_schema, suffix)?;
     let mut fields = Vec::with_capacity(left_schema.fields().len() + right_schema.fields().len());
 
@@ -248,7 +248,7 @@ pub fn truncate_specs_at_overwrite(
 /// or replaces the next one.
 ///
 /// The result's rows must still come in the input's order, but the root sort
-/// of `LTSeqTable::ordered_df` can restore only the keys the result declares.
+/// of `SeqFrameTable::ordered_df` can restore only the keys the result declares.
 /// So the projection carries a copy of every key under a hidden name, sorts
 /// by the copies and drops them: `select(outputs) <- sort(copies) <-
 /// select(exprs, copies)`. The expressions are computed beneath the sort, so
@@ -274,7 +274,7 @@ pub fn select_in_order(
         .map(|f| f.name().clone())
         .collect();
     let mut hidden = (0..)
-        .map(|i| format!("__ltseq_order_{i}"))
+        .map(|i| format!("__seqframe_order_{i}"))
         .filter(|n| !names.contains(n));
     let mut stage = exprs;
     let mut order = Vec::with_capacity(specs.len());
@@ -341,7 +341,7 @@ fn free_name(base: &str, taken: &mut HashSet<String>) -> String {
 /// FOLLOWING`) before the projection applies an alias. A user column with
 /// that text as its name makes the window node's schema ambiguous, and
 /// contract §6.4 reserves no name. Here the window node holds each function
-/// under a free name (`__ltseq_window__`, `__ltseq_window_1__`, ...), one no
+/// under a free name (`__seqframe_window__`, `__seqframe_window_1__`, ...), one no
 /// column of `df` has and no expression reads, and the projection reads that
 /// column in the function's place.
 ///
@@ -407,7 +407,7 @@ pub(crate) fn select_windowed(
         let staged: Vec<Expr> = group
             .into_iter()
             .map(|window| {
-                let name = free_name("__ltseq_window__", &mut taken);
+                let name = free_name("__seqframe_window__", &mut taken);
                 by_window.insert(window.clone(), name.clone());
                 window.alias(name)
             })

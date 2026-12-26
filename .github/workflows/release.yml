@@ -21,7 +21,7 @@ name: Release
 #   the gate").
 # - Publishing uses Trusted Publishing (OIDC); no token is stored. The
 #   `testpypi` and `pypi` environments must be registered as trusted
-#   publishers of `ltseq` on TestPyPI and PyPI for this workflow file.
+#   publishers of `seqframe` on TestPyPI and PyPI for this workflow file.
 # - Publishing resumes: re-running a publish job uploads only the files the
 #   index does not have yet, after checking that the ones it has are
 #   byte-identical to the tested artifacts (tools/pending_uploads.py).
@@ -92,13 +92,13 @@ jobs:
           import re, sys, tarfile
           allowed = re.compile(
               r"(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|pyproject\.toml|PKG-INFO|LICENSE|README\.md|CHANGELOG\.md"
-              r"|src/.+\.rs|py-ltseq/ltseq/.+\.(py|pyi|typed))"
+              r"|src/.+\.rs|py-seqframe/seqframe/.+\.(py|pyi|typed))"
           )
           with tarfile.open(sys.argv[1]) as sdist:
               names = [m.name.split("/", 1)[1] for m in sdist.getmembers() if m.isfile()]
           stray = [n for n in names if not allowed.fullmatch(n)]
           assert not stray, f"files a build does not need: {stray}"
-          for needed in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "pyproject.toml", "LICENSE", "src/lib.rs", "py-ltseq/ltseq/__init__.py"):
+          for needed in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "pyproject.toml", "LICENSE", "src/lib.rs", "py-seqframe/seqframe/__init__.py"):
               assert needed in names, f"{needed} is missing"
           print(f"{len(names)} files")
           EOF
@@ -144,7 +144,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: testpypi
-      url: https://test.pypi.org/project/ltseq/
+      url: https://test.pypi.org/project/seqframe/
     permissions:
       contents: read
       id-token: write
@@ -187,7 +187,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/ltseq/
+      url: https://pypi.org/project/seqframe/
     permissions:
       contents: read
       id-token: write

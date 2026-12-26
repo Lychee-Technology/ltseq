@@ -34,9 +34,9 @@ merge criterion is "does the new start fall inside the **current baton
 span**", not "is it adjacent to the previous row".
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-rooms = LTSeq.from_rows([
+rooms = SeqFrame.from_rows([
     {"room": "R1", "start": 9, "end": 11},
     {"room": "R1", "start": 10, "end": 12},
     {"room": "R1", "start": 13, "end": 15},
@@ -106,7 +106,7 @@ New block when **the previous baton ends before the current start**
 once more.
 
 ```python
-from ltseq import if_else
+from seqframe import if_else
 
 step3 = step2.derive(
     new_block=lambda r: if_else(

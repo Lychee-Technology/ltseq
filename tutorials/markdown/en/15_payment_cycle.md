@@ -12,7 +12,7 @@
   **group boundary is defined by a business event** (an invoice closing the cycle)
 - Learn the standard move when the grouping key is not an existing column:
   derive a group number first, then build a composite key
-- Compare SQL's roundabout spelling with LTSeq's direct one — and see why
+- Compare SQL's roundabout spelling with SeqFrame's direct one — and see why
   ordered grouping is worth its own primitive
 
 ## The problem
@@ -37,9 +37,9 @@ Note: the grouping depends on **order** — this is not equivalence grouping
 (`group_by` cannot see it), it is event-driven consecutive grouping.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-bills = LTSeq.from_rows([
+bills = SeqFrame.from_rows([
     {"project": "AAA", "month": "2023-01", "invoiced": 0, "amount": 10},
     {"project": "AAA", "month": "2023-02", "invoiced": 0, "amount": 15},
     {"project": "AAA", "month": "2023-03", "invoiced": 1, "amount": 15},
@@ -86,7 +86,7 @@ A "new cycle" appears on exactly two kinds of rows: each project's **first row**
 expression covers both.
 
 ```python
-from ltseq import if_else
+from seqframe import if_else
 
 marked = bills.derive(
     prev_invoiced=lambda r: r.invoiced.shift(1, partition_by="project"),
@@ -172,7 +172,7 @@ numbered.show()
   The table-level `t.cum_sum("new_cycle")` adds a `*_cumsum` column that keeps
   counting across projects (BBB's cycles would be 3 and 4); the expression form
   restarts the count in each project.
-- The composite key `project#cycle_no` is LTSeq's standard workaround for
+- The composite key `project#cycle_no` is SeqFrame's standard workaround for
   multi-key grouping (a grouping key is one expression; a list or tuple of keys
   raises `TypeError`): concat, group, split later if needed. Three lines of
   code buy real key flexibility.
@@ -230,7 +230,7 @@ Matches the expected answer: AAA 40/30, BBB 60/60. ✔
   `sum(invoiced) OVER (PARTITION BY project ORDER BY month DESC)`: counting
   invoices backwards gives every row of a cycle the same number, because the
   invoice row closes its cycle. It works, but the reader has to run the
-  timeline in reverse to check it. LTSeq's mark → number → group pipeline reads
+  timeline in reverse to check it. SeqFrame's mark → number → group pipeline reads
   forward, and every step can be inspected with `show()` on its own.
 
 ## Key takeaways
@@ -239,7 +239,7 @@ Matches the expected answer: AAA 40/30, BBB 60/60. ✔
   group (`group_ordered` on a composite key). Case 03 tracked bull runs, 10
   tracked sessions, 15 tracks billing cycles — same skeleton, different marker
   condition.
-- **Multi-key grouping workaround**: LTSeq's `group_by` and `group_ordered` keys
+- **Multi-key grouping workaround**: SeqFrame's `group_by` and `group_ordered` keys
   are one column or one expression; concatenating a composite key string is
   the standard move (or derive the composite column and use `group_sorted` —
   provided it leads the declared sort).

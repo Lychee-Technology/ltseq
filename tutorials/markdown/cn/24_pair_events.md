@@ -23,9 +23,9 @@
    夹了 deny）。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-swipes = LTSeq.from_rows([
+swipes = SeqFrame.from_rows([
     {"person": "p1", "ts": 0, "direction": "in"},
     {"person": "p1", "ts": 25, "direction": "out"},
     {"person": "p1", "ts": 120, "direction": "in"},
@@ -118,7 +118,7 @@ pairs.show()
 蹊跷。
 
 ```python
-from ltseq import count_if
+from seqframe import count_if
 
 audit = (
     swipes
@@ -149,7 +149,7 @@ audit.show()
 **解析**
 
 - `count_if(g.direction == "in")`：条件计数只数满足谓词的行——import 自
-  `ltseq` 顶层，聚合上下文专用。
+  `seqframe` 顶层，聚合上下文专用。
 - 对账读数：p1 平衡；p2 多一个 in（连进）；p3 多一个 out（无主 out）；
   p4 数量平衡**但配对失败**——对账是必要条件不充分，两类检查要并用。
 - p4 这种"数量平衡却失配"正是相邻匹配盲区的数据学证据：in 与 out 都在，

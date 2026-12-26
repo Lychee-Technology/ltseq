@@ -3,11 +3,12 @@ requires = ["maturin>=1.14.1,<2.0"]
 build-backend = "maturin"
 
 [project]
-# The distribution is `ltseq`, the import name (OD-L2, #328). The source
-# directory `py-ltseq/`, the `ltseq_core` crate and the module name below are
-# internal names and stay. The version moves with Cargo.toml's at release
-# time (#333); `test_packaging.py` checks the two and `ltseq.__version__` agree.
-name = "ltseq"
+# The distribution is `seqframe`, the import name (#328, renamed from `ltseq` in
+# #606). The source directory `py-seqframe/`, the `seqframe_core` crate and the
+# module name below are internal names. The version moves with Cargo.toml's at
+# release time (#333); `test_packaging.py` checks the two and
+# `seqframe.__version__` agree.
+name = "seqframe"
 version = "0.1.0"
 description = "Ordered sequence algebra for Python: window functions, sequential grouping and ordered search over Arrow tables."
 authors = [{name = "Lychee Technology Inc.", email = "info@ltbase.dev"}]
@@ -49,18 +50,18 @@ dependencies = [
 pandas = ["pandas>=3.0.5"]
 
 [project.urls]
-Homepage = "https://github.com/Lychee-Technology/ltseq"
-Repository = "https://github.com/Lychee-Technology/ltseq"
-Issues = "https://github.com/Lychee-Technology/ltseq/issues"
-Changelog = "https://github.com/Lychee-Technology/ltseq/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/seqframe/seqframe"
+Repository = "https://github.com/seqframe/seqframe"
+Issues = "https://github.com/seqframe/seqframe/issues"
+Changelog = "https://github.com/seqframe/seqframe/blob/main/CHANGELOG.md"
 
 [tool.maturin]
-# Key setting: place the Rust build artifact under the ltseq package as ltseq_core
-module-name = "ltseq.ltseq_core"
+# Key setting: place the Rust build artifact under the seqframe package as seqframe_core
+module-name = "seqframe.seqframe_core"
 features = ["pyo3/extension-module"]
 # [Important] Tell pyo3/maturin this is a mixed Python/Rust project
 # Without this, maturin may fail to locate the Python source package
-python-source = "./py-ltseq"
+python-source = "./py-seqframe"
 
 [dependency-groups]
 dev = [
@@ -88,7 +89,7 @@ autoresearch = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["py-ltseq/tests"]
+testpaths = ["py-seqframe/tests"]
 pythonpath = ["."] # Ensure tests can find the current directory
 # The memory harness is slow; run it with `-m memory` (CI job memory-harness).
 addopts = ["-m", "not memory"]
@@ -102,5 +103,5 @@ addopts = ["-m", "not memory"]
 faulthandler_timeout = 600
 faulthandler_exit_on_timeout = true
 markers = [
-    "memory: peak-memory harness runs (py-ltseq/tests/memory), deselected by default",
+    "memory: peak-memory harness runs (py-seqframe/tests/memory), deselected by default",
 ]

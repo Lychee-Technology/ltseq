@@ -24,10 +24,10 @@ Tasks:
 3. Summarize average spread and trade count per symbol.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 trades = (
-    LTSeq.from_rows([
+    SeqFrame.from_rows([
         {"time": 10, "symbol": "A", "px": 101.5, "qty": 200},
         {"time": 15, "symbol": "B", "px": 200.0, "qty": 100},
         {"time": 22, "symbol": "A", "px": 101.8, "qty": 300},
@@ -37,7 +37,7 @@ trades = (
 )
 
 quotes = (
-    LTSeq.from_rows([
+    SeqFrame.from_rows([
         {"time": 5,  "symbol": "A", "bid": 100.9, "ask": 101.2},
         {"time": 5,  "symbol": "B", "bid": 199.8, "ask": 200.3},
         {"time": 20, "symbol": "A", "bid": 101.4, "ask": 101.9},
@@ -98,7 +98,7 @@ aligned.show()
 
 ## Step 2 · Spread and summary
 
-The join result is a plain `LTSeq`; everything after is case-01 material:
+The join result is a plain `SeqFrame`; everything after is case-01 material:
 derive → group_by → agg.
 
 ```python
@@ -136,7 +136,7 @@ summary.show()
 - Full aggregation menu: `sum / avg(=mean) / count / min / max / median / var /
   std / percentile(p) / top_k(k)`; conditional aggregations
   (`count_if / sum_if / ...`) and statistical ones (`corr / covar / skew /
-  concat_agg`) live in the same context (`from ltseq import ...`).
+  concat_agg`) live in the same context (`from seqframe import ...`).
 
 ## Key takeaways
 

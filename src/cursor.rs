@@ -1,4 +1,4 @@
-//! LTSeqCursor: Streaming cursor for lazy batch iteration
+//! SeqFrameCursor: Streaming cursor for lazy batch iteration
 //!
 //! This module provides a streaming cursor that wraps DataFusion's
 //! SendableRecordBatchStream, allowing Python to iterate over data
@@ -14,17 +14,17 @@ use pyo3::prelude::*;
 use std::sync::{Arc, Mutex};
 
 use crate::engine::RUNTIME;
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::gil::detached;
 
-/// LTSeqCursor: A streaming cursor for batch-by-batch iteration
+/// SeqFrameCursor: A streaming cursor for batch-by-batch iteration
 ///
-/// Unlike LTSeqTable which materializes all data, LTSeqCursor holds a
+/// Unlike SeqFrameTable which materializes all data, SeqFrameCursor holds a
 /// SendableRecordBatchStream and yields batches one at a time.
 ///
 /// The stream is wrapped in Mutex to satisfy PyO3's Sync requirement.
 #[pyclass]
-pub struct LTSeqCursor {
+pub struct SeqFrameCursor {
     /// The underlying stream wrapped in Mutex for thread safety
     stream: Mutex<Option<SendableRecordBatchStream>>,
     /// Schema for the data
@@ -33,14 +33,14 @@ pub struct LTSeqCursor {
     source_path: String,
 }
 
-impl LTSeqCursor {
-    /// Create a new LTSeqCursor from a stream
+impl SeqFrameCursor {
+    /// Create a new SeqFrameCursor from a stream
     pub fn new(
         stream: SendableRecordBatchStream,
         schema: Arc<ArrowSchema>,
         source_path: String,
     ) -> Self {
-        LTSeqCursor {
+        SeqFrameCursor {
             stream: Mutex::new(Some(stream)),
             schema,
             source_path,
@@ -55,11 +55,11 @@ impl LTSeqCursor {
     /// never re-attach to hand its batch back — a lock-order deadlock between
     /// the GIL and this mutex. Contending threads instead wait here without
     /// the GIL and simply take the following batch.
-    fn pull_batch(&self) -> Result<Option<RecordBatch>, LtseqError> {
+    fn pull_batch(&self) -> Result<Option<RecordBatch>, SeqFrameError> {
         let mut guard = self
             .stream
             .lock()
-            .map_err(|e| LtseqError::Runtime(format!("Mutex poisoned: {}", e)))?;
+            .map_err(|e| SeqFrameError::Runtime(format!("Mutex poisoned: {}", e)))?;
 
         let Some(stream) = guard.as_mut() else {
             return Ok(None); // Stream already exhausted
@@ -67,7 +67,7 @@ impl LTSeqCursor {
 
         match RUNTIME.block_on(stream.next()) {
             Some(Ok(batch)) => Ok(Some(batch)),
-            Some(Err(e)) => Err(LtseqError::Runtime(format!("Stream error: {}", e))),
+            Some(Err(e)) => Err(SeqFrameError::Runtime(format!("Stream error: {}", e))),
             None => {
                 // Stream exhausted, mark as None
                 *guard = None;
@@ -78,7 +78,7 @@ impl LTSeqCursor {
 }
 
 #[pymethods]
-impl LTSeqCursor {
+impl SeqFrameCursor {
     /// Fetch the next batch of rows as a `pyarrow.RecordBatch`.
     ///
     /// Returns:
@@ -127,19 +127,19 @@ impl LTSeqCursor {
     }
 }
 
-/// Create a LTSeqCursor streaming `df`, the files a reader listed at
-/// `path` (used by LTSeqTable::scan_csv and scan_parquet)
-pub fn create_cursor(df: DataFrame, path: String) -> Result<LTSeqCursor, LtseqError> {
+/// Create a SeqFrameCursor streaming `df`, the files a reader listed at
+/// `path` (used by SeqFrameTable::scan_csv and scan_parquet)
+pub fn create_cursor(df: DataFrame, path: String) -> Result<SeqFrameCursor, SeqFrameError> {
     RUNTIME.block_on(async {
         // Get schema
-        let arrow_schema = crate::LTSeqTable::schema_from_df(df.schema());
+        let arrow_schema = crate::SeqFrameTable::schema_from_df(df.schema());
 
         // Execute as stream
         let stream = df
             .execute_stream()
             .await
-            .map_err(|e| LtseqError::Runtime(format!("Failed to create stream: {}", e)))?;
+            .map_err(|e| SeqFrameError::Runtime(format!("Failed to create stream: {}", e)))?;
 
-        Ok(LTSeqCursor::new(stream, arrow_schema, path))
+        Ok(SeqFrameCursor::new(stream, arrow_schema, path))
     })
 }

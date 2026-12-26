@@ -9,9 +9,9 @@ project again through maturin's PEP 517 backend, in the release profile,
 and replace that extension. This check runs right after the build and again
 after the last test step, so it fails when
 
-- `ltseq` is imported from anywhere but the checkout's `py-ltseq/ltseq`,
+- `seqframe` is imported from anywhere but the checkout's `py-seqframe/seqframe`,
   such as a copy installed into site-packages;
-- the package directory holds more than one `ltseq_core` extension, so which
+- the package directory holds more than one `seqframe_core` extension, so which
   one an import loads depends on the interpreter;
 - the extension differs, byte for byte, from the library cargo left in
   `target/<profile>/`, that is, it is not the build of that profile, or a
@@ -21,7 +21,7 @@ after the last test step, so it fails when
 
 Run it with the project environment's interpreter
 (`uv run --no-sync python ...`). `CARGO_TARGET_DIR` is honoured as cargo
-honours it. Only the standard library is used besides `ltseq` itself.
+honours it. Only the standard library is used besides `seqframe` itself.
 """
 
 from __future__ import annotations
@@ -34,8 +34,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE = ROOT / "py-ltseq" / "ltseq"
-LIBRARY = {"linux": "libltseq_core.so", "darwin": "libltseq_core.dylib"}
+PACKAGE = ROOT / "py-seqframe" / "seqframe"
+LIBRARY = {"linux": "libseqframe_core.so", "darwin": "libseqframe_core.dylib"}
 
 
 def same_bytes(a: Path, b: Path) -> bool:
@@ -50,21 +50,21 @@ def same_bytes(a: Path, b: Path) -> bool:
 
 
 def extensions(package: Path) -> list[Path]:
-    """The `ltseq_core` extension modules in the package directory."""
+    """The `seqframe_core` extension modules in the package directory."""
     suffixes = importlib.machinery.EXTENSION_SUFFIXES
-    return sorted(p for p in package.glob("ltseq_core.*") if any(p.name.endswith(s) for s in suffixes))
+    return sorted(p for p in package.glob("seqframe_core.*") if any(p.name.endswith(s) for s in suffixes))
 
 
 def problems(package: Path, imported: Path, extension: Path, built: Path) -> list[str]:
     """What is wrong with the imported package and its extension, if anything."""
     found = []
     if imported.parent != package:
-        found.append(f"ltseq was imported from {imported}, not from {package}")
+        found.append(f"seqframe was imported from {imported}, not from {package}")
     if extension.parent != package:
-        found.append(f"ltseq.ltseq_core was loaded from {extension}, not from {package}")
+        found.append(f"seqframe.seqframe_core was loaded from {extension}, not from {package}")
     others = [p for p in extensions(package) if p != extension]
     if others:
-        found.append(f"{package} holds other ltseq_core extensions: {', '.join(p.name for p in others)}")
+        found.append(f"{package} holds other seqframe_core extensions: {', '.join(p.name for p in others)}")
     if not built.is_file():
         found.append(f"cargo left no {built}")
     elif not same_bytes(extension, built):
@@ -86,16 +86,16 @@ def main(argv: list[str]) -> int:
         target = ROOT / target
     built = target / args.profile / library
 
-    ltseq = importlib.import_module("ltseq")
-    core = importlib.import_module("ltseq.ltseq_core")
-    if ltseq.__file__ is None or core.__file__ is None:
-        print("ltseq or ltseq.ltseq_core has no file: not the checkout's package", file=sys.stderr)
+    seqframe = importlib.import_module("seqframe")
+    core = importlib.import_module("seqframe.seqframe_core")
+    if seqframe.__file__ is None or core.__file__ is None:
+        print("seqframe or seqframe.seqframe_core has no file: not the checkout's package", file=sys.stderr)
         return 1
-    imported = Path(ltseq.__file__).resolve()
+    imported = Path(seqframe.__file__).resolve()
     extension = Path(core.__file__).resolve()
 
     print(f"interpreter: {sys.executable} (Python {sys.version.split()[0]})")
-    print(f"ltseq {ltseq.__version__}: {imported}")
+    print(f"seqframe {seqframe.__version__}: {imported}")
     print(f"extension: {extension} ({extension.stat().st_size} bytes)")
     found = problems(PACKAGE, imported, extension, built)
     for problem in found:

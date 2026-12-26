@@ -58,11 +58,11 @@ use datafusion::physical_planner::{ExtensionPlanner, PhysicalPlanner};
 use datafusion::prelude::*;
 use futures_util::StreamExt;
 
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::ops::common::JoinType;
 use crate::ops::join::prefixed_join;
 use crate::transpiler::{binary_input_types, narrow_decimals};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 
 /// `lookup()`'s join: the left join of `table` with `other` on `key ==
 /// target_key`, every column of `other` prefixed with `{alias}_`, as
@@ -73,19 +73,19 @@ use crate::LTSeqTable;
 /// It clones and joins plans that may hold deep expressions, so `lib.rs`
 /// runs it through `stack::planned` (#335).
 pub fn lookup_join_impl(
-    table: &LTSeqTable,
-    other: &LTSeqTable,
+    table: &SeqFrameTable,
+    other: &SeqFrameTable,
     key: &str,
     target_key: &str,
     alias: &str,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let (_, input_schema) = table.require_df_and_schema()?;
     let (target, target_schema) = other.require_df_and_schema()?;
     let type_of = |schema: &ArrowSchema, name: &str| {
         schema
             .field_with_name(name)
             .map(|field| field.data_type().clone())
-            .map_err(|_| LtseqError::ColumnNotFound(name.to_string()))
+            .map_err(|_| SeqFrameError::ColumnNotFound(name.to_string()))
     };
     let compared = compared_key(
         ident(target_key),
@@ -93,7 +93,7 @@ pub fn lookup_join_impl(
         &type_of(target_schema, target_key)?,
     );
     let checked = with_one_row_per_key((**target).clone(), compared, target_key);
-    let checked = LTSeqTable::from_df_with_schema(
+    let checked = SeqFrameTable::from_df_with_schema(
         Arc::clone(&other.session),
         checked,
         Arc::clone(target_schema),

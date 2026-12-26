@@ -38,7 +38,7 @@ def _break(table):
                 delattr(base, name)
 
 
-_break(LTSeq)
+_break(globals().get("SeqFrame") or globals()["LTSeq"])
 del _break
 '''
 
@@ -70,7 +70,9 @@ def make(good: Path, out: Path) -> dict[str, Path]:
     paths = {name: out / name / good.name for name in ("behaviour", "dependencies", "record", "truncated")}
     for path in paths.values():
         path.parent.mkdir(parents=True, exist_ok=True)
-    package, metadata = "ltseq/__init__.py", ".dist-info/METADATA"
+    with zipfile.ZipFile(good) as wheel:
+        package = next(n for n in wheel.namelist() if n in ("seqframe/__init__.py", "ltseq/__init__.py"))
+    metadata = ".dist-info/METADATA"
     needs = b"\nRequires-Dist: pyarrow>=999\nRequires-Dist:"
     rewrite(good, paths["behaviour"], package, lambda data: data + BEHAVIOUR)
     rewrite(good, paths["dependencies"], metadata, lambda data: data.replace(b"\nRequires-Dist:", needs, 1))

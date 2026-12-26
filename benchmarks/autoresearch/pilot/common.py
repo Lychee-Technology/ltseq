@@ -38,7 +38,7 @@ class TargetSpec:
         return self.target_workloads + self.protected_workloads
 
 
-# Thresholds. A target workload wins when its LTSeq median AND p95 both improve
+# Thresholds. A target workload wins when its SeqFrame median AND p95 both improve
 # by at least 3%; a protected workload regresses when its median OR p95 worsens
 # by 5% or more (#51). These values are defaults, not calibrated limits: see
 # "Thresholds and their limits" in docs/BENCHMARK_AUTORESEARCH.md before
@@ -192,7 +192,7 @@ def normalize_round(round_payload: dict, spec: TargetSpec) -> dict:
         round_payload.get("round_name", ""), round_payload.get("round_name", "unknown")
     )
     validation = round_payload.get("validation", {})
-    ltseq = round_payload.get("ltseq", {})
+    seqframe = round_payload.get("seqframe", {})
     duckdb = round_payload.get("duckdb", {})
     benchmark_status = round_payload.get("benchmark_status", "completed")
     validation_status = validation.get("status", "unknown")
@@ -210,11 +210,11 @@ def normalize_round(round_payload: dict, spec: TargetSpec) -> dict:
         "passed": benchmark_status == "completed" and validation_status == "pass",
         "validation_status": validation_status,
         "validation_detail": validation.get("detail"),
-        "ltseq": {
-            "median_s": ltseq.get("median_s"),
-            "p95_s": p95(ltseq.get("times", [])),
-            "times": ltseq.get("times", []),
-            "mem_delta_mb": ltseq.get("mem_delta_mb"),
+        "seqframe": {
+            "median_s": seqframe.get("median_s"),
+            "p95_s": p95(seqframe.get("times", [])),
+            "times": seqframe.get("times", []),
+            "mem_delta_mb": seqframe.get("mem_delta_mb"),
         },
         "duckdb": {
             "median_s": duckdb.get("median_s"),
@@ -303,14 +303,14 @@ def render_benchmark_result(summary: dict) -> str:
         f"- Correctness failures: `{summary.get('correctness_failures')}`",
         f"- Infra failures: `{summary.get('infra_failures')}`",
         "",
-        "| Workload | Role | LTSeq median (s) | LTSeq p95 (s) | Validation |",
+        "| Workload | Role | SeqFrame median (s) | SeqFrame p95 (s) | Validation |",
         "|----------|------|------------------|---------------|------------|",
     ]
     for workload in summary.get("workloads", []):
-        ltseq = workload.get("ltseq", {})
+        seqframe = workload.get("seqframe", {})
         lines.append(
             f"| {workload['name']} | {workload['role']} | "
-            f"{format_metric(ltseq.get('median_s'))} | {format_metric(ltseq.get('p95_s'))} | "
+            f"{format_metric(seqframe.get('median_s'))} | {format_metric(seqframe.get('p95_s'))} | "
             f"{workload.get('validation_status', 'unknown')} |"
         )
     lines.append("")
@@ -327,11 +327,11 @@ def workload_map(summary: dict) -> dict[str, dict]:
     return {workload["id"]: workload for workload in summary.get("workloads", [])}
 
 
-def ltseq_metric(workload: dict | None, metric: str) -> object:
-    """A workload's raw LTSeq timing, or None when the workload has no
-    `ltseq` object. The value is not checked; see is_positive_number."""
-    ltseq = (workload or {}).get("ltseq")
-    return ltseq.get(metric) if isinstance(ltseq, dict) else None
+def seqframe_metric(workload: dict | None, metric: str) -> object:
+    """A workload's raw SeqFrame timing, or None when the workload has no
+    `seqframe` object. The value is not checked; see is_positive_number."""
+    seqframe = (workload or {}).get("seqframe")
+    return seqframe.get(metric) if isinstance(seqframe, dict) else None
 
 
 def pct_delta(baseline: object, candidate: object) -> float | None:
@@ -361,10 +361,10 @@ def build_diff(target: str, baseline: dict, candidate: dict) -> dict:
                 "role": (cand or base or {}).get("role", "unknown"),
                 "baseline": base,
                 "candidate": cand,
-                "ltseq_median_delta_pct": pct_delta(
-                    ltseq_metric(base, "median_s"), ltseq_metric(cand, "median_s")
+                "seqframe_median_delta_pct": pct_delta(
+                    seqframe_metric(base, "median_s"), seqframe_metric(cand, "median_s")
                 ),
-                "ltseq_p95_delta_pct": pct_delta(ltseq_metric(base, "p95_s"), ltseq_metric(cand, "p95_s")),
+                "seqframe_p95_delta_pct": pct_delta(seqframe_metric(base, "p95_s"), seqframe_metric(cand, "p95_s")),
             }
         )
     return {
@@ -385,8 +385,8 @@ def render_diff(diff: dict) -> str:
     for workload in diff.get("workloads", []):
         lines.append(
             f"| {workload['name']} | {workload['role']} | "
-            f"{format_delta(workload.get('ltseq_median_delta_pct'))} | "
-            f"{format_delta(workload.get('ltseq_p95_delta_pct'))} |"
+            f"{format_delta(workload.get('seqframe_median_delta_pct'))} | "
+            f"{format_delta(workload.get('seqframe_p95_delta_pct'))} |"
         )
     lines.append("")
     return "\n".join(lines)

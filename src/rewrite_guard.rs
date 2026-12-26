@@ -174,7 +174,7 @@ pub(crate) fn fallible_node(expr: &Expr, schema: &DFSchema) -> bool {
             }
             _ => true,
         },
-        // A `Cast` is the engine's: coercion inserts it, and so does LTSeq's
+        // A `Cast` is the engine's: coercion inserts it, and so does SeqFrame's
         // lowering, to compare or combine two types. A cast the program
         // writes that can fail is an `OpaqueCast` (#260, X1, R2-F3). Where an
         // engine cast next to a literal could fail, as `µs` to `ns` can,
@@ -444,7 +444,7 @@ fn raw_atoms(expr: &Expr, schema: &DFSchema, out: &mut Demand) {
 ///
 /// The guard is kept for a separate reason: the rule inventory rates
 /// `bitwise_identities` disabled, and no remaining identity has been
-/// reviewed as value-preserving for LTSeq. No LTSeq path writes a bitwise
+/// reviewed as value-preserving for SeqFrame. No SeqFrame path writes a bitwise
 /// operator since the SQL WHERE-clause parser was removed (#348), so the
 /// guard costs nothing today and keeps a path that writes one later from
 /// meeting an unreviewed rewrite. The guarded simplifier keeps every
@@ -1353,7 +1353,7 @@ pub(crate) struct KeepDemandedKeys;
 
 impl OptimizerRule for KeepDemandedKeys {
     fn name(&self) -> &str {
-        "ltseq_keep_demanded_keys"
+        "seqframe_keep_demanded_keys"
     }
 
     fn rewrite(
@@ -1549,7 +1549,7 @@ impl ExecutionPlan for DemandBarrierExec {
     }
 }
 
-/// Keeps the order of every stable sort LTSeq plans (X5, R2-F4 of #273).
+/// Keeps the order of every stable sort SeqFrame plans (X5, R2-F4 of #273).
 ///
 /// `sort` is stable: its last key is each row's position in the input
 /// (`sort_impl`), so no two rows tie. Above it, an operator that requires an
@@ -1598,7 +1598,7 @@ impl PhysicalOptimizerRule for KeepStableSorts {
     }
 
     fn name(&self) -> &str {
-        "ltseq_keep_stable_sorts"
+        "seqframe_keep_stable_sorts"
     }
 
     fn schema_check(&self) -> bool {
@@ -1648,7 +1648,7 @@ impl PhysicalOptimizerRule for NoZeroFetchSorts {
     }
 
     fn name(&self) -> &str {
-        "ltseq_no_zero_fetch_sorts"
+        "seqframe_no_zero_fetch_sorts"
     }
 
     fn schema_check(&self) -> bool {
@@ -1879,8 +1879,10 @@ mod tests {
     /// The same table read from a Parquet file, which takes the filters a
     /// memory table does not.
     fn parquet(session: &SessionContext, name: &str, columns: &[(&str, Vec<i64>)]) -> DataFrame {
-        let dir =
-            std::env::temp_dir().join(format!("ltseq-rewrite-guard-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "seqframe-rewrite-guard-{}-{name}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.parquet");
         let batch = batch(columns);
@@ -1895,8 +1897,10 @@ mod tests {
     }
 
     fn parquet_file(name: &str, batch: &RecordBatch) -> String {
-        let dir =
-            std::env::temp_dir().join(format!("ltseq-rewrite-guard-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "seqframe-rewrite-guard-{}-{name}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.parquet");
         let file = std::fs::File::create(&path).unwrap();
@@ -2234,7 +2238,7 @@ mod tests {
     /// negation rewrites and gates XOR cancellation on nullability, so
     /// these cases are historical regressions. The guarded simplifier still
     /// keeps every bitwise operation because `bitwise_identities` stays
-    /// rated disabled (see `has_bitwise`). No LTSeq path writes one since
+    /// rated disabled (see `has_bitwise`). No SeqFrame path writes one since
     /// the SQL WHERE-clause parser was removed (#348); this test holds the
     /// guard on a DataFrame plan.
     #[test]
@@ -2426,7 +2430,7 @@ mod tests {
     }
 
     /// `head(0)` of a sort whose key can fail keeps the sort, and
-    /// `ltseq_no_zero_fetch_sorts` plans it as a whole sort under a limit
+    /// `seqframe_no_zero_fetch_sorts` plans it as a whole sort under a limit
     /// of 0 rows: DataFusion's TopK of no rows panics (R5-F1). The key is
     /// evaluated on every row, at one partition and at several, with the
     /// key computed below the sort or by the sort itself.
@@ -2963,7 +2967,7 @@ mod tests {
 
     /// X5: over an input in descending order, DataFusion turns a
     /// `first_value` ordered ascending into a `last_value` ordered
-    /// descending, which takes the other end of a run of ties. LTSeq keeps
+    /// descending, which takes the other end of a run of ties. SeqFrame keeps
     /// the aggregate it planned.
     #[test]
     fn plan_guard_optimize_aggregate_order() {
@@ -2990,7 +2994,7 @@ mod tests {
 
     /// X5: a filter over a tree of inner joins is rebuilt in the shape
     /// `eliminate_cross_join` chooses, which changes which side each join
-    /// probes. LTSeq keeps a rewrite only where every join keeps its
+    /// probes. SeqFrame keeps a rewrite only where every join keeps its
     /// inputs.
     #[test]
     fn plan_guard_eliminate_cross_join() {
@@ -3018,7 +3022,7 @@ mod tests {
 
     /// X5: `EnsureRequirements` meets a window's `ORDER BY k` over a stable
     /// sort by `(k, position)` with a sort by `k` alone, which is not
-    /// stable. `ltseq_keep_stable_sorts` keeps the sort by every key.
+    /// stable. `seqframe_keep_stable_sorts` keeps the sort by every key.
     #[test]
     fn plan_guard_ensure_requirements() {
         use datafusion::functions_window::expr_fn::lag;
@@ -3054,15 +3058,15 @@ mod tests {
         };
         let guarded = windowed(&session());
         assert!(guarded.contains("StableOrderExec"), "{guarded}");
-        assert!(guarded.contains("__ltseq_position_0@2 ASC"), "{guarded}");
+        assert!(guarded.contains("__seqframe_position_0@2 ASC"), "{guarded}");
         let coarsened = windowed(&SessionContext::new());
         assert!(
-            !coarsened.contains("__ltseq_position_0@2 ASC"),
+            !coarsened.contains("__seqframe_position_0@2 ASC"),
             "{coarsened}"
         );
     }
 
-    /// The rules LTSeq turns off by their flags leave the plans they would
+    /// The rules SeqFrame turns off by their flags leave the plans they would
     /// rewrite alone.
     #[test]
     fn plan_guard_disabled_rules() {

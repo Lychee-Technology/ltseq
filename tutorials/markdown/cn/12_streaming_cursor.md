@@ -4,7 +4,7 @@
 
 > **难度** ★★☆ · **领域** 通用 / 日志 · **前置** 案例 01
 >
-> **涉及 API**：`LTSeq.scan` / `Cursor`（迭代 / `count` / `to_pandas` / `schema` / `columns`）/ `read_csv` / `write_parquet` / `scan_parquet`
+> **涉及 API**：`SeqFrame.scan` / `Cursor`（迭代 / `count` / `to_pandas` / `schema` / `columns`）/ `read_csv` / `write_parquet` / `scan_parquet`
 
 **学习目标**
 
@@ -12,7 +12,7 @@
 - 掌握 Cursor 的三种消费方式：逐批迭代、纯计数、物化剩余
 - 理解为什么大文件场景首选 Parquet + zstd
 
-数据装不进内存时用游标分批拉取。LTSeq 的 `Cursor` 每批直接是 `pyarrow.RecordBatch`，无缝接入 Arrow 生态。
+数据装不进内存时用游标分批拉取。SeqFrame 的 `Cursor` 每批直接是 `pyarrow.RecordBatch`，无缝接入 Arrow 生态。
 
 ## 问题描述
 
@@ -48,13 +48,13 @@ print("access_log.csv 就绪")
 
 ## 第一步 · 游标：看 schema、逐批迭代、提前退出
 
-`LTSeq.scan(path)` 返回 `Cursor`，**不加载文件**；迭代时每批是一个
+`SeqFrame.scan(path)` 返回 `Cursor`，**不加载文件**；迭代时每批是一个
 `pyarrow.RecordBatch`。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-cursor = LTSeq.scan("access_log.csv")
+cursor = SeqFrame.scan("access_log.csv")
 print("columns:", cursor.columns)
 print("schema: ", cursor.schema)
 
@@ -96,11 +96,11 @@ print("前 3 批行数:", batch_sizes)
 
 ```python
 # 2) 纯计数：消费整条流，但一行都不物化成 Python 对象
-total = LTSeq.scan("access_log.csv").count()
+total = SeqFrame.scan("access_log.csv").count()
 print("总行数:", total)
 
 # 3) 部分迭代 + 物化"剩余"
-cursor = LTSeq.scan("access_log.csv")
+cursor = SeqFrame.scan("access_log.csv")
 first = next(iter(cursor))              # 只拉第一批
 rest = cursor.to_pandas()               # 从当前进度起，把剩余流物化完
 print("首批行数:", first.num_rows, "/ 剩余行数:", len(rest))
@@ -128,10 +128,10 @@ print("首批行数:", first.num_rows, "/ 剩余行数:", len(rest))
 ## 第三步 · Parquet：更小、更快、保留类型
 
 ```python
-t = LTSeq.read_csv("access_log.csv")
+t = SeqFrame.read_csv("access_log.csv")
 t.write_parquet("access_log.parquet", compression="zstd")
 
-cursor = LTSeq.scan_parquet("access_log.parquet")
+cursor = SeqFrame.scan_parquet("access_log.parquet")
 print("parquet 行数:", cursor.count())
 ```
 
@@ -149,7 +149,7 @@ print("parquet 行数:", cursor.count())
   `dt.*` 运算免 cast。秒精度的时间戳和时间读回来是毫秒，因为 Parquet 没有秒这个单位。
   CSV 的类型要从文本重新推断：ISO 格式的日期、时间戳能认出来，
   但 Decimal 会变成 float64，`2024/01/02` 这样的日期会变成字符串。
-- **预排序 + Parquet 是窗口计算的黄金组合**：`LTSeq.read_parquet(...)` 之后
+- **预排序 + Parquet 是窗口计算的黄金组合**：`SeqFrame.read_parquet(...)` 之后
   `assume_sorted("ts")` 声明顺序，跳过物理排序直接进窗口计算（游标没有
   `assume_sorted`）。声明必须属实，所以这种文件要从排好序的表写出：
   `t.sort("ts").write_parquet(...)`。在 issue #148 修复之前，像上面 `t` 这样
@@ -162,17 +162,17 @@ print("parquet 行数:", cursor.count())
 2. **提前退出是特性**：`break` 之后引擎不再往下读，释放游标即取消执行、回收
    资源——对大文件来说，"只看前 N 批"只花几批的代价，不用读完整个文件。
 3. **CSV 进、Parquet 存**：一次性转换，长期受益（体积、速度、类型）。
-4. **LTSeq 也是 Arrow 生产者**：任何 `LTSeq` 都实现了 `__arrow_c_stream__`，
+4. **SeqFrame 也是 Arrow 生产者**：任何 `SeqFrame` 都实现了 `__arrow_c_stream__`，
    `pa.table(t)`、`duckdb.sql("... FROM t")`、`pl.from_arrow(t)` 直接消费——
    流式管道的每一环都能拼 Arrow 生态的零件。
 
 ## 延伸练习
 
 - 大文件会话化：把日志按 `user_id, ts` 排好序写成 Parquet，用
-  `LTSeq.read_parquet` + `assume_sorted("user_id", "ts")` 读回，再套案例 10 的
+  `SeqFrame.read_parquet` + `assume_sorted("user_id", "ts")` 读回，再套案例 10 的
   会话三件套，组合成完整的大文件管道（游标只产出原始批次，三件套要在表上跑）。
 - 分批写库：迭代 cursor，每批 `pa.Table.from_batches([batch])` 后交给你的写入器。
-- 打开仓库 `benchmarks/README.md` 与 ClickBench 对比脚本，看看 LTSeq 与
+- 打开仓库 `benchmarks/README.md` 与 ClickBench 对比脚本，看看 SeqFrame 与
   DuckDB 在 ClickBench `hits` 数据集上的差距。
 
 ---

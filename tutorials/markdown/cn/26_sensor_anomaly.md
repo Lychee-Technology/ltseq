@@ -27,9 +27,9 @@
 为什么不设固定阈值 30？正常波动可能随季节漂移——**带应该跟着数据走**。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-temps = LTSeq.from_rows([
+temps = SeqFrame.from_rows([
     {"device": "D1", "ts": 0, "temp": 20.0},
     {"device": "D1", "ts": 1, "temp": 21.0},
     {"device": "D1", "ts": 2, "temp": 19.0},
@@ -52,7 +52,7 @@ temps = LTSeq.from_rows([
 ## 第一步 · 滚动带：mean ± 3σ
 
 `rolling(4, partition_by="device")` 在每台设备内部滑动 4 期窗口；注意
-LTSeq rolling 的**部分帧语义**——窗口不满时按实际行数算，第 0 行的 std
+SeqFrame rolling 的**部分帧语义**——窗口不满时按实际行数算，第 0 行的 std
 为 NULL（单值样本无标准差）。
 
 ```python
@@ -149,7 +149,7 @@ guard.filter(lambda r: r.device == "D1").select(
 `count_if` 数异常；NULL 行（预热期）不计入——这正是想要的口径。
 
 ```python
-from ltseq import count_if
+from seqframe import count_if
 
 summary = (
     guard

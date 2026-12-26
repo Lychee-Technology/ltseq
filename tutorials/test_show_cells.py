@@ -1,6 +1,6 @@
 """No tutorial cell ends in ``show(...);`` (#313).
 
-``LTSeq.show()`` returns ``None``, so a cell that ends in ``t.show()`` shows
+``SeqFrame.show()`` returns ``None``, so a cell that ends in ``t.show()`` shows
 the table once and needs no ``;`` to stop Jupyter rendering a return value.
 """
 

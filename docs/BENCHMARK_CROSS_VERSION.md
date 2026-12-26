@@ -1,6 +1,6 @@
 # Cross-version benchmarks
 
-`benchmarks/crossver` compares LTSeq builds with each other: a tag with a
+`benchmarks/crossver` compares SeqFrame builds with each other: a tag with a
 commit, a commit with a wheel, a build with itself (#599). It says which
 builds ran, whether their results were right, and when a ratio between them
 means something. It sets no threshold and approves nothing.
@@ -30,6 +30,12 @@ The existing commands work as before; see [BENCHMARK.md](BENCHMARK.md) and
 [`crossver/results`](../benchmarks/crossver/results/README.md).
 
 ## Which build ran
+
+A build from before the project's rename (#606), such as `v0.1.0`, is the
+distribution `ltseq` with the class `LTSeq`. The harness accepts both names and
+gives each adapter the build's own class, so the example above compares across
+the rename. The store's default path and the schema names in the JSON files keep
+`ltseq`, so that earlier builds, runs and baselines stay usable.
 
 A subject is `LABEL=commit:REV`, `tag:NAME`, `wheel:PATH` or
 `wheel-sha256:DIGEST`, and always ends as the SHA-256 of a wheel.
@@ -64,8 +70,8 @@ install, give the published wheel, not its tag.
 
 Each wheel gets an environment of its own with the dependencies locked in
 `crossver/requirements.txt`. Each measured process starts with `python -I`
-outside the checkout. Before importing `ltseq` it compares every file of the
-installed package with the wheel and looks for a second `ltseq` on
+outside the checkout. Before importing `seqframe` it compares every file of the
+installed package with the wheel and looks for a second `seqframe` on
 `sys.path`; afterwards it checks where the loaded modules, the extension
 included, came from. A difference is an environment mismatch, and nothing is
 timed.
@@ -92,7 +98,7 @@ A suite is a module in `crossver/suites` that defines `SUITE`; `api.py`
 documents the types. A workload has a **contract**, which names what its result
 means, and **adapters**, each a way to get that result from a build. A build
 runs the first adapter it supports. A contract comes with an independent
-answer, computed with numpy and pyarrow in an environment without LTSeq.
+answer, computed with numpy and pyarrow in an environment without SeqFrame.
 
 Before it chooses an adapter, every process runs the same small query, whatever
 the build, lane and workload, and waits 50 ms for the engine's threads to start.
@@ -114,7 +120,7 @@ of every run. After any edit to them, earlier runs are no longer comparable
 and baselines must be measured again.
 
 `foundation` has six workloads at 1,000,000 and 10,000 rows. They cover the
-execution shapes the harness must handle, not LTSeq's operators, which BENCH-02
+execution shapes the harness must handle, not SeqFrame's operators, which BENCH-02
 to BENCH-05 add. `public` has three workloads on public data, at 100,000 and
 3,066,766 rows.
 
@@ -185,7 +191,7 @@ when replaying a saved plan. The worker checks the assignment before import.
 | Metric | Meaning |
 |---|---|
 | `setup_s` | Opening the input and declaring its order, once per process |
-| `plan_s` | The LTSeq calls that build the query. Includes whatever a build executes at the call |
+| `plan_s` | The SeqFrame calls that build the query. Includes whatever a build executes at the call |
 | `execute_s` | Draining the Arrow C stream, or the call that returns the scalar. Includes DataFusion's own planning |
 | `wall_s` | `plan_s` + `execute_s` |
 | `cpu_s` | CPU time of all threads over the same region |

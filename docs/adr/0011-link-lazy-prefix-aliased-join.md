@@ -16,8 +16,8 @@ Foreign-key navigation and fact-to-dimension enrichment need cross-table access;
 
 - **Naming**: target columns are exposed as `{alias}_{col}`; source columns keep their names. Reference linked columns by prefix (`r.prod_price`, not `r.prod.price`).
 - **Join semantics**: all four join types (inner/left/right/full); equality-only conditions; composite keys via `&` (`|` unsupported).
-- **Transforms run on the joined plan.** Every `select`/`filter`/`derive`/`sort`/`slice`/`distinct` on a `LinkedTable` runs against the joined plan and returns a plain `LTSeq`, so rows follow the join (unmatched rows dropped/added; one-to-many fan-out visible). Chained `link()` layers on the previous join's real plan, so later conditions may reference the previous alias's columns.
-- **`to_ltseq()`** returns the lazy joined `LTSeq`; **`collect()`** executes.
+- **Transforms run on the joined plan.** Every `select`/`filter`/`derive`/`sort`/`slice`/`distinct` on a `LinkedTable` runs against the joined plan and returns a plain `SeqFrame`, so rows follow the join (unmatched rows dropped/added; one-to-many fan-out visible). Chained `link()` layers on the previous join's real plan, so later conditions may reference the previous alias's columns.
+- **`to_ltseq()`** returns the lazy joined `SeqFrame`; **`collect()`** executes.
 
 ### Evolution: what this supersedes
 
@@ -27,7 +27,7 @@ Foreign-key navigation and fact-to-dimension enrichment need cross-table access;
 
 ### Related join-surface decisions
 
-- **Two coexisting surfaces**: `link()` namespaces the *whole* target as `{alias}_col` (keeps multi-hop chains unambiguous) and offers `LinkedTable` chaining sugar; use it for enrichment. `join()` uses Polars-style **conflict-only** suffixes (`suffix="_right"`) and returns `LTSeq` directly; use it for one-off relational joins. Neither materializes until consumed.
+- **Two coexisting surfaces**: `link()` namespaces the *whole* target as `{alias}_col` (keeps multi-hop chains unambiguous) and offers `LinkedTable` chaining sugar; use it for enrichment. `join()` uses Polars-style **conflict-only** suffixes (`suffix="_right"`) and returns `SeqFrame` directly; use it for one-off relational joins. Neither materializes until consumed.
 - **Conflict strategy**: the join implementation renames right-side columns aggressively before joining, then aliases them back into the user-visible shape (`src/ops/join.rs`); correctness and predictability both depend on it. Inner/left joins coalesce the duplicate right key column; right/full joins keep both keys.
 - **Strategy matrix**: `join` (hash, default); `join(strategy="merge")` for pre-sorted inputs, which *validates* sort order and raises `SortRequiredError` otherwise; `semi_join`/`anti_join` (`WHERE EXISTS` / `NOT EXISTS`); `asof_join` (ordered/binary search, `src/ops/asof_join.rs`, API aligned with Polars `join_asof`; the right time column is deliberately kept because "an asof match is approximate, so the matched timestamp is real information"); expression-level `r.col.lookup(target, column, join_key)` resolves a single-column left join during `derive()` (`lookup.py`), giving join-like enrichment without a user-level join step.
 
@@ -42,6 +42,6 @@ Foreign-key navigation and fact-to-dimension enrichment need cross-table access;
 - `docs/LINKING_GUIDE.md`: entire document (incl. "link() vs join()", the removed shortcut)
 - `docs/DESIGN_SUMMARY.md`: §4.1, §4.2
 - `docs/USER_MODEL.md`: Linking vs Joining
-- `docs/api.md`: `LTSeq.link`, `LTSeq.join`, `asof_join`, Join Strategy Summary
+- `docs/api.md`: `SeqFrame.link`, `SeqFrame.join`, `asof_join`, Join Strategy Summary
 - `docs/MODULE_GUIDE.md`: `src/ops/join.rs`, `lookup.py`
 - `CLAUDE.md`, `README.md`: outdated "pointer-based" wording (see Evolution)

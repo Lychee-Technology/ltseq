@@ -25,7 +25,7 @@ access to GitHub's run data. The OD-L3 review was added after review round
 1 of the pull request, from GitHub's public API (issue #328 and the Release
 workflow's runs, read on 2026-12-09). The results of the new graph's runs
 were added after review round 2, from the operator's record of them on #443
-([comment](https://github.com/Lychee-Technology/ltseq/issues/443#issuecomment-7543169381)).
+([comment](https://github.com/seqframe/seqframe/issues/443#issuecomment-7543169381)).
 
 ## The barrier
 
@@ -112,10 +112,10 @@ with group 6, whose late-November macOS queue was longer:
 
 | Graph | Run | Head | Wall | First test result | All Linux tests done |
 | --- | --- | --- | --- | --- | --- |
-| new | [48224908459](https://github.com/Lychee-Technology/ltseq/actions/runs/48224908459) | `740a2722772f` | 158.2 min | 25.6 min | 47.9 min |
-| new | [48225588980](https://github.com/Lychee-Technology/ltseq/actions/runs/48225588980) | `8d8d50d2912e` | 164.0 min | 28.6 min | 45.0 min |
-| old | [48154968604](https://github.com/Lychee-Technology/ltseq/actions/runs/48154968604) | `8964c82da820` | 143.2 min | 97.9 min | 104.1 min |
-| old | [48198568715](https://github.com/Lychee-Technology/ltseq/actions/runs/48198568715) | `137bfa25cb0c` | 149.9 min | 112.5 min | 118.2 min |
+| new | [48224908459](https://github.com/seqframe/seqframe/actions/runs/48224908459) | `740a2722772f` | 158.2 min | 25.6 min | 47.9 min |
+| new | [48225588980](https://github.com/seqframe/seqframe/actions/runs/48225588980) | `8d8d50d2912e` | 164.0 min | 28.6 min | 45.0 min |
+| old | [48154968604](https://github.com/seqframe/seqframe/actions/runs/48154968604) | `8964c82da820` | 143.2 min | 97.9 min | 104.1 min |
+| old | [48198568715](https://github.com/seqframe/seqframe/actions/runs/48198568715) | `137bfa25cb0c` | 149.9 min | 112.5 min | 118.2 min |
 
 - **The barrier is gone.** The first test result arrives after 26–29 min
   instead of 98–113, and every Linux result after 45–48 min instead of
@@ -152,7 +152,7 @@ committed.
   (`docs/CI_CHANGE_AWARE.md`), so nothing gates on the old names, but a
   comparison with #434's baseline has to map one set onto the other.
 - **A failing abi3 job does not fail the run.** A throwaway manual run,
-  [48231891578](https://github.com/Lychee-Technology/ltseq/actions/runs/48231891578)
+  [48231891578](https://github.com/seqframe/seqframe/actions/runs/48231891578)
   (`087f44bca6f5`, a branch since deleted), ran these workflows on the two
   Linux platforms only, with the suite cut to `test_core_api.py`, and with
   `exit 1` forced into `abi3 ubuntu-24.04 / test (3.13)` and `abi3
@@ -160,7 +160,7 @@ committed.
   showed as failed, and every `cp` job passed. So `continue-on-error`
   inside the called workflow keeps the run green, as on the old graph,
   where in run
-  [46379139300](https://github.com/Lychee-Technology/ltseq/actions/runs/46379139300)
+  [46379139300](https://github.com/seqframe/seqframe/actions/runs/46379139300)
   (attempt 2) `test (abi3, macos-15, 3.14)` failed and the run concluded
   `success`. Those failures were forced; a real failure in a full run's
   suite has not been seen on the new graph.
@@ -212,7 +212,7 @@ proposal.
   (`docs/CI_BASELINE.md`), is one machine and does not split it. #444
   later measured the profile itself on one 8-CPU machine
   (`benchmarks/release_profiles/REPORT.md`): a rebuild that recompiles
-  only `ltseq_core` took 574 s on one thread, against 761–815 s for a
+  only `seqframe_core` took 574 s on one thread, against 761–815 s for a
   cold build, so cached dependencies would have saved at most about a
   quarter of a build there.
 - **The container makes it harder.** The Linux wheels build inside the
@@ -242,7 +242,7 @@ This section records the OD-L3 evidence: the runs, their attempts, which
 jobs passed, whether the heartbeat tests ran, and what the evidence cannot
 show. It does not judge whether OD-L3's criterion is met. That judgment,
 and the switch itself, belong to #476 (PR #479) and the owner
-([owner decision on #443, 2026-12-09](https://github.com/Lychee-Technology/ltseq/issues/443#issuecomment-7544307641)).
+([owner decision on #443, 2026-12-09](https://github.com/seqframe/seqframe/issues/443#issuecomment-7544307641)).
 
 **The criterion.** #328 (owner decision OD-L3, 2026-10-21) allows one
 abi3 wheel per target only if, on every target, the `abi3-py313` wheel
@@ -252,9 +252,9 @@ recorded on #328. Otherwise the release ships cp313 and cp314 wheels per
 target and says nothing about abi3.
 
 **The recorded result.** The one result recorded on #328
-([comment of 2026-11-30](https://github.com/Lychee-Technology/ltseq/issues/328#issuecomment-7270810305))
+([comment of 2026-11-30](https://github.com/seqframe/seqframe/issues/328#issuecomment-7270810305))
 is run
-[46351668780](https://github.com/Lychee-Technology/ltseq/actions/runs/46351668780)
+[46351668780](https://github.com/seqframe/seqframe/actions/runs/46351668780)
 at `62ce6b1f3c2f`: "not verified", and the release stays per-version. The
 abi3 wheels built on all four targets, and the install and the Quickstart
 passed in all eight abi3 test jobs, but the suite failed in five of eight:
@@ -310,14 +310,14 @@ column counts all twelve; every failed job the table names is a test job.
 Run 48139293882 (`f1cc78d38c2e`) was cancelled during its macOS arm64
 wheel builds and is left out. The heartbeat skip is the only unconditional
 skip in any listed head's suite: `git grep -nE 'mark\.skip\(|mark\.xfail\('
-<head> -- py-ltseq/tests` finds nothing else that runs (the `xfail` in
+<head> -- py-seqframe/tests` finds nothing else that runs (the `xfail` in
 `test_pytest_shard.py` is in a sample suite that test writes out). The
 other skips are `skipif` and `importorskip`, which depend on the platform
 or on installed packages, not on the kind of wheel.
 
 **Run 46544448413, from its job logs.** The operator read this run's job
 logs
-([comment on #443](https://github.com/Lychee-Technology/ltseq/issues/443#issuecomment-7544307641)).
+([comment on #443](https://github.com/seqframe/seqframe/issues/443#issuecomment-7544307641)).
 It has three attempts, and attempts 2 and 3 re-ran only failed jobs.
 The counts are of `test_gil_release.py`'s 19 tests, the 18 heartbeat
 tests and one other, in each abi3 test job. The comment says three of
@@ -364,7 +364,7 @@ both kinds.
   were not read for this page, so it cannot tell an abi3 regression from a
   flaky test both kinds share in them. The operator's reading of the logs,
   recorded on #328
-  ([comment](https://github.com/Lychee-Technology/ltseq/issues/328#issuecomment-7542447171)),
+  ([comment](https://github.com/seqframe/seqframe/issues/328#issuecomment-7542447171)),
   names a heartbeat test as every failure since 2026-11-30, with `cp`
   failing as often as abi3; the job results agree with it.
 - The eight runs whose heads skip the heartbeat tests all passed. They
@@ -389,13 +389,13 @@ change to the `kind` list and to what a tag publishes.
 **The switch (#476).** What #476 added to the record above:
 
 - **The run.** Manual Release run
-  [48252051265](https://github.com/Lychee-Technology/ltseq/actions/runs/48252051265)
+  [48252051265](https://github.com/seqframe/seqframe/actions/runs/48252051265)
   at `a0dcce4`, #476's first commit plus #478's fix, built one `cp313-abi3`
   wheel per target and passed all 12 test jobs: four targets on 3.13, 3.14
   and 3.15. On 3.15, 25,568 tests passed on Linux and 25,562 on macOS,
   with the 18 heartbeat tests deselected. The result and its links are
   recorded on #328
-  ([comment](https://github.com/Lychee-Technology/ltseq/issues/328#issuecomment-7560116334)),
+  ([comment](https://github.com/seqframe/seqframe/issues/328#issuecomment-7560116334)),
   as OD-L3 asks.
 
 - **GIL release.** The heartbeat tests stay skipped until #460 lands a
@@ -404,7 +404,7 @@ change to the `kind` list and to what a tag publishes.
   once it lands. Until then the evidence is run 46544448413, in which every
   abi3 test job passed all 19 heartbeat tests in some attempt, three of
   twelve only on a re-run after a timing floor that `cp` missed too
-  ([record on #443](https://github.com/Lychee-Technology/ltseq/issues/443#issuecomment-7544307641)).
+  ([record on #443](https://github.com/seqframe/seqframe/issues/443#issuecomment-7544307641)).
 - **Performance.** The release wheels of run 48224908459 were compared on
   Linux x86-64 (8 CPUs), cp313/cp314 against cp313-abi3, CPython 3.13.18
   and 3.14.10, 15 interleaved rounds. abi3/cp ratios of medians:
@@ -417,7 +417,7 @@ change to the `kind` list and to what a tag publishes.
   An A/A split of each configuration's rounds varied by 0.84–1.21 per
   `bench_core.py` case, so no difference is detectable: below about 2% at
   the boundary, below the machine's noise for whole operations
-  ([#476 comment](https://github.com/Lychee-Technology/ltseq/issues/476#issuecomment-7543221123)).
+  ([#476 comment](https://github.com/seqframe/seqframe/issues/476#issuecomment-7543221123)).
   macOS and arm64 were not measured.
 - **Python 3.15.** The abi3 wheel installs on every later CPython, so the
   test matrix adds 3.15, the newest version with pyarrow and test

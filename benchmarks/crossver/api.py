@@ -3,15 +3,15 @@
 A suite module defines ``SUITE``. The harness copies it, with this module,
 out of the checkout, and loads it in two kinds of process:
 
-- the worker, in an environment that holds the LTSeq build being measured,
+- the worker, in an environment that holds the SeqFrame build being measured,
   runs ``Adapter.setup`` and ``Adapter.plan``;
-- the reference, in an environment without LTSeq, runs ``Dataset.generate``
+- the reference, in an environment without SeqFrame, runs ``Dataset.generate``
   and ``Workload.expected``.
 
 The controller reads the declarations and runs none of these functions.
 
 So a suite module imports only the standard library at its top level, reaches
-LTSeq through the ``ltseq`` module its adapters are given, and imports numpy
+SeqFrame through the package its adapters are given, and imports numpy
 and pyarrow inside its functions.
 """
 
@@ -33,6 +33,17 @@ SCALAR = "scalar"
 # to 8.1e-13, and leaving out any one nonzero row moves it by more than 1e-11.
 # Neither is a proof: the bound for one long naive sum is about 1e-10.
 SUM_TOLERANCE = 1e-11
+
+
+# The table class of a build, by the build's package. The project was called
+# LTSeq until #606, so a build of an earlier revision, v0.1.0 included, is the
+# distribution ``ltseq``; import name and distribution are the same in both.
+PACKAGES = {"seqframe": "SeqFrame", "ltseq": "LTSeq"}
+
+
+def table_class(package: Any) -> Any:
+    """The table class of an imported build, whichever name the project had then."""
+    return getattr(package, PACKAGES[package.__name__])
 
 
 @dataclass(frozen=True)
@@ -86,10 +97,10 @@ class Adapter:
 
     ``contract`` names what the result means. Two adapters with one contract
     are interchangeable: their timings may be compared. ``requires`` lists the
-    ``LTSeq`` attributes the adapter uses, and ``probe`` tries what a name
+    table class's attributes the adapter uses, and ``probe`` tries what a name
     cannot show; a build that lacks either does not support the adapter.
 
-    ``setup(ltseq, path)`` opens the input and is timed on its own.
+    ``setup(package, path)`` opens the input and is timed on its own.
     ``plan(state)`` is the start of a trial. With ``STREAM`` it returns the
     table the harness drains through the Arrow C stream; with ``SCALAR`` it
     returns a function whose call executes the query and returns an integer.
@@ -114,7 +125,7 @@ class Workload:
     one of any contract, which is what a user of that build would write.
 
     ``expected`` maps a contract to the independent answer, computed from the
-    dataset's rows without LTSeq. A contract that defines no single answer has
+    dataset's rows without SeqFrame. A contract that defines no single answer has
     no entry; its results are reported as unverified and never compared.
     ``ordered`` says whether the row order is part of the contract.
     ``float_rel_tol`` is set only where a float result depends on the order of

@@ -33,9 +33,9 @@ R4 是反方向的陷阱：[11,13) 与上一段 [9,10) 不相接，却与 [8,12)
 两条。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-rooms = LTSeq.from_rows([
+rooms = SeqFrame.from_rows([
     {"room": "R1", "start": 9, "end": 11},
     {"room": "R1", "start": 10, "end": 12},
     {"room": "R1", "start": 13, "end": 15},
@@ -102,7 +102,7 @@ step2.show()
 三件套再次登场。
 
 ```python
-from ltseq import if_else
+from seqframe import if_else
 
 step3 = step2.derive(
     new_block=lambda r: if_else(

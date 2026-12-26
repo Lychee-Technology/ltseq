@@ -23,9 +23,9 @@
 分母是**组级**的，分子是**行级**的，两级数据要在一行里会合。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-months = LTSeq.from_rows([
+months = SeqFrame.from_rows([
     {"year": 2023, "month": "2023-01", "sales": 30},
     {"year": 2023, "month": "2023-02", "sales": 40},
     {"year": 2023, "month": "2023-03", "sales": 50},
@@ -35,7 +35,7 @@ months = LTSeq.from_rows([
     {"year": 2024, "month": "2024-04", "sales": 40},
 ])
 
-fees = LTSeq.from_rows([
+fees = SeqFrame.from_rows([
     {"year": 2023, "fee": 12},
     {"year": 2024, "fee": 24},
 ])
@@ -142,7 +142,7 @@ enriched.show()
 **解析**
 
 - `12 / 120 * 30`：整数 `/` 整数是真除法，得 `0.1`，所以 share 为 `3`。
-  采用 SQL 截断除法的引擎（issue #218 之前的 LTSeq 也是）在这里得到 `0`，
+  采用 SQL 截断除法的引擎（issue #218 之前的 SeqFrame 也是）在这里得到 `0`，
   全表 share 都会变成 0。
 - 验算：每组的 share 之和应恰好等于该组 fee（3+4+5=12 ✔；4+6+6+8=24 ✔）。
   分摊类计算务必做"守恒校验"，这是它与普通派生列的区别。
@@ -151,7 +151,7 @@ enriched.show()
 ## 第三步 · 路线二：分组广播（只 join 一次）
 
 `group_sorted` + `NestedTable.derive` 把**组级计算结果广播到组内每一行**——
-SQL 窗口函数 `sum() OVER (PARTITION BY year)` 的 LTSeq 形态。外部的 fee 先
+SQL 窗口函数 `sum() OVER (PARTITION BY year)` 的 SeqFrame 形态。外部的 fee 先
 join 进来，年合计则由广播直接产生。
 
 ```python

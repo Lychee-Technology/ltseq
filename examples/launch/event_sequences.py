@@ -9,7 +9,7 @@ the pandas and SQL equivalents.
 
 import random
 
-from ltseq import LTSeq, if_else
+from seqframe import SeqFrame, if_else
 
 GAP = 1800  # seconds without an event that end a session
 
@@ -40,7 +40,7 @@ def make_events(n_users=200, seed=3):
     }
 
 
-def sessions(events: LTSeq) -> LTSeq:
+def sessions(events: SeqFrame) -> SeqFrame:
     """One row per session, in (user, start) order."""
     return (
         events.sort("user", "ts")
@@ -70,22 +70,22 @@ FUNNEL = (
 )
 
 
-def funnel_starts(events: LTSeq) -> LTSeq:
+def funnel_starts(events: SeqFrame) -> SeqFrame:
     """The view row of each view -> cart -> order run, in (user, ts) order."""
     return events.sort("user", "ts").search_pattern(*FUNNEL, partition_by="user")
 
 
-def funnel_count(events: LTSeq) -> int:
+def funnel_count(events: SeqFrame) -> int:
     return events.sort("user", "ts").search_pattern_count(*FUNNEL, partition_by="user")
 
 
-def first_long_session(sess: LTSeq, min_events=20) -> LTSeq:
+def first_long_session(sess: SeqFrame, min_events=20) -> SeqFrame:
     """The first session, in (user, start) order, with at least min_events."""
     return sess.sort("user", "start").search_first(lambda r: r.events >= min_events)
 
 
 if __name__ == "__main__":
-    events = LTSeq.from_dict(make_events())
+    events = SeqFrame.from_dict(make_events())
     sess = sessions(events)
     print("events:", events.count(), " sessions:", sess.count())
     sess.show(5)

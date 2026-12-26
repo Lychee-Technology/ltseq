@@ -41,7 +41,7 @@ the functions here (#319):
 - Every code cell with source must run, and none may raise: a
   ``skip-execution`` or ``raises-exception`` tag does not excuse a cell.
 
-The functions take plain notebook JSON (dicts) and run without the LTSeq
+The functions take plain notebook JSON (dicts) and run without the SeqFrame
 extension or a kernel; ``test_notebook_check.py`` tests them.
 """
 

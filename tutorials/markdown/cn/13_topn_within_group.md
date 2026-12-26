@@ -22,9 +22,9 @@
 3. 每个证券成交额最大的三笔**金额**（只要数值，不要整行）。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-trades = LTSeq.from_rows([
+trades = SeqFrame.from_rows([
     {"symbol": "T1", "amount": 310.0},
     {"symbol": "T1", "amount": 120.0},
     {"symbol": "T1", "amount": 240.0},
@@ -64,7 +64,7 @@ trades.show(11)
 
 ## 第一步 · 全局 TopN：排序 + 切片
 
-SQL 的 `ORDER BY amount DESC LIMIT 3` 字面意思是"全表排序后取前三"。LTSeq 里
+SQL 的 `ORDER BY amount DESC LIMIT 3` 字面意思是"全表排序后取前三"。SeqFrame 里
 对应 `sort(desc=True)` + `slice(offset, length)`——这是最直白的写法。
 
 ```python
@@ -100,7 +100,7 @@ global_top3.show()
 让每个证券内部独立排名，`descending=True` 按成交额从大到小。
 
 ```python
-from ltseq import rank
+from seqframe import rank
 
 ranked = trades.derive(
     rk=lambda r: rank().over(
@@ -147,7 +147,7 @@ top3.show()
 
 ## 第三步 · 只要数值不要行：top_k 聚合
 
-很多报表只要"每证券最大的三笔金额"，不需要整行。LTSeq 在聚合上下文提供
+很多报表只要"每证券最大的三笔金额"，不需要整行。SeqFrame 在聚合上下文提供
 `g.col.top_k(k)`——返回前 k 大值拼接的字符串。
 
 ```python

@@ -18,14 +18,14 @@
 //! - `{"type": "GroupQuantifier", "quant": "all|any|none", "pred": <row-dialect dict>}`
 
 use crate::error::PyExprError;
-use crate::error::{transpile_error, LtseqError};
+use crate::error::{transpile_error, SeqFrameError};
 use crate::ops::common::{column, free_names, select_windowed};
 use crate::ops::grouping::GroupColumns;
 use crate::stack::MAX_EXPR_DEPTH;
 use crate::transpiler::window_native::aggregate_to_window;
 use crate::transpiler::{min_max, Resolver};
 use crate::types::{dict_to_py_expr, dict_to_py_expr_within, PyExpr};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::datatypes::Schema as ArrowSchema;
 use datafusion::common::Column;
 use datafusion::functions_aggregate::expr_fn as agg_fn;
@@ -204,21 +204,23 @@ fn walk_group<'py>(
 fn read_group_node<'py>(dict: &Bound<'py, PyDict>, levels: usize) -> PyResult<GroupRead<'py>> {
     let node_type: String = dict
         .get_item("type")?
-        .ok_or_else(|| LtseqError::Validation("Group expression missing 'type'".into()))?
+        .ok_or_else(|| SeqFrameError::Validation("Group expression missing 'type'".into()))?
         .extract()
-        .map_err(|_| LtseqError::TypeMismatch("Group expression 'type' must be string".into()))?;
+        .map_err(|_| {
+            SeqFrameError::TypeMismatch("Group expression 'type' must be string".into())
+        })?;
 
     let get_str = |key: &str| -> PyResult<String> {
         dict.get_item(key)?
             .ok_or_else(|| {
-                PyErr::from(LtseqError::Validation(format!(
+                PyErr::from(SeqFrameError::Validation(format!(
                     "Group node '{}' missing '{}'",
                     node_type, key
                 )))
             })?
             .extract()
             .map_err(|_| {
-                PyErr::from(LtseqError::TypeMismatch(format!(
+                PyErr::from(SeqFrameError::TypeMismatch(format!(
                     "Group node field '{}' must be string",
                     key
                 )))
@@ -228,14 +230,14 @@ fn read_group_node<'py>(dict: &Bound<'py, PyDict>, levels: usize) -> PyResult<Gr
     let get_dict = |key: &str| -> PyResult<Bound<'_, PyDict>> {
         dict.get_item(key)?
             .ok_or_else(|| {
-                PyErr::from(LtseqError::Validation(format!(
+                PyErr::from(SeqFrameError::Validation(format!(
                     "Group node '{}' missing '{}'",
                     node_type, key
                 )))
             })?
             .cast_into::<PyDict>()
             .map_err(|_| {
-                PyErr::from(LtseqError::TypeMismatch(format!(
+                PyErr::from(SeqFrameError::TypeMismatch(format!(
                     "Group node field '{}' must be dict",
                     key
                 )))
@@ -254,7 +256,7 @@ fn read_group_node<'py>(dict: &Bound<'py, PyDict>, levels: usize) -> PyResult<Gr
                 "first" => RowPick::First,
                 "last" => RowPick::Last,
                 other => {
-                    return Err(LtseqError::Validation(format!(
+                    return Err(SeqFrameError::Validation(format!(
                         "GroupRowColumn 'row' must be first|last, got '{}'",
                         other
                     ))
@@ -269,7 +271,7 @@ fn read_group_node<'py>(dict: &Bound<'py, PyDict>, levels: usize) -> PyResult<Gr
                 "any" => Quant::Any,
                 "none" => Quant::None_,
                 other => {
-                    return Err(LtseqError::Validation(format!(
+                    return Err(SeqFrameError::Validation(format!(
                         "GroupQuantifier 'quant' must be all|any|none, got '{}'",
                         other
                     ))
@@ -295,7 +297,7 @@ fn read_group_node<'py>(dict: &Bound<'py, PyDict>, levels: usize) -> PyResult<Gr
         // Row-dialect literal: let the existing parser handle value/dtype.
         "Literal" => GroupNode::Literal(dict_to_py_expr(dict)?),
         other => {
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "Unknown group expression type: '{}'",
                 other
             ))
@@ -329,10 +331,10 @@ fn group_node_to_expr(
     node: GroupNode,
     schema: &ArrowSchema,
     names: &GroupColumns,
-) -> Result<Expr, LtseqError> {
-    let rx = Resolver::new(schema).map_err(LtseqError::Transpile)?;
+) -> Result<Expr, SeqFrameError> {
+    let rx = Resolver::new(schema).map_err(SeqFrameError::Transpile)?;
     rx.resolve(lower_group_node(node, &rx, names)?)
-        .map_err(LtseqError::Transpile)
+        .map_err(SeqFrameError::Transpile)
 }
 
 /// Lower one group-dialect node, through `Resolver::lowering`.
@@ -340,7 +342,7 @@ fn lower_group_node(
     node: GroupNode,
     rx: &Resolver<'_>,
     names: &GroupColumns,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     crate::stack::guarded(|| rx.lowering(|| lower_group_node_once(node, rx, names)))
 }
 
@@ -348,7 +350,7 @@ fn lower_group_node_once(
     node: GroupNode,
     rx: &Resolver<'_>,
     names: &GroupColumns,
-) -> Result<Expr, LtseqError> {
+) -> Result<Expr, SeqFrameError> {
     match node {
         GroupNode::Count => aggregate_to_window(
             agg_fn::count(lit(1i64)),
@@ -468,7 +470,7 @@ pub(crate) fn original_order(names: &GroupColumns) -> Vec<datafusion::logical_ex
 fn require_grouping_columns(schema: &ArrowSchema, names: &GroupColumns) -> PyResult<()> {
     for required in [&names.id, &names.rn] {
         if schema.field_with_name(required).is_err() {
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "Group-window operations require '{}' from flatten(); \
                  call this on a flattened NestedTable",
                 required
@@ -483,10 +485,10 @@ fn require_grouping_columns(schema: &ArrowSchema, names: &GroupColumns) -> PyRes
 /// projection. Output = original columns (internals stripped, including
 /// `__group_count__`, which the legacy SQL path leaked) + derived columns.
 pub fn derive_group_window_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     derived: &Bound<'_, PyDict>,
     names: &GroupColumns,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     let (df, schema) = table.require_df_and_schema()?;
     require_grouping_columns(schema, names)?;
     // A later failure drops the expressions already parsed on a guarded stack.
@@ -494,10 +496,10 @@ pub fn derive_group_window_impl(
     for (col_name, expr_item) in derived.iter() {
         let name: String = col_name
             .extract()
-            .map_err(|_| LtseqError::TypeMismatch("Column name must be string".into()))?;
+            .map_err(|_| SeqFrameError::TypeMismatch("Column name must be string".into()))?;
         let expr_dict = expr_item
             .cast::<PyDict>()
-            .map_err(|_| LtseqError::TypeMismatch("Group expression must be dict".into()))?;
+            .map_err(|_| SeqFrameError::TypeMismatch("Group expression must be dict".into()))?;
         nodes.push((name, dict_to_group_node(expr_dict)?));
     }
     let nodes = nodes.into_inner();
@@ -506,12 +508,12 @@ pub fn derive_group_window_impl(
 
 /// [`derive_group_window_impl`] once its expressions are deserialized.
 fn derive_group_window_parsed(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     df: &Arc<DataFrame>,
     schema: &ArrowSchema,
     nodes: Vec<(String, GroupNode)>,
     names: &GroupColumns,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     // Stage A keeps every current column (the internals are needed to restore
     // row order afterwards) and appends the derived window columns.
     let mut stage_a: Vec<Expr> = schema
@@ -537,11 +539,11 @@ fn derive_group_window_parsed(
     let result_df = select_windowed((**df).clone(), stage_a)
         .and_then(|df| df.sort(original_order(names)))
         .and_then(|df| df.select(final_exprs))
-        .map_err(|e| LtseqError::Runtime(format!("Group derive failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Group derive failed: {}", e)))?;
 
     // Row order is preserved by the projection, so the declared sort survives;
     // the sort by group and row number delivers it at the root.
-    Ok(LTSeqTable::from_df(
+    Ok(SeqFrameTable::from_df(
         Arc::clone(&table.session),
         result_df,
         table.sort_specs.clone(),
@@ -557,10 +559,10 @@ fn derive_group_window_parsed(
 /// Stage B: filter on it
 /// Stage C: project the original columns (drops the hidden + internal cols)
 pub fn filter_group_window_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     predicate: &Bound<'_, PyDict>,
     names: &GroupColumns,
-) -> PyResult<LTSeqTable> {
+) -> PyResult<SeqFrameTable> {
     let (df, schema) = table.require_df_and_schema()?;
     require_grouping_columns(schema, names)?;
 
@@ -570,12 +572,12 @@ pub fn filter_group_window_impl(
 
 /// [`filter_group_window_impl`] once its predicate is deserialized.
 fn filter_group_window_parsed(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     df: &Arc<DataFrame>,
     schema: &ArrowSchema,
     node: GroupNode,
     names: &GroupColumns,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let pred_expr = group_node_to_expr(node, schema, names)?;
     let [flag] = free_names(["__group_filter__"], schema, &[]);
 
@@ -592,9 +594,9 @@ fn filter_group_window_parsed(
         .and_then(|df| df.filter(column(&flag)))
         .and_then(|df| df.sort(original_order(names)))
         .and_then(|df| df.select(original_column_exprs(schema, names)))
-        .map_err(|e| LtseqError::Runtime(format!("Group filter failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Group filter failed: {}", e)))?;
 
-    Ok(LTSeqTable::from_df(
+    Ok(SeqFrameTable::from_df(
         Arc::clone(&table.session),
         result_df,
         table.sort_specs.clone(),

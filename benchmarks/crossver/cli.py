@@ -1,11 +1,11 @@
-"""Cross-version benchmarks of LTSeq builds (#599). Needs git and uv, and cargo to build a revision.
+"""Cross-version benchmarks of SeqFrame builds (#599). Needs git and uv, and cargo to build a revision.
 
     python benchmarks/crossver/cli.py run --subject old=tag:v0.1.0 --subject new=commit:HEAD --out DIR
     python benchmarks/crossver/cli.py compare DIR/run.json --base old --candidate new
     python benchmarks/crossver/cli.py baseline save NAME DIR/run.json --subject old --reason "first"
     python benchmarks/crossver/cli.py export DIR/run.json
 
-The controller uses the standard library only and never imports ``ltseq``.
+The controller uses the standard library only and never imports a build.
 docs/BENCHMARK_CROSS_VERSION.md describes the method, the statuses and how
 to choose and replace a baseline.
 

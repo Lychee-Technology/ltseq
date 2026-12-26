@@ -1,4 +1,4 @@
-//! As-of Join operations for LTSeqTable
+//! As-of Join operations for SeqFrameTable
 //!
 //! Time-series join matching each left row with nearest right row based on time/key column.
 //!
@@ -18,9 +18,9 @@
 //! a float one is compared by exact value, so neither is rounded.
 
 use crate::engine::RUNTIME;
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::ops::common::{equal_floats_as_one, right_rename_map};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::array;
 use datafusion::arrow::array::{
     Array, ArrayRef, ArrowPrimitiveType, AsArray, Float64Array, Int64Array, PrimitiveArray,
@@ -59,7 +59,7 @@ fn for_each_group_key(
     by_indices: &[usize],
     chunk_rows: usize,
     mut f: impl FnMut(usize, Option<&[u8]>),
-) -> Result<(), LtseqError> {
+) -> Result<(), SeqFrameError> {
     for start in (0..batch.num_rows()).step_by(chunk_rows) {
         let len = chunk_rows.min(batch.num_rows() - start);
         let cols: Vec<ArrayRef> = by_indices
@@ -73,7 +73,7 @@ fn for_each_group_key(
         });
         let keys = converter
             .convert_columns(&cols)
-            .map_err(|e| LtseqError::Runtime(format!("Failed to encode by= keys: {}", e)))?;
+            .map_err(|e| SeqFrameError::Runtime(format!("Failed to encode by= keys: {}", e)))?;
         for (i, key) in keys.iter().enumerate() {
             let valid = nulls.as_ref().is_none_or(|n| n.is_valid(i));
             f(start + i, valid.then(|| key.data()));
@@ -87,7 +87,7 @@ fn by_col_indices(
     schema: &ArrowSchema,
     by_cols: &[String],
     side: &str,
-) -> Result<Vec<usize>, LtseqError> {
+) -> Result<Vec<usize>, SeqFrameError> {
     by_cols
         .iter()
         .map(|name| {
@@ -96,7 +96,7 @@ fn by_col_indices(
                 .iter()
                 .position(|f| f.name() == name)
                 .ok_or_else(|| {
-                    LtseqError::Validation(format!(
+                    SeqFrameError::Validation(format!(
                         "by= column '{}' not found in {} table",
                         name, side
                     ))
@@ -132,10 +132,10 @@ pub struct AsofJoinOptions<'a> {
 /// Runs with the GIL released (`lib.rs::asof_join` wraps it in `gil::detached`):
 /// both collects and the binary-search matching take only plain Rust values.
 pub fn asof_join_impl(
-    table: &LTSeqTable,
-    other: &LTSeqTable,
+    table: &SeqFrameTable,
+    other: &SeqFrameTable,
     options: AsofJoinOptions<'_>,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let AsofJoinOptions {
         left_time_col,
         right_time_col,
@@ -153,7 +153,7 @@ pub fn asof_join_impl(
     match direction {
         "backward" | "forward" | "nearest" => {}
         _ => {
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "Invalid direction '{}'. Must be 'backward', 'forward', or 'nearest'",
                 direction
             )))
@@ -169,8 +169,8 @@ pub fn asof_join_impl(
         left_ordered.collect(),
         right_ordered.collect(),
     ));
-    let left_batches = left_result.map_err(LtseqError::collect)?;
-    let right_batches = right_result.map_err(LtseqError::collect)?;
+    let left_batches = left_result.map_err(SeqFrameError::collect)?;
+    let right_batches = right_result.map_err(SeqFrameError::collect)?;
 
     // 4. Get actual schemas from batches
     let left_schema = left_batches
@@ -189,7 +189,7 @@ pub fn asof_join_impl(
         .iter()
         .position(|f| f.name() == left_time_col)
         .ok_or_else(|| {
-            LtseqError::Validation(format!(
+            SeqFrameError::Validation(format!(
                 "Time column '{}' not found in left table. Available: {:?}",
                 left_time_col,
                 left_schema
@@ -205,7 +205,7 @@ pub fn asof_join_impl(
         .iter()
         .position(|f| f.name() == right_time_col)
         .ok_or_else(|| {
-            LtseqError::Validation(format!(
+            SeqFrameError::Validation(format!(
                 "Time column '{}' not found in right table. Available: {:?}",
                 right_time_col,
                 right_schema
@@ -228,7 +228,7 @@ pub fn asof_join_impl(
         None
     } else {
         if left_by_cols.len() != right_by_cols.len() {
-            return Err(LtseqError::Validation(
+            return Err(SeqFrameError::Validation(
                 "asof_join by= must name the same number of columns on both sides".into(),
             ));
         }
@@ -241,7 +241,7 @@ pub fn asof_join_impl(
             .map(|&i| SortField::new(right_schema.field(i).data_type().clone()))
             .collect();
         let converter = RowConverter::new(sort_fields)
-            .map_err(|e| LtseqError::Runtime(format!("Failed to build by= encoder: {}", e)))?;
+            .map_err(|e| SeqFrameError::Runtime(format!("Failed to build by= encoder: {}", e)))?;
 
         Some(ByKeys {
             converter,
@@ -303,8 +303,10 @@ pub fn asof_join_impl(
 
         for col_idx in 0..right_schema.fields().len() {
             let col = right_batch.column(col_idx);
-            let result = datafusion::arrow::compute::take(col, &indices_array, None)
-                .map_err(|e| LtseqError::Runtime(format!("Failed to take right values: {}", e)))?;
+            let result =
+                datafusion::arrow::compute::take(col, &indices_array, None).map_err(|e| {
+                    SeqFrameError::Runtime(format!("Failed to take right values: {}", e))
+                })?;
             result_columns.push(result);
         }
     } else {
@@ -321,10 +323,10 @@ pub fn asof_join_impl(
         Arc::clone(&result_schema),
         result_columns,
     )
-    .map_err(|e| LtseqError::Runtime(format!("Failed to create result batch: {}", e)))?;
+    .map_err(|e| SeqFrameError::Runtime(format!("Failed to create result batch: {}", e)))?;
 
-    // 11. Create result LTSeqTable
-    LTSeqTable::from_batches(
+    // 11. Create result SeqFrameTable
+    SeqFrameTable::from_batches(
         Arc::clone(&table.session),
         vec![result_batch],
         result_schema,
@@ -358,7 +360,7 @@ fn matched_rows<L, R>(
     right_times: &PrimitiveArray<R>,
     direction: &str,
     by: Option<&ByKeys>,
-) -> Result<Vec<Option<usize>>, LtseqError>
+) -> Result<Vec<Option<usize>>, SeqFrameError>
 where
     L: ArrowPrimitiveType,
     R: ArrowPrimitiveType,
@@ -620,9 +622,10 @@ fn consolidate(
     schema: &SchemaRef,
     batches: Vec<RecordBatch>,
     side: &str,
-) -> Result<RecordBatch, LtseqError> {
-    concat_batches(schema, &batches)
-        .map_err(|e| LtseqError::Runtime(format!("Failed to concatenate {} batches: {}", side, e)))
+) -> Result<RecordBatch, SeqFrameError> {
+    concat_batches(schema, &batches).map_err(|e| {
+        SeqFrameError::Runtime(format!("Failed to concatenate {} batches: {}", side, e))
+    })
 }
 
 /// A time column read for the search, NULL where the time is NULL or NaN.
@@ -635,7 +638,7 @@ enum Times {
 /// a 32-bit one is converted. A column without rows has no values to read, so
 /// its type is not checked: a filter that keeps no row of an all-NULL column,
 /// typed `null`, still joins.
-fn time_values(col: &ArrayRef) -> Result<Times, LtseqError> {
+fn time_values(col: &ArrayRef) -> Result<Times, SeqFrameError> {
     if col.is_empty() {
         return Ok(Times::Int(Int64Array::from(Vec::<i64>::new())));
     }
@@ -658,7 +661,7 @@ fn time_values(col: &ArrayRef) -> Result<Times, LtseqError> {
         DataType::Date32 => col.as_primitive::<Date32Type>().unary(i64::from),
         DataType::Date64 => col.as_primitive::<Date64Type>().reinterpret_cast(),
         other => {
-            return Err(LtseqError::Validation(format!(
+            return Err(SeqFrameError::Validation(format!(
                 "Unsupported data type '{}' for asof join time column",
                 other
             )));

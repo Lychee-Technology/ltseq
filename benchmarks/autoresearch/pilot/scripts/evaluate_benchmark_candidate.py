@@ -37,7 +37,7 @@ if __package__ in (None, ""):
         format_delta,
         is_positive_number,
         load_summary,
-        ltseq_metric,
+        seqframe_metric,
         resolve_target,
     )
 else:
@@ -49,7 +49,7 @@ else:
         format_delta,
         is_positive_number,
         load_summary,
-        ltseq_metric,
+        seqframe_metric,
         resolve_target,
     )
 
@@ -173,9 +173,9 @@ def _run_problems(spec, summary: dict) -> dict[str, list[str]]:
                 f"{workload_id} benchmark_status={status!r} validation_status={validation!r}"
             )
         for metric in ("median_s", "p95_s"):
-            value = ltseq_metric(workload, metric)
+            value = seqframe_metric(workload, metric)
             if not is_positive_number(value):
-                problems["missing_metrics"].append(f"{workload_id} ltseq.{metric}={value!r}")
+                problems["missing_metrics"].append(f"{workload_id} seqframe.{metric}={value!r}")
     return {code: found for code, found in problems.items() if found}
 
 
@@ -273,28 +273,28 @@ def evaluate_candidate(
             "id": workload["id"],
             "name": workload["name"],
             "role": workload.get("role", "unknown"),
-            "median_delta_pct": workload["ltseq_median_delta_pct"],
-            "p95_delta_pct": workload["ltseq_p95_delta_pct"],
+            "median_delta_pct": workload["seqframe_median_delta_pct"],
+            "p95_delta_pct": workload["seqframe_p95_delta_pct"],
         }
 
     def describe(workload: dict) -> str:
         return (
-            f"{workload['name']}(median={format_delta(workload['ltseq_median_delta_pct'])},"
-            f"p95={format_delta(workload['ltseq_p95_delta_pct'])})"
+            f"{workload['name']}(median={format_delta(workload['seqframe_median_delta_pct'])},"
+            f"p95={format_delta(workload['seqframe_p95_delta_pct'])})"
         )
 
     # Past _run_problems every metric is a positive number, so every delta is too.
     wins = [
         deltas[workload_id]
         for workload_id in spec.target_workloads
-        if deltas[workload_id]["ltseq_median_delta_pct"] <= improvement_bar
-        and deltas[workload_id]["ltseq_p95_delta_pct"] <= improvement_bar
+        if deltas[workload_id]["seqframe_median_delta_pct"] <= improvement_bar
+        and deltas[workload_id]["seqframe_p95_delta_pct"] <= improvement_bar
     ]
     regressions = [
         deltas[workload_id]
         for workload_id in spec.protected_workloads
-        if deltas[workload_id]["ltseq_median_delta_pct"] >= regression_bar
-        or deltas[workload_id]["ltseq_p95_delta_pct"] >= regression_bar
+        if deltas[workload_id]["seqframe_median_delta_pct"] >= regression_bar
+        or deltas[workload_id]["seqframe_p95_delta_pct"] >= regression_bar
     ]
     target_win = ", ".join(describe(workload) for workload in wins) or "none"
 

@@ -4,7 +4,7 @@ Phase 8: Composite Keys Linking Example
 Demonstrates joining on multiple columns (composite keys).
 """
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 import tempfile
 import csv
 import os
@@ -68,8 +68,8 @@ def main():
 
     try:
         # Load tables
-        sales = LTSeq.read_csv(sales_path)
-        pricing = LTSeq.read_csv(pricing_path)
+        sales = SeqFrame.read_csv(sales_path)
+        pricing = SeqFrame.read_csv(pricing_path)
 
         print("\n1. Sales table (id, year, month, product_id, quantity):")
         sales.show()

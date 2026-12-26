@@ -1,11 +1,11 @@
-"""One measured process: verify the LTSeq build, run one adapter, report raw samples.
+"""One measured process: verify the SeqFrame build, run one adapter, report raw samples.
 
     <subject env>/bin/python -I .../crossver/worker.py REQUEST.json RESPONSE.json
 
 ``-I`` keeps the working directory, the script's directory, ``PYTHONPATH``
 and the user's site-packages off ``sys.path``. The harness copies this file
 out of the checkout, so nothing the checkout holds can be imported by
-accident. Before ``ltseq`` is imported, every file of the installed package
+accident. Before the package is imported, every file of the installed package
 is compared with the wheel the harness resolved; after it, the modules
 actually loaded are.
 """
@@ -31,6 +31,8 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
+from crossver.api import PACKAGES, table_class  # noqa: E402  (path set above)
+
 LINUX = sys.platform == "linux"
 # The exit status when the harness's own files cannot be written or read, on a
 # full disk for one. ``runner.py`` ends the command then: it says nothing about the build.
@@ -45,20 +47,20 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def package_problems(files: dict[str, str], site: Path, search_path: Sequence[str]) -> list[str]:
-    """Why the ``ltseq`` an import would find is not the wheel's, if it is not.
+def package_problems(package: str, files: dict[str, str], site: Path, search_path: Sequence[str]) -> list[str]:
+    """Why the ``package`` an import would find is not the wheel's, if it is not.
 
-    ``files`` maps each path of the wheel under ``ltseq/`` to its digest and
+    ``files`` maps each path of the wheel under ``package`` to its digest and
     ``site`` is the environment's site-packages.
     """
     found = []
     for entry in search_path:
         directory = Path(entry or ".").resolve()
-        if directory != site and ((directory / "ltseq").exists() or (directory / "ltseq.py").exists()):
-            found.append(f"sys.path entry {directory} also holds an ltseq")
+        if directory != site and ((directory / package).exists() or (directory / f"{package}.py").exists()):
+            found.append(f"sys.path entry {directory} also holds {package}")
     installed = {
         path.relative_to(site).as_posix()
-        for path in (site / "ltseq").rglob("*")
+        for path in (site / package).rglob("*")
         if path.is_file() and "__pycache__" not in path.parts
     }
     found += [f"{name} is missing from the environment" for name in sorted(set(files) - installed)]
@@ -71,45 +73,47 @@ def package_problems(files: dict[str, str], site: Path, search_path: Sequence[st
     return found
 
 
-def loaded_problems(site: Path, extension: str) -> list[str]:
+def loaded_problems(package: str, site: Path, extension: str) -> list[str]:
     """Why the modules loaded are not the verified files, if they are not."""
     found = []
     for name, module in sorted(sys.modules.items()):
-        if name == "ltseq" or name.startswith("ltseq."):
+        if name == package or name.startswith(f"{package}."):
             origin = getattr(module, "__file__", None)
-            if origin is None or not Path(origin).resolve().is_relative_to(site / "ltseq"):
+            if origin is None or not Path(origin).resolve().is_relative_to(site / package):
                 found.append(f"{name} was loaded from {origin}")
-    core = sys.modules.get("ltseq.ltseq_core")
+    core = sys.modules.get(f"{package}.{package}_core")
     if core is None or core.__file__ is None or Path(core.__file__).resolve() != (site / extension).resolve():
         found.append(f"the extension loaded is not {extension}")
     return found
 
 
 def import_verified(identity: dict[str, Any]) -> tuple[Any, list[str]]:
-    """The ``ltseq`` module and what is wrong with it; it is imported only when nothing is so far."""
+    """The build's package and what is wrong with it; it is imported only when nothing is so far."""
     import sysconfig
 
     site = Path(sysconfig.get_paths()["platlib"]).resolve()
-    problems = package_problems(identity["files"], site, sys.path)
-    spec = importlib.util.find_spec("ltseq")
-    if spec is None or spec.origin is None or Path(spec.origin).resolve() != site / "ltseq" / "__init__.py":
-        problems.append(f"import ltseq resolves to {spec.origin if spec else None}")
+    package = identity["extension"].split("/")[0]
+    problems = package_problems(package, identity["files"], site, sys.path)
+    spec = importlib.util.find_spec(package)
+    if spec is None or spec.origin is None or Path(spec.origin).resolve() != site / package / "__init__.py":
+        problems.append(f"import {package} resolves to {spec.origin if spec else None}")
     try:
-        version = importlib.metadata.version("ltseq")
+        version = importlib.metadata.version(package)
     except importlib.metadata.PackageNotFoundError:
         version = None
     if version != identity["version"]:
         problems.append(f"the installed version is {version}, the wheel's {identity['version']}")
     if problems:
         return None, problems
-    module = importlib.import_module("ltseq")
-    return module, loaded_problems(site, identity["extension"])
+    module = importlib.import_module(package)
+    return module, loaded_problems(package, site, identity["extension"])
 
 
 def interpreter() -> dict[str, Any]:
     """The Python and the packages the measured process runs with."""
     dependencies = {d.metadata["Name"].lower(): d.version for d in importlib.metadata.distributions()}
-    dependencies.pop("ltseq", None)
+    for package in PACKAGES:
+        dependencies.pop(package, None)
     return {
         "python": platform.python_version(),
         "implementation": platform.python_implementation(),
@@ -244,7 +248,7 @@ def distinct_results(request: dict[str, Any], ordered: bool, pa: Any) -> list[di
     return results
 
 
-def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) -> dict[str, Any]:
+def measure(package: Any, workload: Any, adapter: Any, request: dict[str, Any]) -> dict[str, Any]:
     """Warm up, run the timed trials and export every distinct result they returned.
 
     ``results`` says which trials returned which result, by content digest, so
@@ -253,7 +257,7 @@ def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) ->
     import pyarrow as pa
 
     started = time.perf_counter_ns()
-    state = adapter.setup(ltseq, request["dataset"])
+    state = adapter.setup(package, request["dataset"])
     setup_s = (time.perf_counter_ns() - started) / 1e9
     for _ in range(request["warmups"]):
         run_once(adapter, state, pa)
@@ -294,7 +298,7 @@ def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) ->
     }
 
 
-def first_use(ltseq: Any) -> None:
+def first_use(package: Any) -> None:
     """Run one small query, the same in every process, before any adapter is probed or set up.
 
     Some probes run a query and some do not, or not in every build. The engine's
@@ -302,36 +306,37 @@ def first_use(ltseq: Any) -> None:
     """
     # What a build cannot do here shows in the workload, with its reason.
     with contextlib.suppress(Exception):
-        ltseq.LTSeq.from_dict({"x": [1, 2]}).filter(lambda r: r.x > 1).count()
+        table_class(package).from_dict({"x": [1, 2]}).filter(lambda r: r.x > 1).count()
     # The query returns while the engine's other threads are still starting. A
     # setup right after it took from 0.7 to 4.6 ms, and 0.7 to 1.0 ms with this wait.
     time.sleep(0.05)
 
 
-def choose_adapter(ltseq: Any, workload: Any, contract: str | None) -> tuple[Any, str]:
+def choose_adapter(package: Any, workload: Any, contract: str | None) -> tuple[Any, str]:
     """The first adapter the build supports, of ``contract`` unless it is ``None``."""
     reasons = []
+    table = table_class(package)
     for adapter in workload.adapters:
         if contract is not None and adapter.contract != contract:
             continue  # Before its probe, which must not decide about another contract.
-        missing = [name for name in adapter.requires if not hasattr(ltseq.LTSeq, name)]
+        missing = [name for name in adapter.requires if not hasattr(table, name)]
         if missing:
-            reasons.append(f"{adapter.name} needs LTSeq.{', LTSeq.'.join(missing)}")
-        elif adapter.probe is not None and not adapter.probe(ltseq):
+            reasons.append(f"{adapter.name} needs {', '.join(f'{PACKAGES[package.__name__]}.{name}' for name in missing)}")
+        elif adapter.probe is not None and not adapter.probe(package):
             reasons.append(f"{adapter.name}'s probe says the build does not behave as it needs")
         else:
             return adapter, ""
     return None, "; ".join(reasons)
 
 
-def layout(ltseq: Any, pin: dict[str, int] | None) -> tuple[Any, dict[str, int] | None, str]:
+def layout(package: Any, pin: dict[str, int] | None) -> tuple[Any, dict[str, int] | None, str]:
     """A context that pins the engine layout, the layout in effect, and why it cannot be pinned."""
     try:
-        testing = importlib.import_module("ltseq._testing")
+        testing = importlib.import_module(f"{package.__name__}._testing")
         read: Callable[[], dict[str, int]] = testing.current_engine_config
         pinned = testing.pinned_engine
     except (ImportError, AttributeError):
-        return contextlib.nullcontext(), None, "the build has no ltseq._testing.pinned_engine"
+        return contextlib.nullcontext(), None, f"the build has no {package.__name__}._testing.pinned_engine"
     def recorded(config: dict[str, int]) -> dict[str, int]:
         # Later builds can report settings outside this interface.
         return {k: config[k] for k in ("target_partitions", "batch_size", "default_target_partitions", "default_batch_size")}
@@ -348,22 +353,22 @@ def layout(ltseq: Any, pin: dict[str, int] | None) -> tuple[Any, dict[str, int] 
 def respond(request: dict[str, Any]) -> dict[str, Any]:
     response: dict[str, Any] = {"interpreter": interpreter()}
     try:
-        ltseq, problems = import_verified(request["identity"])
+        package, problems = import_verified(request["identity"])
         if problems:
             return {**response, "status": "environment_mismatch", "reason": "; ".join(problems[:5])}
         suite = importlib.import_module(request["suite_module"]).SUITE
         workload = suite.workload(request["workload"])
-        first_use(ltseq)
-        adapter, reason = choose_adapter(ltseq, workload, request["contract"])
+        first_use(package)
+        adapter, reason = choose_adapter(package, workload, request["contract"])
         if adapter is None:
             return {**response, "status": "unsupported", "reason": reason}
         response |= {"adapter": adapter.name, "contract": adapter.contract}
-        context, engine, reason = layout(ltseq, request["pin"])
+        context, engine, reason = layout(package, request["pin"])
         response["engine"] = engine
         if request["pin"] is not None and reason:
             return {**response, "status": "unsupported", "reason": reason}
         with context:
-            return {**response, **measure(ltseq, workload, adapter, request)}
+            return {**response, **measure(package, workload, adapter, request)}
     except ScratchError:
         raise
     except Exception as error:

@@ -1,4 +1,4 @@
-# LTSeq Architecture
+# SeqFrame Architecture
 
 Related documents:
 
@@ -11,7 +11,7 @@ Related documents:
 
 ## Overview
 
-LTSeq is a sequence-oriented data processing library with a Python user surface and a Rust execution core. Traditional dataframe systems treat tables as unordered sets; LTSeq treats row order as part of the data model. That one choice shapes the API, the metadata model, the execution strategy, and the tests.
+SeqFrame is a sequence-oriented data processing library with a Python user surface and a Rust execution core. Traditional dataframe systems treat tables as unordered sets; SeqFrame treats row order as part of the data model. That one choice shapes the API, the metadata model, the execution strategy, and the tests.
 
 At a high level:
 
@@ -24,7 +24,7 @@ At a high level:
 
 ## Design Goals
 
-LTSeq is designed around five goals:
+SeqFrame is designed around five goals:
 
 1. Preserve ordered semantics as a first-class concept.
 2. Keep the Python API fluent and expressive.
@@ -44,7 +44,7 @@ The system is best understood as four layers.
 
 Users interact with Python objects such as:
 
-- `LTSeq`
+- `SeqFrame`
 - `NestedTable`
 - `LinkedTable`
 - `PartitionedTable`
@@ -53,7 +53,7 @@ This layer provides chaining, lambda-based expressions, and type-directed semant
 
 ### 2. Python Orchestration Layer
 
-The Python package in `py-ltseq/ltseq/` is intentionally thin. Its responsibilities are:
+The Python package in `py-seqframe/seqframe/` is intentionally thin. Its responsibilities are:
 
 - organize the public API through mixins
 - read schema and sort metadata from the Rust kernel, which owns them (see Schema Management); Python caches the schema and keeps no sort state of its own
@@ -65,7 +65,7 @@ This layer should avoid doing heavy data processing itself.
 
 ### 3. Rust Execution Layer
 
-The Rust crate in `src/` exposes `LTSeqTable` through PyO3. It is responsible for:
+The Rust crate in `src/` exposes `SeqFrameTable` through PyO3. It is responsible for:
 
 - constructing and transforming lazy DataFusion plans
 - converting serialized expressions into DataFusion expressions
@@ -77,7 +77,7 @@ The Rust crate in `src/` exposes `LTSeqTable` through PyO3. It is responsible fo
 
 The repository treats tests and benchmarks as architectural components rather than project hygiene.
 
-- `py-ltseq/tests/` validates capability behavior and invariants
+- `py-seqframe/tests/` validates capability behavior and invariants
 - `benchmarks/` measures performance on representative ordered workloads
 - `docs/BENCHMARK_AUTORESEARCH.md` documents the benchmark review workflow
 
@@ -85,9 +85,9 @@ The repository treats tests and benchmarks as architectural components rather th
 
 ## Major Runtime Objects
 
-### `LTSeq`
+### `SeqFrame`
 
-Defined in `py-ltseq/ltseq/core.py`, `LTSeq` is the main user-visible table object. It wraps a Rust `LTSeqTable` instance in `_inner`, which holds the table's schema and declared order. On the Python side it keeps:
+Defined in `py-seqframe/seqframe/core.py`, `SeqFrame` is the main user-visible table object. It wraps a Rust `SeqFrameTable` instance in `_inner`, which holds the table's schema and declared order. On the Python side it keeps:
 
 - `_schema`, a lazily fetched cache of the Rust schema
 - `_sort_keys`, an uncached read of the Rust declared order, not stored state
@@ -95,9 +95,9 @@ Defined in `py-ltseq/ltseq/core.py`, `LTSeq` is the main user-visible table obje
 
 It composes behavior through mixins instead of a single large class.
 
-### `LTSeqTable`
+### `SeqFrameTable`
 
-Defined in `src/lib.rs`, `LTSeqTable` is the Rust kernel object exposed through PyO3. It owns:
+Defined in `src/lib.rs`, `SeqFrameTable` is the Rust kernel object exposed through PyO3. It owns:
 
 - `SessionContext`
 - an optional lazy `DataFrame`
@@ -109,15 +109,15 @@ It is the authoritative execution object behind most Python operations.
 
 ### `NestedTable`
 
-Defined in `py-ltseq/ltseq/grouping/nested_table.py`, `NestedTable` represents grouped sequential context rather than a flattened aggregated result. It is used for operations where group identity and within-group order both matter.
+Defined in `py-seqframe/seqframe/grouping/nested_table.py`, `NestedTable` represents grouped sequential context rather than a flattened aggregated result. It is used for operations where group identity and within-group order both matter.
 
 ### `LinkedTable`
 
-Defined in `py-ltseq/ltseq/linking.py`, `LinkedTable` models a deferred, prefix-aliased equi-join between two tables. Every transform builds the lazy join plan and returns a plain `LTSeq`; the plan stays lazy until a terminal operation.
+Defined in `py-seqframe/seqframe/linking.py`, `LinkedTable` models a deferred, prefix-aliased equi-join between two tables. Every transform builds the lazy join plan and returns a plain `SeqFrame`; the plan stays lazy until a terminal operation.
 
 ### `PartitionedTable`
 
-Defined in `py-ltseq/ltseq/partitioning.py`, partitioned table abstractions expose grouped access patterns while preserving the project-wide lazy/query-first design where possible.
+Defined in `py-seqframe/seqframe/partitioning.py`, partitioned table abstractions expose grouped access patterns while preserving the project-wide lazy/query-first design where possible.
 
 ---
 
@@ -125,7 +125,7 @@ Defined in `py-ltseq/ltseq/partitioning.py`, partitioned table abstractions expo
 
 The Python package uses mixin composition to organize the top-level API.
 
-- `core.py`: main `LTSeq` class and common helpers
+- `core.py`: main `SeqFrame` class and common helpers
 - `io_ops.py`: loading, exporting, constructors, Arrow/pandas bridges
 - `transforms.py`: filter/select/derive/sort/distinct/slice and related transforms
 - `joins.py`: joins, sorted joins, as-of join entrypoints
@@ -142,7 +142,7 @@ This organization keeps the public API broad while avoiding a monolithic impleme
 
 The Rust crate follows a deliberate split:
 
-- `src/lib.rs`: PyO3 entrypoint, `LTSeqTable`, thin Python-facing methods
+- `src/lib.rs`: PyO3 entrypoint, `SeqFrameTable`, thin Python-facing methods
 - `src/engine.rs`: runtime and `SessionContext` creation
 - `src/cursor.rs`: streaming cursor support
 - `src/types.rs`: `PyExpr` and expression deserialization
@@ -156,7 +156,7 @@ The most important structural pattern is that `lib.rs` remains a thin shell, whi
 
 ## PyO3 Boundary Design
 
-Rust exposes the Python extension module through a single `#[pymodule]` in `src/lib.rs`. `LTSeqTable` uses one `#[pymethods]` block and delegates most behavior to helpers in `src/ops/*`.
+Rust exposes the Python extension module through a single `#[pymodule]` in `src/lib.rs`. `SeqFrameTable` uses one `#[pymethods]` block and delegates most behavior to helpers in `src/ops/*`.
 
 This is both a PyO3 constraint and a maintainability choice:
 
@@ -164,11 +164,11 @@ This is both a PyO3 constraint and a maintainability choice:
 - implementation details remain modular
 - operation logic can evolve without turning `lib.rs` into a multi-thousand-line execution file
 
-The Python side generally calls methods on `_inner`, receives a new Rust table object back, then wraps it in a new `LTSeq` through `_from_inner()`.
+The Python side generally calls methods on `_inner`, receives a new Rust table object back, then wraps it in a new `SeqFrame` through `_from_inner()`.
 
-Entry points that execute or do I/O (collect, `execute_stream`, file scans and writes, the rayon Parquet paths, the cursor's per-batch pull) release the GIL for that work through `src/gil.rs::detached`. The layering is fixed: Python objects are parsed under the GIL, the execution half of the op is pure Rust returning `LtseqError`, and the `PyErr` is built only after the GIL is re-acquired. Plan-only transforms never call `block_on`. See [ADR 0016](adr/0016-gil-release-execution-boundary.md).
+Entry points that execute or do I/O (collect, `execute_stream`, file scans and writes, the rayon Parquet paths, the cursor's per-batch pull) release the GIL for that work through `src/gil.rs::detached`. The layering is fixed: Python objects are parsed under the GIL, the execution half of the op is pure Rust returning `SeqFrameError`, and the `PyErr` is built only after the GIL is re-acquired. Plan-only transforms never call `block_on`. See [ADR 0016](adr/0016-gil-release-execution-boundary.md).
 
-Data crosses the boundary as shared Arrow buffers over the Arrow C Data Interface (`src/arrow_ffi.rs`, via `arrow-pyarrow`), never as IPC bytes: `from_arrow` imports any object with `__arrow_c_stream__`, `to_arrow` hands collected batches to pyarrow as a `RecordBatchReader`, the cursor yields `pyarrow.RecordBatch` objects, and `LTSeq.__arrow_c_stream__` exports a lazily executed stream so `pa.table(t)`, polars and duckdb can read a table directly. See [ADR 0017](adr/0017-arrow-c-data-interface-boundary.md).
+Data crosses the boundary as shared Arrow buffers over the Arrow C Data Interface (`src/arrow_ffi.rs`, via `arrow-pyarrow`), never as IPC bytes: `from_arrow` imports any object with `__arrow_c_stream__`, `to_arrow` hands collected batches to pyarrow as a `RecordBatchReader`, the cursor yields `pyarrow.RecordBatch` objects, and `SeqFrame.__arrow_c_stream__` exports a lazily executed stream so `pa.table(t)`, polars and duckdb can read a table directly. See [ADR 0017](adr/0017-arrow-c-data-interface-boundary.md).
 
 ---
 
@@ -188,10 +188,10 @@ The lambda is executed against a `SchemaProxy`, not against real row values. Pro
 
 Key files:
 
-- `py-ltseq/ltseq/expr/proxy.py`
-- `py-ltseq/ltseq/expr/base.py`
-- `py-ltseq/ltseq/expr/types.py`
-- `py-ltseq/ltseq/expr/transforms.py`
+- `py-seqframe/seqframe/expr/proxy.py`
+- `py-seqframe/seqframe/expr/base.py`
+- `py-seqframe/seqframe/expr/types.py`
+- `py-seqframe/seqframe/expr/transforms.py`
 
 ### Rust side
 
@@ -212,7 +212,7 @@ Python owns the expressive syntax, Rust owns the execution semantics. That split
 
 ## Lazy Execution Model
 
-Most LTSeq operations are lazy plan transformations. A new table object usually means:
+Most SeqFrame operations are lazy plan transformations. A new table object usually means:
 
 - reuse the same session
 - wrap a new DataFusion plan
@@ -234,17 +234,17 @@ The project relies on DataFusion for plan optimization and execution, but preser
 
 ## Sort Metadata and Ordered Semantics
 
-Order is not inferred implicitly. LTSeq tracks sort state explicitly, with the Rust kernel as the single source of truth (issue #93): Rust owns the declared sort order (`sort_specs`), and Python's `_sort_keys` is an FFI read of `get_sort_keys()` rather than separately-maintained state.
+Order is not inferred implicitly. SeqFrame tracks sort state explicitly, with the Rust kernel as the single source of truth (issue #93): Rust owns the declared sort order (`sort_specs`), and Python's `_sort_keys` is an FFI read of `get_sort_keys()` rather than separately-maintained state.
 
 This metadata enables:
 
 - validation for sequence operators
 - validation for merge-style sorted joins
 - sort-preserving behavior across safe transforms
-- the order rows come back in: terminals, writers and positional operations require the declared order at the plan's root (`LTSeqTable::ordered_df`, #311)
+- the order rows come back in: terminals, writers and positional operations require the declared order at the plan's root (`SeqFrameTable::ordered_df`, #311)
 - sorted Parquet optimizations and direct scan fast paths
 
-The rule: ordered operators require known order. If order is unknown, LTSeq fails rather than silently producing misleading results.
+The rule: ordered operators require known order. If order is unknown, SeqFrame fails rather than silently producing misleading results.
 
 ---
 
@@ -252,13 +252,13 @@ The rule: ordered operators require known order. If order is unknown, LTSeq fail
 
 Table-returning query APIs should remain on the lazy Rust/DataFusion path and must not quietly materialize through pandas, Arrow round-trips, or row-by-row Python logic. Materialization is reserved for explicit export or terminal APIs.
 
-The rule exists for performance predictability and for semantic consistency across `LTSeq`, `NestedTable`, `LinkedTable`, and `PartitionedTable`. Dedicated tests enforce it, so it is not left to convention.
+The rule exists for performance predictability and for semantic consistency across `SeqFrame`, `NestedTable`, `LinkedTable`, and `PartitionedTable`. Dedicated tests enforce it, so it is not left to convention.
 
 ---
 
 ## Multi-Path Execution Strategy
 
-LTSeq is not a pure wrapper around DataFusion. It uses several execution strategies depending on the problem.
+SeqFrame is not a pure wrapper around DataFusion. It uses several execution strategies depending on the problem.
 
 ### DataFusion-first path
 
@@ -289,7 +289,7 @@ Examples include:
 
 ### Linking
 
-`link()` returns `LinkedTable`, a deferred prefix-aliased equi-join. Every transform (`select`/`filter`/`derive`/`sort`/`slice`/`distinct`) runs on the joined plan and returns a regular `LTSeq`. There is no source-only shortcut, so unmatched rows and one-to-many fan-out are reflected. Chained `link()` layers on the previous join's real plan.
+`link()` returns `LinkedTable`, a deferred prefix-aliased equi-join. Every transform (`select`/`filter`/`derive`/`sort`/`slice`/`distinct`) runs on the joined plan and returns a regular `SeqFrame`. There is no source-only shortcut, so unmatched rows and one-to-many fan-out are reflected. Chained `link()` layers on the previous join's real plan.
 
 ### Partitioning
 
@@ -331,7 +331,7 @@ The suite doubles as a map of product capabilities and a guardrail for future re
 
 ## Benchmarks and Performance Research
 
-The `benchmarks/` directory carries an explicit product claim: LTSeq's value depends on performance as much as on semantics.
+The `benchmarks/` directory carries an explicit product claim: SeqFrame's value depends on performance as much as on semantics.
 
 Benchmarks help answer:
 
@@ -352,7 +352,7 @@ A typical request moves through the system like this:
 2. Python validates lightweight metadata and captures any lambda expressions.
 3. Python sends serialized expressions into Rust via `_inner`.
 4. Rust transforms the underlying lazy DataFusion plan or specialized query state.
-5. Rust returns a new `LTSeqTable` or related object state.
+5. Rust returns a new `SeqFrameTable` or related object state.
 6. Python wraps that result in the correct high-level object; schema/sort metadata is read from the Rust kernel on demand.
 7. Execution only occurs when the user calls a terminal operation.
 
@@ -386,4 +386,4 @@ For contributors working directly in code:
 
 1. `docs/ARCHITECTURE.md`
 2. `docs/MODULE_GUIDE.md`
-3. the relevant `py-ltseq/tests/` files for the capability being changed
+3. the relevant `py-seqframe/tests/` files for the capability being changed

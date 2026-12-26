@@ -5,7 +5,7 @@ tests that claim against a run: it installs an audit hook for Python's `open`
 event, keeps each opened path that git tracks, and when the process ends
 writes them, one per line, to a file of its own in the directory given:
 
-    PYTHONPATH=tools pytest py-ltseq/tests/ -p pytest_file_audit --file-audit DIR
+    PYTHONPATH=tools pytest py-seqframe/tests/ -p pytest_file_audit --file-audit DIR
     python tools/ci_changes.py audit DIR/*.txt
 
 Each process writes `DIR/<name>.txt`, where the name is the xdist worker's

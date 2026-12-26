@@ -22,9 +22,9 @@
 这是"相邻行比较"问题：每个值只和它的**上一行**有关。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-shops = LTSeq.from_rows([
+shops = SeqFrame.from_rows([
     {"region": "east", "city": "shanghai", "sales": 120},
     {"region": "east", "city": "nanjing", "sales": 80},
     {"region": "east", "city": "suzhou", "sales": 60},
@@ -65,7 +65,7 @@ guangzhou 出现两次——正好检验"组合级"置空。第三个排序键 `
 相等条件，原值保留——NULL 语义在这里恰好是对的。
 
 ```python
-from ltseq import if_else
+from seqframe import if_else
 
 sparse1 = shops.derive(
     region_show=lambda r: if_else(
@@ -182,7 +182,7 @@ filled.select("region_show", "city_show", "sales", "region_fill").show()
 **解析**
 
 - `fold` 逐行推进状态：当前行非空 → 状态更新为该值；为空 → 状态原样传递，
-  并写入 `region_fill`。这正是 pandas `ffill()` 的语义，LTSeq 里一行 fold
+  并写入 `region_fill`。这正是 pandas `ffill()` 的语义，SeqFrame 里一行 fold
   完成。
 - `fold` 要求声明过的顺序，所以直接对 `sparse2` 执行。若先 select 出展示列，
   排序键列被丢掉，声明的顺序也随之消失，`fold` 会抛 `SortRequiredError`。

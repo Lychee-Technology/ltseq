@@ -1,6 +1,6 @@
 # Benchmark Guide
 
-This document describes how to run LTSeq's local operation benchmarks and the
+This document describes how to run SeqFrame's local operation benchmarks and the
 ClickBench comparison benchmark.
 
 ## Prerequisites
@@ -72,7 +72,7 @@ available:
   1M rows in `userid`, `eventtime`, `watchid` order
 
 `bench_vs.py` declares both files sorted by those keys with `assume_sorted`, and
-LTSeq trusts the declaration, so a file with an order break gives wrong counts
+SeqFrame trusts the declaration, so a file with an order break gives wrong counts
 rather than an error. `prepare_data.py` checks the sample for order breaks
 before installing it, and writes an existing sample again when it finds one
 (samples written before #336 were not sorted). Verify the physical ordering of
@@ -227,9 +227,9 @@ uv run --group bench python benchmarks/bench_vs.py --sample --warmup 1 --iterati
 
 The default configuration uses one warmup and three timed iterations. Each
 engine is measured with `time.perf_counter()`, and the median duration is
-reported. RSS memory change is also recorded. LTSeq opens the Parquet file and
+reported. RSS memory change is also recorded. SeqFrame opens the Parquet file and
 declares its known sort order before the timed query rounds; those setup times
-are reported separately. Opening is lazy, so every timed LTSeq round reads and
+are reported separately. Opening is lazy, so every timed SeqFrame round reads and
 decodes the columns it needs from the file, as every DuckDB query does.
 
 Each round validates its result against DuckDB. The JSON report is written to:
@@ -243,8 +243,8 @@ dataset path, host information, and the configured warmup/iteration counts.
 
 ### Fast paths behind Rounds 2 and 3
 
-The Round 2 and Round 3 LTSeq timings come from dedicated Rust kernels that
-LTSeq selects by the shape of the query. They read the sorted Parquet file
+The Round 2 and Round 3 SeqFrame timings come from dedicated Rust kernels that
+SeqFrame selects by the shape of the query. They read the sorted Parquet file
 directly, in parallel, without going through DataFusion. A query that differs
 from the benchmark's shape gets the same answer from a general path that
 collects the needed columns into memory first. On a synthetic 5M-row sorted
@@ -258,7 +258,7 @@ it is an ordinary DataFusion aggregation.
 group boundaries without building per-row group arrays. It runs only when all
 of these hold:
 
-1. The table comes straight from `LTSeq.read_parquet(...)` on a single
+1. The table comes straight from `SeqFrame.read_parquet(...)` on a single
    Parquet file, followed by `assume_sorted(...)`. Any other source (CSV,
    `from_arrow`, `collect()`) or any transform in between, `sort()` included,
    drops the link to the file.
@@ -316,10 +316,10 @@ general path collects the referenced columns in the declared order into one
 batch and evaluates step 1 over the whole batch. Later
 `starts_with` steps on one column are checked with the prefix loop at the
 rows where step 1 matched; any other steps are each evaluated over the whole
-batch. Both paths evaluate step predicates with LTSeq's own evaluator rather
+batch. Both paths evaluate step predicates with SeqFrame's own evaluator rather
 than DataFusion, and that evaluator has no implicit type coercion (#188).
 
-## Comparing LTSeq Builds
+## Comparing SeqFrame Builds
 
 The scripts above measure the extension in the current environment. To compare
 a release, a commit or a wheel with another, use `benchmarks/crossver`, which

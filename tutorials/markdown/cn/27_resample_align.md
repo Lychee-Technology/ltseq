@@ -28,9 +28,9 @@
 ```python
 from datetime import datetime
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-tel = LTSeq.from_rows([
+tel = SeqFrame.from_rows([
     {"device": "T1", "ts": datetime(2024, 1, 1, 0, 0), "temp": 20.5},
     {"device": "T1", "ts": datetime(2024, 1, 1, 0, 1), "temp": 21.0},
     {"device": "T1", "ts": datetime(2024, 1, 1, 0, 3), "temp": 19.5},
@@ -124,7 +124,7 @@ per_min.show()
 这一分钟。
 
 ```python
-axis = LTSeq.from_rows([{"minute": m} for m in range(5)])
+axis = SeqFrame.from_rows([{"minute": m} for m in range(5)])
 
 grid = axis.join(per_min, on="minute", how="left").sort("minute")
 
@@ -194,7 +194,7 @@ filled.show()
   各服务各的下游——与案例 20 的"展示列/计算列分离"同一纪律。
 - 若业务要**后值填充**或**插值**：后值填充就是倒序上的同一个 fold——
   `grid.sort("minute", desc=True).fold(...)`，再排回正序；线性插值建议
-  `to_pandas()` 后交给专业库——LTSeq 不必包打一切。
+  `to_pandas()` 后交给专业库——SeqFrame 不必包打一切。
 
 ## 关键点解析
 

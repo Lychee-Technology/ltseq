@@ -27,9 +27,9 @@ top-up/spend amount. Goals:
    (balance went negative at some point).
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-ledger = LTSeq.from_rows([
+ledger = SeqFrame.from_rows([
     {"account": "A1", "seq": 1, "delta": 100},
     {"account": "A1", "seq": 2, "delta": -30},
     {"account": "A1", "seq": 3, "delta": 20},
@@ -107,7 +107,7 @@ balances.show()
   sequence order — what the accumulation needs — and keep each account's
   rows adjacent, which Step 2's `group_sorted` needs (cases 14/15/18 sort
   the same way).
-- The -110 is written out as-is: LTSeq does not clip business anomalies for
+- The -110 is written out as-is: SeqFrame does not clip business anomalies for
   you; detecting them is the next step's job.
 
 ## Step 2 · Latest snapshot: group_sorted().last()
@@ -144,7 +144,7 @@ snapshot.show()
 - `group_sorted(key)` requires the key to **lead the declared sort**:
   `sort("account", "seq")` leads with account, satisfying the constraint.
   Groups are runs of equal keys in that order, as with `group_ordered`.
-- `last()` returns an ordinary LTSeq — the tail rows' **full columns,
+- `last()` returns an ordinary SeqFrame — the tail rows' **full columns,
   derived ones included** (balance). An aggregation keeps only values:
   `agg(balance=lambda g: g.balance.max())` returns one number per account
   and loses seq and delta — and that number is the peak balance (A1: 100),

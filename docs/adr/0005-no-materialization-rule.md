@@ -11,7 +11,7 @@ Benchmarking and design experience identified materialization as "the main archi
 
 ## Decision
 
-**Ordinary relational-transform APIs that return `LTSeq`, `NestedTable`, `LinkedTable`, or `PartitionedTable` (filter/select/derive/sort/slice/join/group/link) must stay on the lazy Rust/DataFusion query path.** No `to_pandas()`, `to_arrow()`, `from_arrow()`, `from_pandas()`, `_from_rows()`, Arrow round-trips, or row-by-row Python inside these APIs. Materialization is reserved for explicit export/terminal/construction APIs (`to_pandas()`, `to_arrow()`, `to_dicts()`, `collect()`, `from_arrow()`, `from_pandas()`).
+**Ordinary relational-transform APIs that return `SeqFrame`, `NestedTable`, `LinkedTable`, or `PartitionedTable` (filter/select/derive/sort/slice/join/group/link) must stay on the lazy Rust/DataFusion query path.** No `to_pandas()`, `to_arrow()`, `from_arrow()`, `from_pandas()`, `_from_rows()`, Arrow round-trips, or row-by-row Python inside these APIs. Materialization is reserved for explicit export/terminal/construction APIs (`to_pandas()`, `to_arrow()`, `to_dicts()`, `collect()`, `from_arrow()`, `from_pandas()`).
 
 ### Documented eager boundaries
 
@@ -37,7 +37,7 @@ These live on the Rust side (Arrow batches, no Python row round-trips), but they
 
 - For the covered relational transforms, performance stays predictable and DataFusion keeps whole-plan optimization opportunities.
 - The rule constrains API design elsewhere: `partition(by=...)` only accepts simple column expressions because derived callables would force materialization (see [ADR 0010](0010-four-table-object-types.md)).
-- **Enforcement is partial.** `py-ltseq/tests/test_no_materialization_rule.py` is a source-scan guard: it greps selected `src/ops/` modules for SQL/MemTable tokens (`session.sql`, `.sql(&`, `MemTable::try_new`) and allows documented exceptions. It does **not** detect plain `.collect()` calls, so it guards against the SQL-round-trip pattern specifically, not against all eager execution. `pivot.rs` alone is also checked for any execution: only the discovery of the pivot keys may run one (#155). Keeping the eager-boundary list above current is a documentation obligation, not something CI verifies.
+- **Enforcement is partial.** `py-seqframe/tests/test_no_materialization_rule.py` is a source-scan guard: it greps selected `src/ops/` modules for SQL/MemTable tokens (`session.sql`, `.sql(&`, `MemTable::try_new`) and allows documented exceptions. It does **not** detect plain `.collect()` calls, so it guards against the SQL-round-trip pattern specifically, not against all eager execution. `pivot.rs` alone is also checked for any execution: only the discovery of the pivot keys may run one (#155). Keeping the eager-boundary list above current is a documentation obligation, not something CI verifies.
 - A named pressure point remains: preventing SQL-style fallback paths from becoming accidental materialization sinks (see [ADR 0006](0006-multi-path-execution-strategy.md)).
 
 ## Sources
@@ -47,4 +47,4 @@ These live on the Rust side (Arrow batches, no Python row round-trips), but they
 - `docs/DESIGN_SUMMARY.md`: §5.4, §7.4
 - `docs/USER_MODEL.md`: Materialization Model
 - `docs/api.md`: §3.2 `fold`
-- Code: `src/ops/sort.rs`, `src/ops/asof_join.rs`, `src/ops/pivot.rs`, `src/ops/mutation.rs`, `src/ops/pattern_match.rs`, `src/ops/linear_scan.rs`, `py-ltseq/tests/test_no_materialization_rule.py`
+- Code: `src/ops/sort.rs`, `src/ops/asof_join.rs`, `src/ops/pivot.rs`, `src/ops/mutation.rs`, `src/ops/pattern_match.rs`, `src/ops/linear_scan.rs`, `py-seqframe/tests/test_no_materialization_rule.py`

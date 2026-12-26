@@ -13,14 +13,14 @@
 //!    split by partition key, run pattern matching per-partition in parallel.
 
 use crate::engine::LayoutOverrides;
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::ops::linear_scan::{extract_referenced_columns, fused_boundaries};
 use crate::ops::pattern_match::{
     count_prefix_matches_on, eval_predicate, same_string_column_starts_with_plan,
     StartsWithFastPathPlan,
 };
 use crate::types::PyExpr;
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::array::{
     Array, ArrayRef, BooleanArray, Int32Array, Int64Array, RecordBatch, UInt32Array, UInt64Array,
 };
@@ -50,18 +50,18 @@ enum Miss {
     /// path does.
     Unsupported,
     /// A failure to report to the caller.
-    Failed(LtseqError),
+    Failed(SeqFrameError),
 }
 
 impl Miss {
-    /// A failure to open or read the source, built by `LtseqError::io` as
+    /// A failure to open or read the source, built by `SeqFrameError::io` as
     /// the readers' and the general path's are, so the fast path raises the
     /// class they raise and keeps the error it wraps (#152).
     fn io(
         context: impl AsRef<str>,
         source: impl std::error::Error + Send + Sync + 'static,
     ) -> Self {
-        Miss::Failed(LtseqError::io(context.as_ref(), source))
+        Miss::Failed(SeqFrameError::io(context.as_ref(), source))
     }
 }
 
@@ -79,15 +79,15 @@ fn gather<T: Send>(workers: impl ParallelIterator<Item = Result<T, Miss>>) -> Re
             Err(Miss::Unsupported) => Ok(None),
             Err(Miss::Failed(err)) => Err(err),
         })
-        .collect::<Result<Vec<Option<T>>, LtseqError>>()?;
+        .collect::<Result<Vec<Option<T>>, SeqFrameError>>()?;
     outcomes
         .into_iter()
         .collect::<Option<Vec<T>>>()
         .ok_or(Miss::Unsupported)
 }
 
-impl From<LtseqError> for Miss {
-    fn from(err: LtseqError) -> Self {
+impl From<SeqFrameError> for Miss {
+    fn from(err: SeqFrameError) -> Self {
         Miss::Failed(err)
     }
 }
@@ -95,7 +95,7 @@ impl From<LtseqError> for Miss {
 /// The result of a fast path, as its callers see it: `Ok(Some(n))` is the
 /// count, `Ok(None)` says to count through the general path instead, and
 /// `Err` is a failure to report.
-fn settle(result: Result<usize, Miss>) -> Result<Option<usize>, LtseqError> {
+fn settle(result: Result<usize, Miss>) -> Result<Option<usize>, SeqFrameError> {
     match result {
         Ok(count) => Ok(Some(count)),
         Err(Miss::Unsupported) => Ok(None),
@@ -236,10 +236,10 @@ fn process_chunk_session_count(
 /// read it, and agrees with the reference since #189 and #244; sending such
 /// sources to it is #287.
 pub fn parallel_streaming_group_count(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     predicate: &PyExpr,
     parquet_path: &str,
-) -> Result<Option<usize>, LtseqError> {
+) -> Result<Option<usize>, SeqFrameError> {
     let (batch_rows, chunks) = count_layout(table);
     settle(chunked_group_count(
         predicate,
@@ -254,7 +254,7 @@ pub fn parallel_streaming_group_count(
 /// part left unpinned included (`LayoutOverrides::pinned`); one created with
 /// nothing pinned reads `COUNT_BATCH_ROWS` with one chunk per rayon thread
 /// (`None`).
-fn count_layout(table: &LTSeqTable) -> (usize, Option<NonZeroUsize>) {
+fn count_layout(table: &SeqFrameTable) -> (usize, Option<NonZeroUsize>) {
     match LayoutOverrides::of(&table.session).pinned() {
         Some((partitions, batch_rows)) => (batch_rows, NonZeroUsize::new(partitions)),
         None => (COUNT_BATCH_ROWS, None),
@@ -436,11 +436,11 @@ struct RgMatchResult {
 /// does not compare, a step it cannot evaluate); the caller counts through
 /// the general path instead. A source it cannot read is an error.
 pub fn parallel_pattern_match_count(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     step_predicates: &[PyExpr],
     partition_col: &str,
     parquet_path: &str,
-) -> Result<Option<usize>, LtseqError> {
+) -> Result<Option<usize>, SeqFrameError> {
     settle(pattern_match_count(
         table,
         step_predicates,
@@ -450,7 +450,7 @@ pub fn parallel_pattern_match_count(
 }
 
 fn pattern_match_count(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     step_predicates: &[PyExpr],
     partition_col: &str,
     parquet_path: &str,
@@ -514,7 +514,7 @@ fn pattern_match_count(
     let projected_schema = Arc::new(
         parquet_schema
             .project(&proj_indices)
-            .map_err(|e| LtseqError::Runtime(format!("Failed to project schema: {}", e)))?,
+            .map_err(|e| SeqFrameError::Runtime(format!("Failed to project schema: {}", e)))?,
     );
 
     let projection_mask = ProjectionMask::roots(
@@ -526,7 +526,7 @@ fn pattern_match_count(
         .fields()
         .iter()
         .position(|f| f.name() == partition_col)
-        .ok_or_else(|| LtseqError::ColumnNotFound(partition_col.to_string()))?;
+        .ok_or_else(|| SeqFrameError::ColumnNotFound(partition_col.to_string()))?;
 
     // Build name_to_idx from projected schema
     let name_to_idx: HashMap<String, usize> = projected_schema
@@ -1126,7 +1126,7 @@ mod tests {
 
     fn write_parquet(batch: &RecordBatch, rows_per_group: usize, tag: &str) -> String {
         let path = std::env::temp_dir().join(format!(
-            "ltseq_issue157_{}_{}_{}.parquet",
+            "seqframe_issue157_{}_{}_{}.parquet",
             tag,
             rows_per_group,
             std::process::id()
@@ -1143,16 +1143,16 @@ mod tests {
     }
 
     /// A table as `read_parquet(path).assume_sorted("i")` builds it.
-    fn sorted_parquet_table(path: &str) -> LTSeqTable {
+    fn sorted_parquet_table(path: &str) -> SeqFrameTable {
         sorted_parquet_table_in(create_session_context(), path)
     }
 
-    fn sorted_parquet_table_in(session: Arc<SessionContext>, path: &str) -> LTSeqTable {
+    fn sorted_parquet_table_in(session: Arc<SessionContext>, path: &str) -> SeqFrameTable {
         let df = RUNTIME
             .block_on(session.read_parquet(path, ParquetReadOptions::default()))
             .expect("read parquet");
         let schema = Arc::new(df.schema().as_arrow().clone());
-        LTSeqTable::from_df_with_schema(
+        SeqFrameTable::from_df_with_schema(
             session,
             df,
             schema,
@@ -1175,7 +1175,7 @@ mod tests {
     /// linear-scan path.
     fn general_path_count(expr: &PyExpr) -> usize {
         let batch = events();
-        let table = LTSeqTable::from_batches(
+        let table = SeqFrameTable::from_batches(
             create_session_context(),
             vec![batch.clone()],
             batch.schema(),
@@ -1322,7 +1322,7 @@ mod tests {
                 for _ in 0..50 {
                     match gather(outcomes()) {
                         Err(Miss::Failed(err)) => {
-                            assert!(matches!(err, LtseqError::Io { .. }), "{err:?}")
+                            assert!(matches!(err, SeqFrameError::Io { .. }), "{err:?}")
                         }
                         other => panic!(
                             "failed at {failed_at}, declined at {declined_at}: {:?}",
@@ -1359,7 +1359,7 @@ mod tests {
         let pattern = parallel_pattern_match_count(&table, &steps, "u", &path)
             .expect_err("a vanished source is an error, not a fallback");
         for err in [group, pattern] {
-            assert!(matches!(err, LtseqError::Io { .. }), "{err:?}");
+            assert!(matches!(err, SeqFrameError::Io { .. }), "{err:?}");
             assert!(std::error::Error::source(&err).is_some(), "{err:?}");
             assert!(err.to_string().contains("Failed to open Parquet"), "{err}");
         }
@@ -1377,7 +1377,7 @@ mod tests {
         let err = group_ordered_count_impl(&table, &sessionization())
             .expect_err("an unreadable source is an error, not a fallback");
         let _ = std::fs::remove_file(&path);
-        assert!(matches!(err, LtseqError::Io { .. }), "{err:?}");
+        assert!(matches!(err, SeqFrameError::Io { .. }), "{err:?}");
         assert!(
             err.to_string().contains("Failed to read Parquet metadata"),
             "{err}"
@@ -1388,7 +1388,8 @@ mod tests {
     /// the count declines it, and Python counts it through DataFusion.
     #[test]
     fn group_count_declines_a_parquet_directory() {
-        let dir = std::env::temp_dir().join(format!("ltseq_issue152_dir_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("seqframe_issue152_dir_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create the directory");
         let file = write_parquet(&events(), 2, "in_dir");
         std::fs::rename(&file, dir.join("part-0.parquet")).expect("move the file in");
@@ -1464,7 +1465,7 @@ mod tests {
             DataType::UInt64,
         ] {
             let batch = keyed_events(&key_type);
-            let memory = LTSeqTable::from_batches(
+            let memory = SeqFrameTable::from_batches(
                 create_session_context(),
                 vec![batch.clone()],
                 batch.schema(),
@@ -1501,7 +1502,7 @@ mod tests {
     /// Writes `batch` as one row group per entry of `group_rows`.
     fn write_parquet_groups(batch: &RecordBatch, group_rows: &[usize], tag: &str) -> String {
         let path = std::env::temp_dir().join(format!(
-            "ltseq_issue153_{}_{}.parquet",
+            "seqframe_issue153_{}_{}.parquet",
             tag,
             std::process::id()
         ));
@@ -1561,7 +1562,7 @@ mod tests {
                 .expect("valid batch");
                 let case = format!("{key_type}, keys {outer:?} around {inner:?}");
 
-                let memory = LTSeqTable::from_batches(
+                let memory = SeqFrameTable::from_batches(
                     create_session_context(),
                     vec![batch.clone()],
                     batch.schema(),

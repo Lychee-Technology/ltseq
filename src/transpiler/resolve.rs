@@ -17,7 +17,7 @@
 //!   receive, so the schema DataFusion stores for a projection is the
 //!   schema it executes.
 //!
-//! ltseq computes no common or widened type itself (design review of #225,
+//! seqframe computes no common or widened type itself (design review of #225,
 //! decision D-a), with one override from the v0.5 contract (§17.4 rule 2):
 //! before DataFusion coerces a node, a `decimal32` or `decimal64` operand
 //! of arithmetic, `sum` or `avg`, or one that meets another integer or
@@ -50,8 +50,8 @@
 //! expression whose coercion panics would panic again when DataFusion
 //! builds its plan, so [`Resolver::resolve`] reports it as an error instead
 //! of handing it on. DataFusion's main branch computes the precision in
-//! `i32` (apache/datafusion#24851, in no 55.x release so far); until ltseq
-//! adopts it, a pair ltseq leaves to DataFusion behaves differently in debug
+//! `i32` (apache/datafusion#24851, in no 55.x release so far); until seqframe
+//! adopts it, a pair seqframe leaves to DataFusion behaves differently in debug
 //! and release builds (#242).
 
 use std::any::Any;

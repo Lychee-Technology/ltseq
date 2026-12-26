@@ -1,6 +1,6 @@
 # 数值精度
 
-本页说明 LTSeq 目前的数值结果保证到什么程度、精确计算实测要付出多少代价、做了哪些决定，以及需要更高精度时可以怎么做。
+本页说明 SeqFrame 目前的数值结果保证到什么程度、精确计算实测要付出多少代价、做了哪些决定，以及需要更高精度时可以怎么做。
 
 写于 2026-12-24，晚于文中记录的各项决定。行为部分在已发布的 0.1.0 wheel 上核对过（Linux x86-64，pyarrow 25.0.1）。[英文版](NUMERIC_PRECISION.md)内容相同。
 
@@ -48,8 +48,8 @@ M0 在正式实现之前先做了原型，用来测量精确计算的代价。�
 - **当前的包不计算精确的浮点统计。** 0.3.0 预览版保持上述行为。
 - **v0.5 仍然规定结果必须精确**（[契约 §14.2](proposals/v0.5/contract/aggregation.md#142-aggregate-expressions)，仅有英文版）。项目所有者在 2026-12-11 保留了这一要求，并为[每类运算设定了代价上限](proposals/v0.5/review/history/m0-budget-closure.md)。滚动统计和分组很多的统计这两部分，还要等代价更低的设计（#528）。本页不改变契约。
 - **原型代码已在 2026-12-10 删除**（#486，PR #489）。测量数据已经用于决策，而 7000 多行 Rust 代码在每次改动时都要保证能编译。最后一个包含原型的提交是 `5fb8160`。
-- **0.3.0 接受整数溢出、`decimal128` 求和溢出和滚动浮点误差**（[决定记录](https://github.com/Lychee-Technology/ltseq/issues/333#issuecomment-8023635526)），列为[已知限制](reference/limitations.md#integer-overflow)。v0.5 由 #502 和 #501 修正。
-- **0.3.0 接受 `time64[ns]` 被截断**（[决定记录](https://github.com/Lychee-Technology/ltseq/issues/333#issuecomment-8016638981)）。只有小于 1 微秒的部分会受影响，通过 `to_arrow()` 仍能读到精确值。v0.5 会改为报错。
+- **0.3.0 接受整数溢出、`decimal128` 求和溢出和滚动浮点误差**（[决定记录](https://github.com/seqframe/seqframe/issues/333#issuecomment-8023635526)），列为[已知限制](reference/limitations.md#integer-overflow)。v0.5 由 #502 和 #501 修正。
+- **0.3.0 接受 `time64[ns]` 被截断**（[决定记录](https://github.com/seqframe/seqframe/issues/333#issuecomment-8016638981)）。只有小于 1 微秒的部分会受影响，通过 `to_arrow()` 仍能读到精确值。v0.5 会改为报错。
 - **发布检查只记录能影响决定的内容。** PR #595 原本要在九个发布测试环境里分别打印：对没有声明顺序的表，`head` 返回了哪些行。结果九份输出两两不同，也没有依据判断哪份是对的，所以该 PR 于 2026-12-24 关闭。真正必须成立的性质，测试套件已经在断言。
 
 删除原型、接受 `time64[ns]` 截断和关闭 #595 依据同一条原则：无论是结果还是证据，额外的精度只有能改变某个决定或用户得到的结果，才值得长期维护。
@@ -63,10 +63,10 @@ M0 在正式实现之前先做了原型，用来测量精确计算的代价。�
 ```python
 import pyarrow as pa
 from decimal import Decimal
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 amount = pa.array([Decimal("1.10"), Decimal("2.20")], pa.decimal128(20, 2))
-t = LTSeq.from_arrow(pa.table({"g": [1, 1], "amount": amount}))
+t = SeqFrame.from_arrow(pa.table({"g": [1, 1], "amount": amount}))
 t.group_by("g").agg(total=lambda g: g.amount.sum())   # 恰好是 3.30
 ```
 
@@ -76,7 +76,7 @@ t.group_by("g").agg(total=lambda g: g.amount.sum())   # 恰好是 3.30
 
 **2. 可能溢出的整数：先转成 decimal。** 在 `from_arrow` 之前，用 pyarrow 把该列转换为 `pa.decimal128(38, 0)`。
 
-**3. 精确的浮点总和或均值：最后一步在 Python 里做。** 先用 LTSeq 过滤和分组，再用 `math.fsum` 只舍入一次。剩余的每个值都会转成 Python 浮点数，所以请先缩小数据量。
+**3. 精确的浮点总和或均值：最后一步在 Python 里做。** 先用 SeqFrame 过滤和分组，再用 `math.fsum` 只舍入一次。剩余的每个值都会转成 Python 浮点数，所以请先缩小数据量。
 
 ```python
 import math

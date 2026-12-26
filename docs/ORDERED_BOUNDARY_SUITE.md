@@ -1,8 +1,8 @@
 # Ordered boundary kernel: the test suite
 
-The ordered boundary kernel (#557) will find where runs of equal keys start, once, for every operation that needs it. A defect in it would make all of them agree on the same wrong answer, so comparing one consumer with another cannot find it. This suite was therefore written before the kernel (#597), and takes no comparator, canonicalization, mask or expected result from LTSeq.
+The ordered boundary kernel (#557) will find where runs of equal keys start, once, for every operation that needs it. A defect in it would make all of them agree on the same wrong answer, so comparing one consumer with another cannot find it. This suite was therefore written before the kernel (#597), and takes no comparator, canonicalization, mask or expected result from SeqFrame.
 
-There is no production kernel yet. What the suite has been run on are two test doubles, so its results so far say that the suite accepts a correct kernel and rejects the faulty ones listed below. They say nothing about LTSeq's current operations.
+There is no production kernel yet. What the suite has been run on are two test doubles, so its results so far say that the suite accepts a correct kernel and rejects the faulty ones listed below. They say nothing about SeqFrame's current operations.
 
 ## What a kernel must answer
 
@@ -18,10 +18,10 @@ Three things that are easily taken for one another are kept apart:
 
 ## Where it is
 
-- `py-ltseq/tests/fixtures/ordered_boundary.txt`: examples with hand-written answers, read by both halves.
-- `py-ltseq/tests/boundary_kernel/`: the Python suite. Its reference works on Python values; its generator prints a minimized counterexample and the command that replays it.
+- `py-seqframe/tests/fixtures/ordered_boundary.txt`: examples with hand-written answers, read by both halves.
+- `py-seqframe/tests/boundary_kernel/`: the Python suite. Its reference works on Python values; its generator prints a minimized counterexample and the command that replays it.
 - `src/ordered_boundary_suite.rs`: the Rust suite, compiled only under `cargo test`, with a reference of its own. It runs every sequence of length 1 to 8 over {NULL, 0, 1} in every cut on each `cargo test`.
-- `py-ltseq/tests/boundary_kernel/mutants.toml`: each faulty kernel, what it gets wrong and the check that must reject it. A test runs that check on it, so the record cannot go stale. The Rust suite's faults and their checks are in `every_fault_is_rejected`.
+- `py-seqframe/tests/boundary_kernel/mutants.toml`: each faulty kernel, what it gets wrong and the check that must reject it. A test runs that check on it, so the record cannot go stale. The Rust suite's faults and their checks are in `every_fault_is_rejected`.
 - `benchmarks/boundary_inputs.py`: inputs for #158 (uniform, alternating, skewed, nullable, fragmented) with known starts. It times nothing, and neither does any test.
 
 ## Running it
@@ -30,15 +30,15 @@ CI runs the bounded Python suite and the whole Rust suite with the other tests. 
 
 ```bash
 # as in CI
-pytest py-ltseq/tests/boundary_kernel -n 4
+pytest py-seqframe/tests/boundary_kernel -n 4
 cargo test ordered_boundary
 
 # the full suite: every sequence to length 8 (839,808 cases at length 8 alone),
 # 20,000 generated scenarios per path
-LTSEQ_BOUNDARY_SUITE=full pytest py-ltseq/tests/boundary_kernel -n 4 --dist worksteal
+SEQFRAME_BOUNDARY_SUITE=full pytest py-seqframe/tests/boundary_kernel -n 4 --dist worksteal
 
 # other scenarios
-LTSEQ_BOUNDARY_SEED=1 LTSEQ_BOUNDARY_SCENARIOS=5000 pytest py-ltseq/tests/boundary_kernel -k generated
+SEQFRAME_BOUNDARY_SEED=1 SEQFRAME_BOUNDARY_SCENARIOS=5000 pytest py-seqframe/tests/boundary_kernel -k generated
 ```
 
 A counterexample found in a real kernel goes into `regressions.jsonl`, one scenario per line, and stays there.
@@ -63,15 +63,15 @@ Run on 2026-12-24 at commit `1dfd8c2ea81d4f184405ded2c544ba34d78d70d6`, on Linux
 
 | Path | Object |
 |---|---|
-| `py-ltseq/tests/boundary_kernel` | `129eb802228966081f9a4f83b518c3c5642d8c7f` |
-| `py-ltseq/tests/fixtures/ordered_boundary.txt` | `d7d67dc58bea4d36bc30ba911d6cd261d149f36e` |
+| `py-seqframe/tests/boundary_kernel` | `129eb802228966081f9a4f83b518c3c5642d8c7f` |
+| `py-seqframe/tests/fixtures/ordered_boundary.txt` | `d7d67dc58bea4d36bc30ba911d6cd261d149f36e` |
 | `src/ordered_boundary_suite.rs` | `ce93a0740922357fc6d3ed956922a84a2a98401c` |
 
 | Command | Seed | Outcome |
 |---|---|---|
-| `LTSEQ_BOUNDARY_SUITE=full pytest py-ltseq/tests/boundary_kernel -n 6 --dist worksteal` | 597 | 783 passed, none skipped |
-| `pytest py-ltseq/tests/boundary_kernel -n 3 --dist worksteal` | 597 | 777 passed, none skipped |
-| the same with `LTSEQ_BOUNDARY_SEED=1 LTSEQ_BOUNDARY_SCENARIOS=5000 -k "generated or invariants"` | 1 | 131 passed |
+| `SEQFRAME_BOUNDARY_SUITE=full pytest py-seqframe/tests/boundary_kernel -n 6 --dist worksteal` | 597 | 783 passed, none skipped |
+| `pytest py-seqframe/tests/boundary_kernel -n 3 --dist worksteal` | 597 | 777 passed, none skipped |
+| the same with `SEQFRAME_BOUNDARY_SEED=1 SEQFRAME_BOUNDARY_SCENARIOS=5000 -k "generated or invariants"` | 1 | 131 passed |
 | `cargo test`, the whole crate | 597 to 996 | 288 passed, 7 of them this suite's |
 
 Cases the Python checks ran on each path (the default choice, `scalar` forced, `wide` forced):

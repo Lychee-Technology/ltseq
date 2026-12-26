@@ -7,7 +7,7 @@
 
 ## Context
 
-LTSeq is not a pure wrapper around DataFusion. Some operations map cleanly onto native logical plans; some sequence workloads (funnel matching, as-of joins, physical-position ops) are better served by dedicated algorithms than by a generic planner. Design lesson §7.3: "DataFusion Is Strong, but Not Sufficient for Everything."
+SeqFrame is not a pure wrapper around DataFusion. Some operations map cleanly onto native logical plans; some sequence workloads (funnel matching, as-of joins, physical-position ops) are better served by dedicated algorithms than by a generic planner. Design lesson §7.3: "DataFusion Is Strong, but Not Sufficient for Everything."
 
 ## Decision
 
@@ -18,7 +18,7 @@ Maintain **two coexisting execution strategies**, chosen per problem. The hybrid
 
 The Rust core no longer uses SQL. Its last use was an internal method in `src/ops/aggregation.rs` that called `session.sql()` against an **empty** table purely as a WHERE-clause parser and applied the resulting native expression to the lazy `DataFrame::filter()`. Its one library caller, `SQLPartitionedTable.__getitem__`, formatted partition keys into SQL text, which misread dates and had no notation for timestamp, binary and NaN keys (#258); once that caller fetched partitions by typed key values (#347), the method was removed (#348), so a new caller cannot format values into SQL again.
 
-Sort metadata feeds the strategy choice: `LTSeqTable` carries an optional source Parquet path so sorted-Parquet inputs can use direct-scan fast paths instead of full planning ([ADR 0008](0008-explicit-sort-metadata.md)).
+Sort metadata feeds the strategy choice: `SeqFrameTable` carries an optional source Parquet path so sorted-Parquet inputs can use direct-scan fast paths instead of full planning ([ADR 0008](0008-explicit-sort-metadata.md)).
 
 ### Evolution: the retired SQL-fallback path
 
@@ -35,4 +35,4 @@ Earlier, a third strategy existed: generated SQL plus temporary tables (`transpi
 - `docs/ARCHITECTURE.md`: Multi-Path Execution Strategy (the SQL-fallback path described as retired), Design Goals #5
 - `docs/DESIGN_SUMMARY.md`: §5.1–5.3, §7.3
 - `docs/MODULE_GUIDE.md`: `src/ops/*` tour
-- Code: `src/transpiler/`, `src/ops/basic.rs` (`search_first`), `py-ltseq/tests/test_no_materialization_rule.py`
+- Code: `src/transpiler/`, `src/ops/basic.rs` (`search_first`), `py-seqframe/tests/test_no_materialization_rule.py`

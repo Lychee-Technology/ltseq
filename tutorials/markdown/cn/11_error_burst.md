@@ -24,7 +24,7 @@
 ```python
 import random
 
-from ltseq import LTSeq, if_else
+from seqframe import SeqFrame, if_else
 
 rng = random.Random(21)
 levels = (
@@ -42,7 +42,7 @@ for i, lv in enumerate(levels):
         "latency_ms": 80 + (i % 7) * 15 + (900 if lv == "ERROR" else 0),
     })
 
-logs = LTSeq.from_rows(rows).sort("ts")
+logs = SeqFrame.from_rows(rows).sort("ts")
 print(len(logs), "条日志")
 ```
 
@@ -57,7 +57,7 @@ print(len(logs), "条日志")
 两次 `derive` 串联：先造 `is_err` 0/1 列（第二次 derive 要用它），再滚动均值。
 
 ```python
-from ltseq import when
+from seqframe import when
 
 staged = (
     logs

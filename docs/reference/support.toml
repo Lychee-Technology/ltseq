@@ -8,7 +8,7 @@
 # a test run makes a cell more than untested.
 
 intro = """
-**Which environments LTSeq runs in, and the evidence for each.** A cell says
+**Which environments SeqFrame runs in, and the evidence for each.** A cell says
 what has been run there, not what should work: an abi3 wheel tag, a
 classifier or the possibility of a source build is no support promise. The
 package is at version 0.1.0 and the 0.3.0 Public Preview is planned; no
@@ -69,7 +69,7 @@ runner = "macos-15"
 id = "wheel"
 title = "Installing the wheel"
 text = """
-`pip install ltseq` (or `"ltseq[pandas]"`) from the published wheel. There is
+`pip install seqframe` (or `"seqframe[pandas]"`) from the published wheel. There is
 one abi3 wheel per platform, built once for CPython 3.13's stable ABI and
 installed unchanged on every later CPython; the Python layer and the runtime
 still differ per version, so each version is a cell of its own.
@@ -240,7 +240,7 @@ text = "The writers' atomic replacement needs a local POSIX filesystem; see [fil
 id = "E1"
 title = "E1: release workflow run 48252051265 at a0dcce4"
 text = """
-[Run 48252051265](https://github.com/Lychee-Technology/ltseq/actions/runs/48252051265)
+[Run 48252051265](https://github.com/seqframe/seqframe/actions/runs/48252051265)
 of `release.yml` built the abi3 wheels at `a0dcce4`, installed each into a
 clean virtual environment on its own platform, and ran the README Quickstart
 and the suite on CPython 3.13, 3.14 and 3.15; all 12 jobs succeeded and
@@ -259,7 +259,7 @@ CPython 3.13 and 3.14: on Linux x86_64 (`ubuntu-latest`) on every pull request
 and push to `main` (`ci.yml`), and on macOS arm64 (`macos-15`) on version tags
 and by hand (`macos.yml`). Until 2026-12-26 `ci.yml` ran both, and its push run
 for `e5ca1f0`,
-[49049465919](https://github.com/Lychee-Technology/ltseq/actions/runs/49049465919),
+[49049465919](https://github.com/seqframe/seqframe/actions/runs/49049465919),
 passed on both. The `platform-skips` job fails when a test skips on macOS for a
 reason it does not skip for on Linux.
 """
@@ -268,7 +268,7 @@ reason it does not skip for on Linux.
 id = "E3"
 title = "E3: WSL2 is unverified"
 text = """
-The 2026-12-15 [maintainer decision](https://github.com/Lychee-Technology/ltseq/issues/327#issuecomment-7755487368)
+The 2026-12-15 [maintainer decision](https://github.com/seqframe/seqframe/issues/327#issuecomment-7755487368)
 clarifies that the earlier decision required a manual WSL2 check, but did not
 provide evidence that it ran. On 2026-12-17 the owner decided (#281) that the
 core team does not test WSL2 and that no release gate needs a run there, so it

@@ -2,7 +2,7 @@
 //!
 //! Row-wise demand (contract §20.2) and the defined order (§9.1) hold only
 //! while every rewrite DataFusion applies keeps them, and a DataFusion
-//! upgrade adds, renames and re-enables rules without telling LTSeq. The
+//! upgrade adds, renames and re-enables rules without telling SeqFrame. The
 //! trade-off record's rule inventory ("Rule inventory" in
 //! `docs/proposals/v0.5/review/trade-offs.md`) rates every rule a session
 //! runs for errors and for order. These tests hold it to the rules of the
@@ -27,11 +27,11 @@ const RECORD: &str = include_str!("../docs/proposals/v0.5/review/trade-offs.md")
 const TESTS: &[&str] = &[
     include_str!("rewrite_guard.rs"),
     include_str!("ops/aggregation.rs"),
-    include_str!("../py-ltseq/tests/test_rewrite_guards.py"),
-    include_str!("../py-ltseq/tests/test_cast_comparison.py"),
-    include_str!("../py-ltseq/tests/test_float_min_max.py"),
-    include_str!("../py-ltseq/tests/test_offset_slice.py"),
-    include_str!("../py-ltseq/tests/test_declared_order.py"),
+    include_str!("../py-seqframe/tests/test_rewrite_guards.py"),
+    include_str!("../py-seqframe/tests/test_cast_comparison.py"),
+    include_str!("../py-seqframe/tests/test_float_min_max.py"),
+    include_str!("../py-seqframe/tests/test_offset_slice.py"),
+    include_str!("../py-seqframe/tests/test_declared_order.py"),
 ];
 
 /// The lockfile, for the DataFusion version the expression rewrites were
@@ -118,7 +118,7 @@ fn inventory() -> Vec<Row<'static>> {
     table("<!-- rule-inventory:begin", "<!-- rule-inventory:end -->").1
 }
 
-/// `(stage, name)` of every rule a session LTSeq creates runs.
+/// `(stage, name)` of every rule a session SeqFrame creates runs.
 fn running() -> BTreeSet<(&'static str, String)> {
     let session = session_context_with(LayoutOverrides::default());
     let state = session.state();
@@ -221,7 +221,7 @@ fn every_restricted_rule_runs_behind_its_guard() {
         if row.errors == "Restricted" || row.order == "Restricted" {
             let rule = names
                 .iter()
-                .any(|n| n.starts_with("ltseq_") && running.iter().any(|(_, name)| name == n));
+                .any(|n| n.starts_with("seqframe_") && running.iter().any(|(_, name)| name == n));
             assert!(
                 wrapped || rule,
                 "a Restricted rule without a guard: {row:?}"

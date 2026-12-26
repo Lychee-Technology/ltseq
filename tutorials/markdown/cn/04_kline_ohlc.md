@@ -29,7 +29,7 @@ close——这正是**有序分组**的用武之地。
 import random
 from datetime import datetime, timedelta
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 rng = random.Random(11)
 start = datetime(2026, 9, 1, 9, 30)
@@ -47,7 +47,7 @@ while sec < 3600:                                   # 09:30:00 起 1 小时
             })
     sec += rng.randint(8, 25)
 
-ticks = LTSeq.from_rows(rows)
+ticks = SeqFrame.from_rows(rows)
 print(len(ticks), "笔成交")
 ```
 
@@ -71,7 +71,7 @@ print(len(ticks), "笔成交")
 `HH:MM` 标签（供宽表列名/行名使用）。
 
 ```python
-from ltseq.expr import concat_ws
+from seqframe.expr import concat_ws
 
 staged = (
     ticks
@@ -107,7 +107,7 @@ staged.select("ts", "symbol", "bucket", "kline").head(3).show()
 - `r.ts.dt.hour()` / `dt.minute()` 提取时间成分；`//` 是整除（Python 语义，整数
   运算精确 floor），`%` 取余——分桶就是一行表达式。
 - `.s.pad_left(2, "0")` 左补零成定宽字符串；它只接受字符串列，所以整数先
-  `cast("string")`。`concat_ws(":", a, b)` 拼接（来自 `ltseq.expr`，等价 SQL 的
+  `cast("string")`。`concat_ws(":", a, b)` 拼接（来自 `seqframe.expr`，等价 SQL 的
   `CONCAT_WS`）。
 
 ## 第二步 · 分代码构建 K 线：partition + group_sorted
@@ -221,7 +221,7 @@ wide.show()
 2. **有序分组的两问**：分组键是不是声明排序的首键？组内顺序要不要保留？
    两者都"要"就用 `group_sorted`；只关心组统计、不关心组序，用 `group_by` 即可。
 3. **先拆再合**：`partition → 逐组计算 → concat` 是处理"分类别建模"的通用套路，
-   比一条巨型 SQL 更可读，也更贴合 LTSeq 的序列语义。
+   比一条巨型 SQL 更可读，也更贴合 SeqFrame 的序列语义。
 4. **K 线 = 有序聚合**：`g.first()/g.last()` 是行代理（点列名），`g.max()/g.min()/
    g.sum()/g.count()` 是聚合代理（字符串传列名）——两种风格别混。
 

@@ -38,7 +38,7 @@ import tempfile
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "py-ltseq"))
+sys.path.insert(0, str(Path(__file__).parent.parent / "py-seqframe"))
 
 WORKLOADS = [
     "show",
@@ -77,13 +77,13 @@ def write_inputs(directory: Path, rows: int) -> None:
 
 
 def action(workload: str, directory: Path):
-    from ltseq import LTSeq
+    from seqframe import SeqFrame
 
     t_path = str(directory / "t.parquet")
     q_path = str(directory / "q.parquet")
 
     def table():
-        return LTSeq.read_parquet(t_path).sort("i")
+        return SeqFrame.read_parquet(t_path).sort("i")
 
     if workload == "show":
         import contextlib
@@ -106,7 +106,7 @@ def action(workload: str, directory: Path):
         return lambda: table().distinct("k").count()
     if workload == "asof_join":
         return lambda: (
-            table().asof_join(LTSeq.read_parquet(q_path).sort("i"), on="i").count()
+            table().asof_join(SeqFrame.read_parquet(q_path).sort("i"), on="i").count()
         )
     raise ValueError(workload)
 

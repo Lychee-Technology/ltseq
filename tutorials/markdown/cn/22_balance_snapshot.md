@@ -22,9 +22,9 @@
 3. 找出**曾经透支**（余额出现过负数）的账户的当前快照。
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-ledger = LTSeq.from_rows([
+ledger = SeqFrame.from_rows([
     {"account": "A1", "seq": 1, "delta": 100},
     {"account": "A1", "seq": 2, "delta": -30},
     {"account": "A1", "seq": 3, "delta": 20},
@@ -98,7 +98,7 @@ balances.show()
 - 排序键 `(account, seq)` 让每个账户的流水按流水号递增——这是累计需要的；
   同时让同账户行相邻——这是第二步 `group_sorted` 需要的（案例 14/15/18 也是
   这样排序）。
-- 负余额 -110 会被直接写出：LTSeq 不会替你"截断"业务异常，识别它是下一
+- 负余额 -110 会被直接写出：SeqFrame 不会替你"截断"业务异常，识别它是下一
   步的事。
 
 ## 第二步 · 最新快照：group_sorted().last()
@@ -134,7 +134,7 @@ snapshot.show()
 - `group_sorted(key)` 要求分组键是**声明排序的首键**：`sort("account",
   "seq")` 首键恰是 account，满足约束。分组按这个顺序里键值相同的连续行
   划分，和 `group_ordered` 一样。
-- `last()` 返回普通 LTSeq——组尾行的**全部原始列 + 派生列**（含 balance）。
+- `last()` 返回普通 SeqFrame——组尾行的**全部原始列 + 派生列**（含 balance）。
   聚合只留数值：`agg(balance=lambda g: g.balance.max())` 每个账户只剩一个
   数，丢了 seq 与 delta 的上下文——而且这个数是历史最高余额（A1 为 100），
   不是最新余额（-110）。"取行"与"取值"在此分野。

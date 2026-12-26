@@ -1,12 +1,12 @@
-# LTSeq Documentation Guide / LTSeq 文档索引
+# SeqFrame Documentation Guide / SeqFrame 文档索引
 
-This directory contains user, contributor, architecture, API, and performance documentation for LTSeq.
+This directory contains user, contributor, architecture, API, and performance documentation for SeqFrame.
 
-本目录包含 LTSeq 的用户文档、贡献者文档、架构文档、API 文档和性能研究文档。
+本目录包含 SeqFrame 的用户文档、贡献者文档、架构文档、API 文档和性能研究文档。
 
 ## Recommended Reading Paths
 
-### New to LTSeq
+### New to SeqFrame
 
 Start here:
 
@@ -15,14 +15,14 @@ Start here:
 3. [API documentation](api.md), and for the package you have installed the [installed-API reference](reference/api.md), the [support matrix](reference/support.md) and the [known limitations](reference/limitations.md)
 4. [Linking guide](LINKING_GUIDE.md)
 
-### Contributing to LTSeq
+### Contributing to SeqFrame
 
 Start here:
 
 1. `docs/ARCHITECTURE.md`
 2. `docs/MODULE_GUIDE.md`
 3. `docs/DESIGN_SUMMARY.md`
-4. relevant tests in `py-ltseq/tests/`
+4. relevant tests in `py-seqframe/tests/`
 
 ### Reviewing design and performance decisions
 
@@ -36,7 +36,7 @@ Start here:
 
 ## 推荐阅读路径
 
-### 初次了解 LTSeq
+### 初次了解 SeqFrame
 
 建议按以下顺序阅读：
 
@@ -45,14 +45,14 @@ Start here:
 3. [API 文档](api.cn.md)，以及描述你所安装的包的[已安装 API 参考](reference/api.md)、[支持矩阵](reference/support.md)和[已知限制](reference/limitations.md)（仅有英文版）
 4. [关联表指南](LINKING_GUIDE.cn.md)
 
-### 参与 LTSeq 开发
+### 参与 SeqFrame 开发
 
 建议按以下顺序阅读：
 
 1. `docs/ARCHITECTURE.cn.md`
 2. `docs/MODULE_GUIDE.cn.md`
 3. `docs/DESIGN_SUMMARY.md`
-4. `py-ltseq/tests/` 中对应能力的测试文件
+4. `py-seqframe/tests/` 中对应能力的测试文件
 
 ### 阅读设计与性能决策
 
@@ -68,7 +68,7 @@ Start here:
 
 - `docs/ARCHITECTURE.md`: system architecture, runtime layers, execution model, and major constraints
 - `docs/MODULE_GUIDE.md`: contributor-oriented codebase tour and file-by-file navigation
-- `docs/USER_MODEL.md`: user-facing mental model for working with LTSeq
+- `docs/USER_MODEL.md`: user-facing mental model for working with SeqFrame
 - `docs/DESIGN_SUMMARY.md`: current architecture summary and historical design archive
 - `docs/api.md`: API documentation entry point, linking the installed-version pages below, the v0.5 API contract (the target API, not yet implemented) and the archived pre-v0.5 API reference
 - `docs/reference/api.md`: the installed-API reference, generated from the package, its stubs and the v0.5 inventory by `tools/api_reference.py`, with each name's v0.5 lifecycle
@@ -78,7 +78,7 @@ Start here:
 - `docs/NUMERIC_PRECISION.md`: what numeric results guarantee, what exact results were measured to cost, the decisions taken, and the options when you need more precision
 - `docs/LINKING_GUIDE.md`: focused guide for prefix-aliased linking
 - `docs/BENCHMARK.md`: how to run the core and ClickBench benchmarks (see also `benchmarks/README.md`)
-- `docs/BENCHMARK_CROSS_VERSION.md`: comparing LTSeq builds (tags, commits, wheels) reproducibly
+- `docs/BENCHMARK_CROSS_VERSION.md`: comparing SeqFrame builds (tags, commits, wheels) reproducibly
 - `docs/BENCHMARK_AUTORESEARCH.md`: baseline/candidate benchmark comparison, keep/discard evaluation and profiling
 - `docs/ORDERED_BOUNDARY_SUITE.md`: the independent test suite of the ordered boundary kernel (#597): what a kernel must answer, how to run the suite and connect a kernel to it, and what it was checked against
 - `docs/CI_BASELINE.md`: how CI's run times, caches and test durations are collected (`tools/ci_baseline.py`), the workflow inventory and critical path, and the proposed CI targets
@@ -102,7 +102,7 @@ Start here:
 - `docs/NUMERIC_PRECISION.cn.md`：数值结果的保证、精确计算的实测代价、相关决定，以及需要更高精度时的办法
 - `docs/LINKING_GUIDE.cn.md`：中文 Linking 指南
 - `docs/BENCHMARK.md`：核心基准与 ClickBench 对比的运行说明（另见 `benchmarks/README.md`）
-- `docs/BENCHMARK_CROSS_VERSION.md`：可复现地对比 LTSeq 的不同构建（标签、提交、wheel）（仅有英文版）
+- `docs/BENCHMARK_CROSS_VERSION.md`：可复现地对比 SeqFrame 的不同构建（标签、提交、wheel）（仅有英文版）
 - `docs/BENCHMARK_AUTORESEARCH.md`：baseline/candidate 基准对比、keep/discard 评估与性能剖析
 - `docs/ORDERED_BOUNDARY_SUITE.md`：有序边界内核的独立测试套件（#597）：内核必须给出的结果、如何运行该套件并接入内核，以及套件本身的验证依据（仅有英文版）
 - `docs/CI_BASELINE.md`：CI 运行时间、缓存与测试耗时的采集方法（`tools/ci_baseline.py`）、工作流清单与关键路径，以及拟定的 CI 目标（仅有英文版）
@@ -114,7 +114,7 @@ Start here:
 
 ## How These Documents Fit Together
 
-- Read `USER_MODEL.md` to understand how LTSeq is meant to be used.
+- Read `USER_MODEL.md` to understand how SeqFrame is meant to be used.
 - Read `ARCHITECTURE.md` to understand how the system is built.
 - Read `MODULE_GUIDE.md` when you need to change code.
 - Read `DESIGN_SUMMARY.md` for rationale, tradeoffs, and design history.
@@ -122,7 +122,7 @@ Start here:
 
 ## 这些文档如何配合使用
 
-- 先读 `USER_MODEL.cn.md`，理解 LTSeq 希望你如何使用它。
+- 先读 `USER_MODEL.cn.md`，理解 SeqFrame 希望你如何使用它。
 - 再读 `ARCHITECTURE.cn.md`，理解系统是如何构建的。
 - 需要改代码时读 `MODULE_GUIDE.cn.md`。
 - 想了解设计取舍和历史决策时读 `DESIGN_SUMMARY.md`。

@@ -44,7 +44,7 @@ mod types; // PyExpr deserialization
 use crate::engine::{create_session_context, RUNTIME};
 use crate::gil::detached;
 use crate::types::{dict_to_py_expr, PyExpr};
-pub(crate) use error::LtseqError;
+pub(crate) use error::SeqFrameError;
 pub(crate) use format::format_table;
 pub(crate) use metadata::SortSpec;
 
@@ -65,7 +65,7 @@ fn read_source<'a>(
     session: &SessionContext,
     path: &str,
     options: impl ReadOptions<'a> + Send,
-    failed: impl FnOnce(DataFusionError) -> LtseqError,
+    failed: impl FnOnce(DataFusionError) -> SeqFrameError,
 ) -> PyResult<(DataFrame, Option<String>)> {
     let read = detached(py, || {
         Ok(RUNTIME.block_on(source::read_files(session, path, options)))
@@ -76,10 +76,10 @@ fn read_source<'a>(
     })
 }
 
-/// LTSeqTable: Holds DataFusion SessionContext and loaded data
-/// This is the core Rust kernel backing LTSeq
+/// SeqFrameTable: Holds DataFusion SessionContext and loaded data
+/// This is the core Rust kernel backing SeqFrame
 #[pyclass]
-pub struct LTSeqTable {
+pub struct SeqFrameTable {
     session: Arc<SessionContext>,
     // `None` only for a table that was never loaded (`unloaded`), and then
     // `schema` is `None` too. Every result table, zero-row ones included, has
@@ -100,7 +100,7 @@ pub struct LTSeqTable {
 /// A table's plan can hold an expression as deep as
 /// [`stack::MAX_EXPR_DEPTH`], and dropping it recurses through it: the
 /// last table to hold the plan drops it on a stack deep enough (#335).
-impl Drop for LTSeqTable {
+impl Drop for SeqFrameTable {
     fn drop(&mut self) {
         if let Some(dataframe) = self.dataframe.take() {
             stack::guarded(move || drop(dataframe));
@@ -108,10 +108,10 @@ impl Drop for LTSeqTable {
     }
 }
 
-/// Helper constructors for LTSeqTable (non-PyO3).
+/// Helper constructors for SeqFrameTable (non-PyO3).
 ///
 /// These reduce boilerplate across 36+ construction sites in src/ops/*.
-impl LTSeqTable {
+impl SeqFrameTable {
     /// Extract Arrow schema from a DataFusion DFSchema.
     pub(crate) fn schema_from_df(df_schema: &DFSchema) -> Arc<ArrowSchema> {
         let fields: Vec<Field> = df_schema.fields().iter().map(|f| (**f).clone()).collect();
@@ -127,7 +127,7 @@ impl LTSeqTable {
         source_parquet_path: Option<source::ParquetSource>,
     ) -> Self {
         let schema = Self::schema_from_df(df.schema());
-        LTSeqTable {
+        SeqFrameTable {
             session,
             dataframe: Some(Arc::new(df)),
             schema: Some(schema),
@@ -146,7 +146,7 @@ impl LTSeqTable {
         sort_specs: Vec<SortSpec>,
         source_parquet_path: Option<source::ParquetSource>,
     ) -> Self {
-        LTSeqTable {
+        SeqFrameTable {
             session,
             dataframe: Some(Arc::new(df)),
             schema: Some(schema),
@@ -170,10 +170,10 @@ impl LTSeqTable {
         batches: Vec<RecordBatch>,
         schema: Arc<ArrowSchema>,
         sort_specs: Vec<SortSpec>,
-    ) -> Result<Self, LtseqError> {
+    ) -> Result<Self, SeqFrameError> {
         let schema = batches.first().map_or(schema, |batch| batch.schema());
         let mut mem_table = MemTable::try_new(Arc::clone(&schema), vec![batches])
-            .map_err(|e| LtseqError::with_context("Failed to create table", e))?;
+            .map_err(|e| SeqFrameError::with_context("Failed to create table", e))?;
         if !sort_specs.is_empty() {
             mem_table =
                 mem_table.with_sort_order(metadata::sort_specs_to_file_sort_order(&sort_specs));
@@ -181,9 +181,9 @@ impl LTSeqTable {
 
         let result_df = session
             .read_table(Arc::new(mem_table))
-            .map_err(|e| LtseqError::with_context("Failed to read table", e))?;
+            .map_err(|e| SeqFrameError::with_context("Failed to read table", e))?;
 
-        Ok(LTSeqTable {
+        Ok(SeqFrameTable {
             session,
             dataframe: Some(Arc::new(result_df)),
             schema: Some(schema),
@@ -212,10 +212,10 @@ impl LTSeqTable {
         batches: Vec<RecordBatch>,
         schema: Arc<ArrowSchema>,
         sort_specs: Vec<SortSpec>,
-    ) -> Result<Self, LtseqError> {
+    ) -> Result<Self, SeqFrameError> {
         let schema = batches.first().map_or(schema, |batch| batch.schema());
         let df = Self::read_collected(&session, batches, Arc::clone(&schema), &sort_specs)?;
-        Ok(LTSeqTable::from_df_with_schema(
+        Ok(SeqFrameTable::from_df_with_schema(
             session, df, schema, sort_specs, None,
         ))
     }
@@ -230,7 +230,7 @@ impl LTSeqTable {
         batches: Vec<RecordBatch>,
         schema: Arc<ArrowSchema>,
         sort_specs: &[SortSpec],
-    ) -> Result<DataFrame, LtseqError> {
+    ) -> Result<DataFrame, SeqFrameError> {
         let snapshot = StreamingTable::try_new(
             Arc::clone(&schema),
             vec![Arc::new(Collected {
@@ -238,11 +238,11 @@ impl LTSeqTable {
                 batches: batches.into(),
             })],
         )
-        .map_err(|e| LtseqError::with_context("Failed to create table", e))?
+        .map_err(|e| SeqFrameError::with_context("Failed to create table", e))?
         .with_sort_order(metadata::sort_specs_to_df_sort_exprs(sort_specs));
         session
             .read_table(Arc::new(snapshot))
-            .map_err(|e| LtseqError::with_context("Failed to read table", e))
+            .map_err(|e| SeqFrameError::with_context("Failed to read table", e))
     }
 
     /// Create a zero-row table with the given schema.
@@ -255,17 +255,17 @@ impl LTSeqTable {
         session: Arc<SessionContext>,
         schema: Arc<ArrowSchema>,
         sort_specs: Vec<SortSpec>,
-    ) -> Result<Self, LtseqError> {
+    ) -> Result<Self, SeqFrameError> {
         Self::from_batches(session, Vec::new(), schema, sort_specs)
     }
 
-    /// Create a table that has no data source yet, as `LTSeqTable()` does.
+    /// Create a table that has no data source yet, as `SeqFrameTable()` does.
     ///
     /// This is the only state without a plan: operations on it that build a
     /// new table return another unloaded table, and those that need data
-    /// raise `LtseqError::NoData`.
+    /// raise `SeqFrameError::NoData`.
     pub(crate) fn unloaded(session: Arc<SessionContext>) -> Self {
-        LTSeqTable {
+        SeqFrameTable {
             session,
             dataframe: None,
             schema: None,
@@ -282,24 +282,24 @@ impl LTSeqTable {
         self
     }
 
-    /// Get a reference to the DataFrame, or `LtseqError::NoData` if the table
+    /// Get a reference to the DataFrame, or `SeqFrameError::NoData` if the table
     /// was never loaded.
     ///
-    /// Returns `LtseqError` (not `PyErr`) so it is usable inside detached
+    /// Returns `SeqFrameError` (not `PyErr`) so it is usable inside detached
     /// execution closures; `?` in a `PyResult` context converts automatically.
-    pub(crate) fn require_df(&self) -> Result<&Arc<DataFrame>, LtseqError> {
-        self.dataframe.as_ref().ok_or(LtseqError::NoData)
+    pub(crate) fn require_df(&self) -> Result<&Arc<DataFrame>, SeqFrameError> {
+        self.dataframe.as_ref().ok_or(SeqFrameError::NoData)
     }
 
-    /// Get a reference to the schema, or `LtseqError::NoSchema` if unavailable.
-    pub(crate) fn require_schema(&self) -> Result<&Arc<ArrowSchema>, LtseqError> {
-        self.schema.as_ref().ok_or(LtseqError::NoSchema)
+    /// Get a reference to the schema, or `SeqFrameError::NoSchema` if unavailable.
+    pub(crate) fn require_schema(&self) -> Result<&Arc<ArrowSchema>, SeqFrameError> {
+        self.schema.as_ref().ok_or(SeqFrameError::NoSchema)
     }
 
     /// Get references to both the DataFrame and schema.
     pub(crate) fn require_df_and_schema(
         &self,
-    ) -> Result<(&Arc<DataFrame>, &Arc<ArrowSchema>), LtseqError> {
+    ) -> Result<(&Arc<DataFrame>, &Arc<ArrowSchema>), SeqFrameError> {
         Ok((self.require_df()?, self.require_schema()?))
     }
 
@@ -318,17 +318,17 @@ impl LTSeqTable {
     /// Every terminal, writer and positional operation reads rows through
     /// this; `count()` and transforms that do not depend on order use
     /// `require_df`.
-    pub(crate) fn ordered_df(&self) -> Result<DataFrame, LtseqError> {
+    pub(crate) fn ordered_df(&self) -> Result<DataFrame, SeqFrameError> {
         let df = (**self.require_df()?).clone();
         if self.sort_specs.is_empty() || self.plan_in_order {
             return Ok(df);
         }
         ops::sort::sort_unless_ordered(df, metadata::sort_specs_to_df_sort_exprs(&self.sort_specs))
-            .map_err(|e| LtseqError::with_context("Failed to order rows", e))
+            .map_err(|e| SeqFrameError::with_context("Failed to order rows", e))
     }
 }
 
-/// The batches of `LTSeqTable::from_collected`, streamed in their order on
+/// The batches of `SeqFrameTable::from_collected`, streamed in their order on
 /// every execution.
 #[derive(Debug)]
 struct Collected {
@@ -352,10 +352,10 @@ impl PartitionStream for Collected {
 }
 
 #[pymethods]
-impl LTSeqTable {
+impl SeqFrameTable {
     #[new]
     fn new() -> Self {
-        LTSeqTable::unloaded(create_session_context())
+        SeqFrameTable::unloaded(create_session_context())
     }
 
     /// Read CSV file into DataFusion DataFrame
@@ -367,10 +367,10 @@ impl LTSeqTable {
     fn read_csv(&mut self, py: Python<'_>, path: String, has_header: bool) -> PyResult<()> {
         let options = CsvReadOptions::new().has_header(has_header);
         let (df, _) = read_source(py, &self.session, &path, options, |e| {
-            LtseqError::io("Failed to read CSV", e)
+            SeqFrameError::io("Failed to read CSV", e)
         })?;
 
-        self.schema = Some(LTSeqTable::schema_from_df(df.schema()));
+        self.schema = Some(SeqFrameTable::schema_from_df(df.schema()));
         self.dataframe = Some(Arc::new(df));
         self.source_parquet_path = None;
         Ok(())
@@ -387,10 +387,10 @@ impl LTSeqTable {
             &self.session,
             &path,
             ParquetReadOptions::default(),
-            |e| LtseqError::io("Failed to read Parquet", e),
+            |e| SeqFrameError::io("Failed to read Parquet", e),
         )?;
 
-        self.schema = Some(LTSeqTable::schema_from_df(df.schema()));
+        self.schema = Some(SeqFrameTable::schema_from_df(df.schema()));
         self.dataframe = Some(Arc::new(df));
         self.source_parquet_path = Some(source::ParquetSource { file });
         Ok(())
@@ -406,18 +406,18 @@ impl LTSeqTable {
     ///     has_header: Whether the CSV file has a header row (default: true)
     ///
     /// Returns:
-    ///     LTSeqCursor for lazy iteration over batches
+    ///     SeqFrameCursor for lazy iteration over batches
     #[staticmethod]
     #[pyo3(signature = (path, has_header=true))]
     fn scan_csv(
         py: Python<'_>,
         path: String,
         has_header: bool,
-    ) -> PyResult<crate::cursor::LTSeqCursor> {
+    ) -> PyResult<crate::cursor::SeqFrameCursor> {
         let session = create_session_context();
         let options = CsvReadOptions::new().has_header(has_header);
         let (df, _) = read_source(py, &session, &path, options, |e| {
-            LtseqError::runtime("Failed to read CSV", e)
+            SeqFrameError::runtime("Failed to read CSV", e)
         })?;
         detached(py, || crate::cursor::create_cursor(df, path))
     }
@@ -428,50 +428,50 @@ impl LTSeqTable {
     ///     path: Path to Parquet file
     ///
     /// Returns:
-    ///     LTSeqCursor for lazy iteration over batches
+    ///     SeqFrameCursor for lazy iteration over batches
     #[staticmethod]
-    fn scan_parquet(py: Python<'_>, path: String) -> PyResult<crate::cursor::LTSeqCursor> {
+    fn scan_parquet(py: Python<'_>, path: String) -> PyResult<crate::cursor::SeqFrameCursor> {
         let session = create_session_context();
         let (df, _) = read_source(py, &session, &path, ParquetReadOptions::default(), |e| {
-            LtseqError::runtime("Failed to read Parquet", e)
+            SeqFrameError::runtime("Failed to read Parquet", e)
         })?;
         detached(py, || crate::cursor::create_cursor(df, path))
     }
 
-    /// Load and return a CSV file as a fully initialized LTSeqTable.
+    /// Load and return a CSV file as a fully initialized SeqFrameTable.
     ///
     /// This static constructor reads the CSV file into memory and returns
     /// a fully loaded table in one operation, without requiring an
-    /// intermediate LTSeqTable instance.
+    /// intermediate SeqFrameTable instance.
     ///
     /// Args:
     ///     path: Path to CSV file
     ///     has_header: Whether the CSV file has a header row (default: true)
     ///
     /// Returns:
-    ///     LTSeqTable with loaded data
+    ///     SeqFrameTable with loaded data
     #[staticmethod]
     #[pyo3(signature = (path, has_header=true))]
-    fn from_csv(py: Python<'_>, path: String, has_header: bool) -> PyResult<LTSeqTable> {
-        let mut table = LTSeqTable::unloaded(create_session_context());
+    fn from_csv(py: Python<'_>, path: String, has_header: bool) -> PyResult<SeqFrameTable> {
+        let mut table = SeqFrameTable::unloaded(create_session_context());
         table.read_csv(py, path, has_header)?;
         Ok(table)
     }
 
-    /// Load and return a Parquet file as a fully initialized LTSeqTable.
+    /// Load and return a Parquet file as a fully initialized SeqFrameTable.
     ///
     /// This static constructor reads the Parquet file into memory and returns
     /// a fully loaded table in one operation, without requiring an
-    /// intermediate LTSeqTable instance.
+    /// intermediate SeqFrameTable instance.
     ///
     /// Args:
     ///     path: Path to Parquet file
     ///
     /// Returns:
-    ///     LTSeqTable with loaded data
+    ///     SeqFrameTable with loaded data
     #[staticmethod]
-    fn from_parquet(py: Python<'_>, path: String) -> PyResult<LTSeqTable> {
-        let mut table = LTSeqTable::unloaded(create_session_context());
+    fn from_parquet(py: Python<'_>, path: String) -> PyResult<SeqFrameTable> {
+        let mut table = SeqFrameTable::unloaded(create_session_context());
         table.read_parquet(py, path)?;
         Ok(table)
     }
@@ -498,10 +498,10 @@ impl LTSeqTable {
             let df = self
                 .ordered_df()?
                 .limit(0, Some(fetch))
-                .map_err(|e| LtseqError::with_context("Failed to limit rows to show", e))?;
+                .map_err(|e| SeqFrameError::with_context("Failed to limit rows to show", e))?;
             let batches = RUNTIME
                 .block_on(df.collect())
-                .map_err(LtseqError::collect)?;
+                .map_err(SeqFrameError::collect)?;
             Ok(format_table(&batches, schema, n))
         })
     }
@@ -514,7 +514,7 @@ impl LTSeqTable {
         let schema = self
             .schema
             .as_ref()
-            .ok_or_else(|| PyErr::from(LtseqError::NoSchema))?;
+            .ok_or_else(|| PyErr::from(SeqFrameError::NoSchema))?;
         Ok(schema
             .fields()
             .iter()
@@ -575,7 +575,7 @@ impl LTSeqTable {
     ///
     /// Returns:
     ///     PyDict mapping column name (str) -> type string (str)
-    fn preview_join_schema(&self, other: &LTSeqTable, alias: String) -> PyResult<Py<PyDict>> {
+    fn preview_join_schema(&self, other: &SeqFrameTable, alias: String) -> PyResult<Py<PyDict>> {
         let left = self.require_schema()?;
         let right = other.require_schema()?;
         let joined = crate::ops::common::build_prefixed_join_schema(left, right, &alias);
@@ -596,7 +596,7 @@ impl LTSeqTable {
     fn rename_columns(
         &self,
         mapping: std::collections::HashMap<String, String>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         stack::planned(|| crate::ops::basic::rename_columns_impl(self, &mapping))
     }
 
@@ -609,7 +609,7 @@ impl LTSeqTable {
         detached(py, || {
             RUNTIME
                 .block_on((**self.require_df()?).clone().count())
-                .map_err(|e| LtseqError::with_context("Failed to count rows", e))
+                .map_err(|e| SeqFrameError::with_context("Failed to count rows", e))
         })
     }
 
@@ -623,7 +623,7 @@ impl LTSeqTable {
             let logical = df
                 .clone()
                 .into_optimized_plan()
-                .map_err(|e| LtseqError::with_context("Failed to optimize logical plan", e))?;
+                .map_err(|e| SeqFrameError::with_context("Failed to optimize logical plan", e))?;
             Ok((format!("{}", logical.display_indent()), df))
         })?;
 
@@ -631,7 +631,7 @@ impl LTSeqTable {
         let physical_text = detached(py, || {
             let plan = RUNTIME
                 .block_on(df.create_physical_plan())
-                .map_err(|e| LtseqError::with_context("Failed to create physical plan", e))?;
+                .map_err(|e| SeqFrameError::with_context("Failed to create physical plan", e))?;
             let text = displayable(plan.as_ref()).indent(true).to_string();
             Ok(text)
         })?;
@@ -652,8 +652,8 @@ impl LTSeqTable {
     /// metadata.
     ///
     /// Returns:
-    ///     New LTSeqTable backed by the materialized data
-    fn materialize(&self, py: Python<'_>) -> PyResult<LTSeqTable> {
+    ///     New SeqFrameTable backed by the materialized data
+    fn materialize(&self, py: Python<'_>) -> PyResult<SeqFrameTable> {
         detached(py, || crate::ops::basic::materialize_impl(self))
     }
 
@@ -672,7 +672,7 @@ impl LTSeqTable {
     /// Arrow PyCapsule Interface: export this table as an `arrow_array_stream` capsule.
     ///
     /// Lets `pa.table(t)`, `pa.RecordBatchReader.from_stream(t)`, polars,
-    /// duckdb and other Arrow consumers read an LTSeq directly. Semantics:
+    /// duckdb and other Arrow consumers read a SeqFrame directly. Semantics:
     ///
     /// - Planning runs here (detached), so planning errors raise immediately.
     /// - Batches are pulled lazily by the consumer; each call executes the
@@ -707,15 +707,15 @@ impl LTSeqTable {
     ///     expr_dict: Serialized expression dict (from Python)
     ///
     /// Returns:
-    ///     New LTSeqTable with filtered data
-    fn filter(&self, expr_dict: &Bound<'_, PyDict>) -> PyResult<LTSeqTable> {
+    ///     New SeqFrameTable with filtered data
+    fn filter(&self, expr_dict: &Bound<'_, PyDict>) -> PyResult<SeqFrameTable> {
         crate::ops::basic::filter_impl(self, expr_dict)
     }
 
     /// Keep the rows whose columns equal `key`, one row of the table's
     /// distinct keys as any `__arrow_c_stream__` object: the partition of
     /// that key. Its stream is taken under the GIL and read detached.
-    fn filter_key_row(&self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<LTSeqTable> {
+    fn filter_key_row(&self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<SeqFrameTable> {
         let key = crate::arrow_ffi::ImportedStream::from_py(key)?;
         crate::gil::detached_on_own_stack(py, || crate::ops::basic::filter_key_row_impl(self, key))
     }
@@ -729,8 +729,8 @@ impl LTSeqTable {
     ///     expr_dict: Serialized filter expression
     ///
     /// Returns:
-    ///     New LTSeqTable with at most one row
-    fn search_first(&self, expr_dict: &Bound<'_, PyDict>) -> PyResult<LTSeqTable> {
+    ///     New SeqFrameTable with at most one row
+    fn search_first(&self, expr_dict: &Bound<'_, PyDict>) -> PyResult<SeqFrameTable> {
         crate::ops::basic::search_first_impl(self, expr_dict)
     }
 
@@ -741,14 +741,14 @@ impl LTSeqTable {
     ///     partition_by: Optional column name for partitioning (pattern cannot cross partition boundaries)
     ///
     /// Returns:
-    ///     New LTSeqTable with matching rows (the row where step 1 matched)
+    ///     New SeqFrameTable with matching rows (the row where step 1 matched)
     #[pyo3(signature = (step_predicates, partition_by=None))]
     fn search_pattern(
         &self,
         py: Python<'_>,
         step_predicates: Vec<Bound<'_, PyDict>>,
         partition_by: Option<String>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         let steps = parse_exprs(&step_predicates)?;
         // Moved into the closure, so they drop on its guarded stack.
         detached(py, move || {
@@ -784,8 +784,8 @@ impl LTSeqTable {
     ///     exprs: List of serialized expression dicts (from Python)
     ///
     /// Returns:
-    ///     New LTSeqTable with selected columns
-    fn select(&self, exprs: Vec<Bound<'_, PyDict>>) -> PyResult<LTSeqTable> {
+    ///     New SeqFrameTable with selected columns
+    fn select(&self, exprs: Vec<Bound<'_, PyDict>>) -> PyResult<SeqFrameTable> {
         crate::ops::basic::select_impl(self, exprs)
     }
 
@@ -795,8 +795,8 @@ impl LTSeqTable {
     ///     derived_cols: Dict mapping column names to serialized expression dicts
     ///
     /// Returns:
-    ///     New LTSeqTable with added derived columns
-    fn derive(&self, derived_cols: &Bound<'_, PyDict>) -> PyResult<LTSeqTable> {
+    ///     New SeqFrameTable with added derived columns
+    fn derive(&self, derived_cols: &Bound<'_, PyDict>) -> PyResult<SeqFrameTable> {
         crate::ops::derive::derive_impl(self, derived_cols)
     }
 
@@ -804,7 +804,7 @@ impl LTSeqTable {
     fn derive_with_window_functions(
         &self,
         derived_cols: &Bound<'_, PyDict>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::derive::derive_with_window_functions_impl(self, derived_cols)
     }
 
@@ -816,14 +816,14 @@ impl LTSeqTable {
     ///     nulls_last_flags: Per key, whether NULL goes last (default: all last)
     ///
     /// Returns:
-    ///     New LTSeqTable with sorted data
+    ///     New SeqFrameTable with sorted data
     #[pyo3(signature = (sort_exprs, desc_flags, nulls_last_flags=Vec::new()))]
     fn sort(
         &self,
         sort_exprs: Vec<Bound<'_, PyDict>>,
         desc_flags: Vec<bool>,
         nulls_last_flags: Vec<bool>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::sort::sort_impl(self, sort_exprs, desc_flags, nulls_last_flags)
     }
 
@@ -837,7 +837,7 @@ impl LTSeqTable {
     ///     sort_exprs: List of serialized column expression dicts
     ///
     /// Returns:
-    ///     New LTSeqTable with sort metadata set (same underlying data)
+    ///     New SeqFrameTable with sort metadata set (same underlying data)
     #[pyo3(signature = (sort_exprs, desc_flags, nulls_last_flags=Vec::new()))]
     fn assume_sorted(
         &self,
@@ -845,7 +845,7 @@ impl LTSeqTable {
         sort_exprs: Vec<Bound<'_, PyDict>>,
         desc_flags: Vec<bool>,
         nulls_last_flags: Vec<bool>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::sort::assume_sorted_impl(py, self, sort_exprs, desc_flags, nulls_last_flags)
     }
 
@@ -861,7 +861,7 @@ impl LTSeqTable {
         &self,
         grouping_expr: Bound<'_, PyDict>,
         avoid: Vec<String>,
-    ) -> PyResult<(LTSeqTable, (String, String, String))> {
+    ) -> PyResult<(SeqFrameTable, (String, String, String))> {
         let (table, names) = crate::ops::grouping::group_id_impl(self, grouping_expr, &avoid)?;
         Ok((table, names.into()))
     }
@@ -891,7 +891,7 @@ impl LTSeqTable {
     ///
     /// Requires the grouping columns `names` that `group_id` returned.
     /// Returns a new table with only the first row per group.
-    fn first_row(&self, names: (String, String, String)) -> PyResult<LTSeqTable> {
+    fn first_row(&self, names: (String, String, String)) -> PyResult<SeqFrameTable> {
         let names = names.into();
         stack::planned(|| crate::ops::grouping::first_row_impl(self, &names))
     }
@@ -900,7 +900,7 @@ impl LTSeqTable {
     ///
     /// Requires the grouping columns `names` that `group_id` returned.
     /// Returns a new table with only the last row per group.
-    fn last_row(&self, names: (String, String, String)) -> PyResult<LTSeqTable> {
+    fn last_row(&self, names: (String, String, String)) -> PyResult<SeqFrameTable> {
         let names = names.into();
         stack::planned(|| crate::ops::grouping::last_row_impl(self, &names))
     }
@@ -912,8 +912,12 @@ impl LTSeqTable {
     ///                If empty, considers all columns for uniqueness
     ///
     /// Returns:
-    ///     New LTSeqTable with unique rows
-    fn distinct(&self, py: Python<'_>, key_exprs: Vec<Bound<'_, PyDict>>) -> PyResult<LTSeqTable> {
+    ///     New SeqFrameTable with unique rows
+    fn distinct(
+        &self,
+        py: Python<'_>,
+        key_exprs: Vec<Bound<'_, PyDict>>,
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::set_ops::distinct_impl(py, self, key_exprs)
     }
 
@@ -924,8 +928,8 @@ impl LTSeqTable {
     ///     length: Number of rows to include (None = all rows from offset to end)
     ///
     /// Returns:
-    ///     New LTSeqTable with selected row range
-    fn slice(&self, offset: i64, length: Option<i64>) -> PyResult<LTSeqTable> {
+    ///     New SeqFrameTable with selected row range
+    fn slice(&self, offset: i64, length: Option<i64>) -> PyResult<SeqFrameTable> {
         stack::planned(|| crate::ops::basic::slice_impl(self, offset, length))
     }
 
@@ -938,8 +942,8 @@ impl LTSeqTable {
     ///     n: Number of rows to keep (validated in Python)
     ///
     /// Returns:
-    ///     New LTSeqTable with the last `n` rows
-    fn tail(&self, n: usize) -> PyResult<LTSeqTable> {
+    ///     New SeqFrameTable with the last `n` rows
+    fn tail(&self, n: usize) -> PyResult<SeqFrameTable> {
         stack::planned(|| crate::ops::tail::tail_impl(self, n))
     }
 
@@ -950,8 +954,8 @@ impl LTSeqTable {
     ///                Each expression identifies the column(s) to cumulate
     ///
     /// Returns:
-    ///     New LTSeqTable with cumulative sum columns added
-    fn cum_sum(&self, cum_exprs: Vec<Bound<'_, PyDict>>) -> PyResult<LTSeqTable> {
+    ///     New SeqFrameTable with cumulative sum columns added
+    fn cum_sum(&self, cum_exprs: Vec<Bound<'_, PyDict>>) -> PyResult<SeqFrameTable> {
         crate::ops::derive::cum_sum_impl(self, cum_exprs)
     }
 
@@ -967,12 +971,12 @@ impl LTSeqTable {
     ///              Each expression identifies an aggregate function like g.sales.sum()
     ///
     /// Returns:
-    ///     New LTSeqTable with one row per group (or one row for full-table agg)
+    ///     New SeqFrameTable with one row per group (or one row for full-table agg)
     fn agg(
         &self,
         group_expr: Option<Bound<'_, PyDict>>,
         agg_dict: &Bound<'_, PyDict>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::aggregation::agg_impl(self, group_expr, agg_dict)
     }
 
@@ -983,7 +987,7 @@ impl LTSeqTable {
         &self,
         derived: &Bound<'_, PyDict>,
         names: (String, String, String),
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::group_window::derive_group_window_impl(self, derived, &names.into())
     }
 
@@ -994,7 +998,7 @@ impl LTSeqTable {
         &self,
         predicate: &Bound<'_, PyDict>,
         names: (String, String, String),
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::group_window::filter_group_window_impl(self, predicate, &names.into())
     }
 
@@ -1020,12 +1024,12 @@ impl LTSeqTable {
     /// DataFusion cannot build the join plan.
     fn join(
         &self,
-        other: &LTSeqTable,
+        other: &SeqFrameTable,
         left_key_expr_dict: &Bound<'_, PyDict>,
         right_key_expr_dict: &Bound<'_, PyDict>,
         join_type: &str,
         suffix: &str,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::join::join_impl(
             self,
             other,
@@ -1040,12 +1044,12 @@ impl LTSeqTable {
     /// Prefixes every right column with `{alias}_` and keeps all columns.
     fn join_prefixed(
         &self,
-        other: &LTSeqTable,
+        other: &SeqFrameTable,
         left_key_expr_dict: &Bound<'_, PyDict>,
         right_key_expr_dict: &Bound<'_, PyDict>,
         join_type: &str,
         alias: &str,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::join::join_prefixed_impl(
             self,
             other,
@@ -1061,11 +1065,11 @@ impl LTSeqTable {
     /// holds a key in more than one row (#351).
     fn lookup_join(
         &self,
-        other: &LTSeqTable,
+        other: &SeqFrameTable,
         key: &str,
         target_key: &str,
         alias: &str,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         stack::planned(|| crate::ops::lookup::lookup_join_impl(self, other, key, target_key, alias))
     }
 
@@ -1091,7 +1095,7 @@ impl LTSeqTable {
     ///
     /// # Returns
     ///
-    /// A new LTSeqTable with combined columns (right columns prefixed with alias).
+    /// A new SeqFrameTable with combined columns (right columns prefixed with alias).
     /// Unmatched left rows have NULL for right columns.
     ///
     /// # Algorithm
@@ -1102,12 +1106,12 @@ impl LTSeqTable {
     fn asof_join(
         &self,
         py: Python<'_>,
-        other: &LTSeqTable,
+        other: &SeqFrameTable,
         on: (String, String),
         direction: &str,
         suffix: &str,
         by: Vec<(String, String)>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         let (left_by_cols, right_by_cols) = by.into_iter().unzip();
         let options = crate::ops::asof_join::AsofJoinOptions {
             left_time_col: &on.0,
@@ -1137,7 +1141,7 @@ impl LTSeqTable {
     ///
     /// # Returns
     ///
-    /// A new LTSeqTable containing only rows from the left table that have
+    /// A new SeqFrameTable containing only rows from the left table that have
     /// matching keys in the right table.
     ///
     /// # Example Use Cases
@@ -1147,10 +1151,10 @@ impl LTSeqTable {
     /// * Select customers who have active subscriptions
     fn semi_join(
         &self,
-        other: &LTSeqTable,
+        other: &SeqFrameTable,
         left_key_expr_dict: &Bound<'_, PyDict>,
         right_key_expr_dict: &Bound<'_, PyDict>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::join::semi_join_impl(self, other, left_key_expr_dict, right_key_expr_dict)
     }
 
@@ -1169,7 +1173,7 @@ impl LTSeqTable {
     ///
     /// # Returns
     ///
-    /// A new LTSeqTable containing only rows from the left table that have
+    /// A new SeqFrameTable containing only rows from the left table that have
     /// NO matching keys in the right table.
     ///
     /// # Example Use Cases
@@ -1179,10 +1183,10 @@ impl LTSeqTable {
     /// * Select customers who have no active subscriptions
     fn anti_join(
         &self,
-        other: &LTSeqTable,
+        other: &SeqFrameTable,
         left_key_expr_dict: &Bound<'_, PyDict>,
         right_key_expr_dict: &Bound<'_, PyDict>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::join::anti_join_impl(self, other, left_key_expr_dict, right_key_expr_dict)
     }
 
@@ -1200,7 +1204,7 @@ impl LTSeqTable {
     ///
     /// # Returns
     ///
-    /// A new LTSeqTable with pivoted data (one row per unique index combination)
+    /// A new SeqFrameTable with pivoted data (one row per unique index combination)
     ///
     /// # Example
     ///
@@ -1214,7 +1218,7 @@ impl LTSeqTable {
         pivot_col: String,
         value_col: String,
         agg_fn: String,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         detached(py, || {
             crate::ops::pivot::pivot_impl(self, index_cols, pivot_col, value_col, agg_fn)
         })
@@ -1231,12 +1235,12 @@ impl LTSeqTable {
     ///
     /// # Returns
     ///
-    /// A new LTSeqTable containing all rows from both input tables
+    /// A new SeqFrameTable containing all rows from both input tables
     ///
     /// # Errors
     ///
     /// Returns error if schemas don't match or data operations fail
-    fn union(&self, other: &LTSeqTable) -> PyResult<LTSeqTable> {
+    fn union(&self, other: &SeqFrameTable) -> PyResult<SeqFrameTable> {
         stack::planned(|| crate::ops::set_ops::union_impl(self, other))
     }
 
@@ -1253,12 +1257,12 @@ impl LTSeqTable {
     ///
     /// # Returns
     ///
-    /// A new LTSeqTable containing rows present in both tables
+    /// A new SeqFrameTable containing rows present in both tables
     fn intersect(
         &self,
-        other: &LTSeqTable,
+        other: &SeqFrameTable,
         key_expr_dict: Option<Bound<'_, PyDict>>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::set_ops::intersect_impl(self, other, key_expr_dict)
     }
 
@@ -1275,12 +1279,12 @@ impl LTSeqTable {
     ///
     /// # Returns
     ///
-    /// A new LTSeqTable with rows in left table but not in right table
+    /// A new SeqFrameTable with rows in left table but not in right table
     fn diff(
         &self,
-        other: &LTSeqTable,
+        other: &SeqFrameTable,
         key_expr_dict: Option<Bound<'_, PyDict>>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::set_ops::diff_impl(self, other, key_expr_dict)
     }
 
@@ -1318,7 +1322,7 @@ impl LTSeqTable {
     /// share the exporter's buffers. A row that is NULL as a whole (a struct
     /// `ChunkedArray` can have one) raises `ValueError`.
     #[staticmethod]
-    fn from_arrow(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<LTSeqTable> {
+    fn from_arrow(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<SeqFrameTable> {
         let stream = crate::arrow_ffi::ImportedStream::from_py(data)?;
         crate::gil::detached_on_own_stack(py, || crate::ops::io::from_arrow_impl(stream))
     }
@@ -1339,7 +1343,7 @@ impl LTSeqTable {
     fn is_subset(
         &self,
         py: Python<'_>,
-        other: &LTSeqTable,
+        other: &SeqFrameTable,
         key_expr_dict: Option<Bound<'_, PyDict>>,
     ) -> PyResult<bool> {
         crate::ops::set_ops::is_subset_impl(py, self, other, key_expr_dict)
@@ -1348,7 +1352,7 @@ impl LTSeqTable {
     /// Reverse: return rows in reversed order
     ///
     /// Uses ROW_NUMBER() OVER () to assign stable positions, then reverses.
-    fn rvs(&self, py: Python<'_>) -> PyResult<LTSeqTable> {
+    fn rvs(&self, py: Python<'_>) -> PyResult<SeqFrameTable> {
         detached(py, || crate::ops::set_ops::rvs_impl(self))
     }
 
@@ -1356,7 +1360,7 @@ impl LTSeqTable {
     ///
     /// Args:
     ///     n: Step size (must be >= 1)
-    fn step(&self, py: Python<'_>, n: usize) -> PyResult<LTSeqTable> {
+    fn step(&self, py: Python<'_>, n: usize) -> PyResult<SeqFrameTable> {
         detached(py, || crate::ops::set_ops::step_impl(self, n))
     }
 
@@ -1372,14 +1376,14 @@ impl LTSeqTable {
         py: Python<'_>,
         pos: i64,
         row_dict: &Bound<'_, PyDict>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::mutation::insert_row_impl(py, self, pos, row_dict)
     }
 
     /// Delete the row at the given 0-based position (copy-on-write).
     ///
     /// Out-of-range positions are silently ignored (no-op).
-    fn delete_rows(&self, py: Python<'_>, pos: i64) -> PyResult<LTSeqTable> {
+    fn delete_rows(&self, py: Python<'_>, pos: i64) -> PyResult<SeqFrameTable> {
         detached(py, || crate::ops::mutation::delete_rows_impl(self, pos))
     }
 
@@ -1391,7 +1395,7 @@ impl LTSeqTable {
         &self,
         expr_dict: &Bound<'_, PyDict>,
         updates: &Bound<'_, PyDict>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::mutation::conditional_update_impl(self, expr_dict, updates)
     }
 
@@ -1404,7 +1408,7 @@ impl LTSeqTable {
         py: Python<'_>,
         pos: i64,
         updates: &Bound<'_, PyDict>,
-    ) -> PyResult<LTSeqTable> {
+    ) -> PyResult<SeqFrameTable> {
         crate::ops::mutation::modify_row_impl(py, self, pos, updates)
     }
 }
@@ -1445,9 +1449,9 @@ fn datatype_to_schema_string(data_type: &datafusion::arrow::datatypes::DataType)
 }
 
 #[pymodule]
-fn ltseq_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<LTSeqTable>()?;
-    m.add_class::<cursor::LTSeqCursor>()?;
+fn seqframe_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<SeqFrameTable>()?;
+    m.add_class::<cursor::SeqFrameCursor>()?;
     m.add_function(wrap_pyfunction!(transpiler::probe::_cast_class, m)?)?;
     m.add_function(wrap_pyfunction!(transpiler::probe::_holds, m)?)?;
     m.add_function(wrap_pyfunction!(engine::_set_layout_overrides, m)?)?;
@@ -1470,7 +1474,7 @@ mod tests {
     #[test]
     fn from_batches_without_batches_is_a_queryable_zero_row_table() {
         let table =
-            LTSeqTable::from_batches(create_session_context(), Vec::new(), schema(), Vec::new())
+            SeqFrameTable::from_batches(create_session_context(), Vec::new(), schema(), Vec::new())
                 .expect("zero-row table");
 
         assert_eq!(table.require_schema().expect("schema"), &schema());
@@ -1481,8 +1485,8 @@ mod tests {
 
     #[test]
     fn only_a_never_loaded_table_has_no_plan() {
-        let table = LTSeqTable::unloaded(create_session_context());
-        assert!(matches!(table.require_df(), Err(LtseqError::NoData)));
+        let table = SeqFrameTable::unloaded(create_session_context());
+        assert!(matches!(table.require_df(), Err(SeqFrameError::NoData)));
         assert!(table.schema.is_none());
     }
 }

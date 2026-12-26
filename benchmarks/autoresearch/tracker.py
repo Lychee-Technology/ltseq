@@ -55,7 +55,7 @@ def render_trend_table(history: list[dict]) -> str:
         return "_No historical data yet. Run autoresearch at least once to start tracking._\n"
 
     lines = [
-        "| Date | Git SHA | R1 LTSeq (s) | R2 LTSeq (s) | R3 LTSeq (s) |",
+        "| Date | Git SHA | R1 SeqFrame (s) | R2 SeqFrame (s) | R3 SeqFrame (s) |",
         "|------|---------|-------------|-------------|-------------|",
     ]
 
@@ -67,11 +67,11 @@ def render_trend_table(history: list[dict]) -> str:
             for r in run["bench_vs"]["rounds"]:
                 name = r.get("round_name", "")
                 if "R1" in name:
-                    rounds["r1"] = r.get("ltseq", {}).get("median_s", "-")
+                    rounds["r1"] = r.get("seqframe", {}).get("median_s", "-")
                 elif "R2" in name:
-                    rounds["r2"] = r.get("ltseq", {}).get("median_s", "-")
+                    rounds["r2"] = r.get("seqframe", {}).get("median_s", "-")
                 elif "R3" in name:
-                    rounds["r3"] = r.get("ltseq", {}).get("median_s", "-")
+                    rounds["r3"] = r.get("seqframe", {}).get("median_s", "-")
 
         r1 = f"{rounds.get('r1', '-')}"
         r2 = f"{rounds.get('r2', '-')}"
@@ -82,7 +82,7 @@ def render_trend_table(history: list[dict]) -> str:
 
 
 def compute_delta(history: list[dict], key: str) -> str:
-    """Compute delta vs previous run for a metric (e.g. 'r1_ltseq_s')."""
+    """Compute delta vs previous run for a metric (e.g. 'r1_seqframe_s')."""
     if len(history) < 2:
         return "N/A"
     current = _extract_metric(history[0], key)
@@ -95,7 +95,7 @@ def compute_delta(history: list[dict], key: str) -> str:
 
 
 def _extract_metric(run: dict, key: str) -> float | None:
-    """Extract a metric like 'r1_ltseq_s' from a run summary."""
+    """Extract a metric like 'r1_seqframe_s' from a run summary."""
     mapping = {"r1": "R1", "r2": "R2", "r3": "R3"}
     parts = key.split("_")
     if len(parts) < 2:
@@ -107,5 +107,5 @@ def _extract_metric(run: dict, key: str) -> float | None:
     rounds = (run.get("bench_vs") or {}).get("rounds", [])
     for r in rounds:
         if round_name_prefix in r.get("round_name", ""):
-            return r.get("ltseq", {}).get("median_s")
+            return r.get("seqframe", {}).get("median_s")
     return None

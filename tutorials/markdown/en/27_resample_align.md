@@ -33,9 +33,9 @@ This is IoT/monitoring daily life: collection is never perfect; analysis must
 ```python
 from datetime import datetime
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-tel = LTSeq.from_rows([
+tel = SeqFrame.from_rows([
     {"device": "T1", "ts": datetime(2024, 1, 1, 0, 0), "temp": 20.5},
     {"device": "T1", "ts": datetime(2024, 1, 1, 0, 1), "temp": 21.0},
     {"device": "T1", "ts": datetime(2024, 1, 1, 0, 3), "temp": 19.5},
@@ -134,7 +134,7 @@ result onto it. A key **present in the axis but not in the data** gets a row
 of its own — the missing minute, keyed by that minute.
 
 ```python
-axis = LTSeq.from_rows([{"minute": m} for m in range(5)])
+axis = SeqFrame.from_rows([{"minute": m} for m in range(5)])
 
 grid = axis.join(per_min, on="minute", how="left").sort("minute")
 
@@ -210,7 +210,7 @@ filled.show()
 - Backward fill or interpolation? Backward fill is the same fold over the
   reverse order: `grid.sort("minute", desc=True).fold(...)`, then sort back.
   Linear interpolation is best handed to `to_pandas()` and a proper library
-  — LTSeq need not do everything.
+  — SeqFrame need not do everything.
 
 ## Key takeaways
 

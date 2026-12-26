@@ -1,7 +1,7 @@
-//! How ltseq reads a literal next to a value of a known type.
+//! How seqframe reads a literal next to a value of a known type.
 //!
 //! DataFusion coerces a literal the way it coerces a column. For a few
-//! literal kinds that gives an answer ltseq decided against (#145, and the
+//! literal kinds that gives an answer seqframe decided against (#145, and the
 //! design review on #225). [`interpret`] is the complete list of those
 //! exceptions:
 //!
@@ -29,7 +29,7 @@
 //! places the same instant among the column's values.
 //!
 //! The rest of the module is the policy over the facts in `exact`: which
-//! operand types ltseq decides comparisons for ([`exact_domain`]), whether a
+//! operand types seqframe decides comparisons for ([`exact_domain`]), whether a
 //! type holds a literal ([`held`]), whether a literal fits the type of the
 //! values it shares a result column with ([`fit`], decision D-b) and what a
 //! wider result type does to those values ([`widening`], D-m). The
@@ -62,10 +62,10 @@ use super::exact::{
 };
 use crate::types::{decimal_text, decimal_to_f64, timestamp_scalar};
 
-/// How ltseq reads a literal next to a value of some type.
+/// How seqframe reads a literal next to a value of some type.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Reading {
-    /// DataFusion reads the literal as ltseq does: keep it.
+    /// DataFusion reads the literal as seqframe does: keep it.
     Keep,
     /// Use this literal instead.
     Value(ScalarValue),
@@ -92,7 +92,7 @@ pub(crate) enum Position {
 /// of the DataFusion 56 spike). Such a decimal holds multiples of
 /// 10^-scale, and DataFusion 56 casts a string to it by rounding, so `"1"`
 /// is 0 in `decimal128(10, -2)` and compares equal to 0; 55 refused the
-/// cast at collect. LTSeq refuses it where the query is built, in every
+/// cast at collect. SeqFrame refuses it where the query is built, in every
 /// position that casts the string to the decimal: a comparison, an `is_in`
 /// item, a value DataFusion unifies to the decimal, and a `shift` default
 /// (`insert` and `update` refuse a string for any decimal column already).
@@ -247,7 +247,7 @@ pub(crate) fn interpret(
             ))
         }
         // D-j: no integer or decimal equals, exceeds or falls below NaN or
-        // an infinity; the extended reals are not a rule ltseq adds.
+        // an infinity; the extended reals are not a rule seqframe adds.
         (t, _) if kinds_checked && exact_domain(t) && !finite(literal) => Err(format!(
             "{name} is {context}, which has no value for {}; NaN and infinity meet only float \
              columns",
@@ -416,7 +416,7 @@ fn naive_datetime(value: i128, per_second: i64) -> Option<NaiveDateTime> {
     DateTime::from_timestamp(seconds, u32::try_from(nanos).ok()?).map(|utc| utc.naive_utc())
 }
 
-/// The types whose comparisons ltseq decides for itself: integers, decimals
+/// The types whose comparisons seqframe decides for itself: integers, decimals
 /// of any width, dates and timestamps, which hold each of their values
 /// exactly. A float operand keeps DataFusion's float semantics (decision
 /// D-j on #225); strings, Booleans and the other kinds keep DataFusion's
@@ -452,7 +452,7 @@ pub(crate) enum Fit {
     Exactly(ScalarValue),
     /// The type holds no value equal to the literal.
     Inexact,
-    /// Not a pair ltseq judges (a string, a Boolean, a number at a string
+    /// Not a pair seqframe judges (a string, a Boolean, a number at a string
     /// type): the literal is DataFusion's to read, as before #225 (D-h).
     Unjudged,
 }

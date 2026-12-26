@@ -23,9 +23,9 @@ Daily closes `px(date, close)` for 10 trading days. Goals:
 3. If several spans tie for longest, **keep them all**.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-px = LTSeq.from_rows([
+px = SeqFrame.from_rows([
     {"date": "d01", "close": 10.0},
     {"date": "d02", "close": 10.5},
     {"date": "d03", "close": 11.0},
@@ -115,7 +115,7 @@ spans.show()
   declared order; `agg` folds each run into one summary: start `g.first().date`,
   end `g.last().date`, length `g.count()` — all plain group aggregates the docs
   allow.
-- `spans` is an ordinary LTSeq again and chains filter/sort/derive freely —
+- `spans` is an ordinary SeqFrame again and chains filter/sort/derive freely —
   "reduce to a span table, then analyze as a plain table" is the standard
   closing move of ordered grouping.
 
@@ -125,7 +125,7 @@ Filter to rising spans and rank by length. `rank()` assigns the same rank to
 ties, so `rk == 1` keeps **both** spans.
 
 ```python
-from ltseq import rank
+from seqframe import rank
 
 longest = (
     spans

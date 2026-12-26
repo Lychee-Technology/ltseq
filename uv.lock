@@ -355,70 +355,6 @@ wheels = [
 ]
 
 [[package]]
-name = "ltseq"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "pyarrow" },
-]
-
-[package.optional-dependencies]
-pandas = [
-    { name = "pandas" },
-]
-
-[package.dev-dependencies]
-autoresearch = [
-    { name = "duckdb" },
-    { name = "psutil" },
-    { name = "py-spy" },
-]
-bench = [
-    { name = "duckdb" },
-    { name = "psutil" },
-]
-dev = [
-    { name = "ipdb" },
-    { name = "ipykernel" },
-    { name = "maturin" },
-    { name = "nbclient" },
-    { name = "nbformat" },
-    { name = "pandas" },
-    { name = "pyright" },
-    { name = "pytest" },
-    { name = "pytest-xdist" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "pandas", marker = "extra == 'pandas'", specifier = ">=3.0.5" },
-    { name = "pyarrow", specifier = ">=25.0.1" },
-]
-provides-extras = ["pandas"]
-
-[package.metadata.requires-dev]
-autoresearch = [
-    { name = "duckdb", specifier = ">=1.5.5" },
-    { name = "psutil", specifier = ">=7.2.2" },
-    { name = "py-spy", specifier = ">=0.4.2" },
-]
-bench = [
-    { name = "duckdb", specifier = ">=1.5.5" },
-    { name = "psutil", specifier = ">=7.2.2" },
-]
-dev = [
-    { name = "ipdb", specifier = ">=0.13.13" },
-    { name = "ipykernel", specifier = ">=7.4.0" },
-    { name = "maturin", specifier = ">=1.14.1" },
-    { name = "nbclient", specifier = ">=0.11.0" },
-    { name = "nbformat", specifier = ">=5.11.1" },
-    { name = "pandas", specifier = ">=3.0.5" },
-    { name = "pyright", specifier = ">=1.1.411" },
-    { name = "pytest", specifier = ">=9.1.1" },
-    { name = "pytest-xdist", specifier = ">=3.8.0" },
-]
-
-[[package]]
 name = "matplotlib-inline"
 version = "0.2.1"
 source = { registry = "https://pypi.org/simple" }
@@ -962,6 +898,70 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/af/9e/418094adaee6b056ce199051b255448ed872829051e341b2294c80da0977/rpds_py-2026.9.1-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:1c2d1f6da5128eabf34e963d7163a818846075a52568250d006c4c953b40f903", size = 582764, upload-time = "2026-10-04T16:31:36.665Z" },
     { url = "https://files.pythonhosted.org/packages/3d/9b/1698ebf6b840ddfe8b472198abbed6ace35c6e398faeecd6c47dae742a4e/rpds_py-2026.9.1-cp315-cp315t-win32.whl", hash = "sha256:5c6ee90dee3e85e055ddfd502d611643d9b0fd94c818220bda84ec3dacd9b27b", size = 203795, upload-time = "2026-10-04T16:31:38.53Z" },
     { url = "https://files.pythonhosted.org/packages/8a/e2/91f70d804c61f8eac39a417e82aa1024f655ab9e8bdd7393b196242bc41b/rpds_py-2026.9.1-cp315-cp315t-win_amd64.whl", hash = "sha256:fe5ad0664ec772b02c45859041aa17655709cced7a31005817fbbbd988c25567", size = 223037, upload-time = "2026-10-04T16:31:40.468Z" },
+]
+
+[[package]]
+name = "seqframe"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "pyarrow" },
+]
+
+[package.optional-dependencies]
+pandas = [
+    { name = "pandas" },
+]
+
+[package.dev-dependencies]
+autoresearch = [
+    { name = "duckdb" },
+    { name = "psutil" },
+    { name = "py-spy" },
+]
+bench = [
+    { name = "duckdb" },
+    { name = "psutil" },
+]
+dev = [
+    { name = "ipdb" },
+    { name = "ipykernel" },
+    { name = "maturin" },
+    { name = "nbclient" },
+    { name = "nbformat" },
+    { name = "pandas" },
+    { name = "pyright" },
+    { name = "pytest" },
+    { name = "pytest-xdist" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pandas", marker = "extra == 'pandas'", specifier = ">=3.0.5" },
+    { name = "pyarrow", specifier = ">=25.0.1" },
+]
+provides-extras = ["pandas"]
+
+[package.metadata.requires-dev]
+autoresearch = [
+    { name = "duckdb", specifier = ">=1.5.5" },
+    { name = "psutil", specifier = ">=7.2.2" },
+    { name = "py-spy", specifier = ">=0.4.2" },
+]
+bench = [
+    { name = "duckdb", specifier = ">=1.5.5" },
+    { name = "psutil", specifier = ">=7.2.2" },
+]
+dev = [
+    { name = "ipdb", specifier = ">=0.13.13" },
+    { name = "ipykernel", specifier = ">=7.4.0" },
+    { name = "maturin", specifier = ">=1.14.1" },
+    { name = "nbclient", specifier = ">=0.11.0" },
+    { name = "nbformat", specifier = ">=5.11.1" },
+    { name = "pandas", specifier = ">=3.0.5" },
+    { name = "pyright", specifier = ">=1.1.411" },
+    { name = "pytest", specifier = ">=9.1.1" },
+    { name = "pytest-xdist", specifier = ">=3.8.0" },
 ]
 
 [[package]]

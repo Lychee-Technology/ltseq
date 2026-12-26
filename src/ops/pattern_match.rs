@@ -27,10 +27,10 @@ use datafusion::arrow::datatypes::DataType;
 use datafusion::prelude::*;
 
 use crate::engine::RUNTIME;
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::ops::linear_scan::{build_sort_exprs, extract_referenced_columns};
 use crate::types::{LiteralValue, PyExpr};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 
 /// Evaluate a predicate PyExpr against a RecordBatch, returning a BooleanArray.
 ///
@@ -222,7 +222,7 @@ fn eval_lowered_binop(
         let values = eval_expr(expr, batch, name_to_idx)?;
         let name = match expr {
             PyExpr::Column(name) => name.clone(),
-            _ => "__ltseq_operand".to_string(),
+            _ => "__seqframe_operand".to_string(),
         };
         fields.push(Field::new(&name, values.data_type().clone(), true));
         columns.push(values);
@@ -772,8 +772,8 @@ fn build_partition_ids(boundaries: &BooleanArray) -> Vec<u64> {
 
 /// Main entry point: pattern matching over one execution of the table.
 ///
-/// Given a sorted LTSeqTable, N step predicates, and an optional partition_by column,
-/// returns a new LTSeqTable containing only the rows where the sequential pattern matches.
+/// Given a sorted SeqFrameTable, N step predicates, and an optional partition_by column,
+/// returns a new SeqFrameTable containing only the rows where the sequential pattern matches.
 ///
 /// The returned table contains the rows where step 1 matched (i.e., row index i
 /// where step1(i), step2(i+1), ..., stepN(i+N-1) all matched within the same partition).
@@ -791,15 +791,15 @@ fn build_partition_ids(boundaries: &BooleanArray) -> Vec<u64> {
 /// Runs with the GIL released: `lib.rs::search_pattern` deserializes the
 /// predicates under the GIL and wraps this call in `gil::detached`.
 pub fn search_pattern_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     py_exprs: &[PyExpr],
     partition_by: Option<String>,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let schema = table.require_schema()?;
     let num_steps = py_exprs.len();
 
     if num_steps == 0 {
-        return Err(LtseqError::Validation(
+        return Err(SeqFrameError::Validation(
             "search_pattern requires at least one step predicate".into(),
         ));
     }
@@ -821,7 +821,7 @@ pub fn search_pattern_impl(
         .iter()
         .any(|f| referenced_cols.contains(f.name()))
     {
-        return Err(LtseqError::Validation(
+        return Err(SeqFrameError::Validation(
             "No valid columns found in step predicates".into(),
         ));
     }
@@ -829,14 +829,14 @@ pub fn search_pattern_impl(
     // 2. Execute the plan once, in table order, keeping every column
     let batches: Vec<RecordBatch> = RUNTIME
         .block_on(table.ordered_df()?.collect())
-        .map_err(LtseqError::collect)?
+        .map_err(SeqFrameError::collect)?
         .into_iter()
         .filter(|batch| batch.num_rows() > 0)
         .collect();
 
     let n: usize = batches.iter().map(RecordBatch::num_rows).sum();
     if n < num_steps {
-        return LTSeqTable::empty(
+        return SeqFrameTable::empty(
             Arc::clone(&table.session),
             Arc::clone(schema),
             table.sort_specs.clone(),
@@ -856,10 +856,10 @@ pub fn search_pattern_impl(
     //    joined across batches
     let partition_ids = if let Some(ref part_col) = partition_by {
         let idx = *name_to_idx.get(part_col).ok_or_else(|| {
-            LtseqError::Validation(format!("partition_by column '{}' not found", part_col))
+            SeqFrameError::Validation(format!("partition_by column '{}' not found", part_col))
         })?;
         let column = concat_column(&batches, idx)?;
-        let boundaries = compute_partition_boundaries(&column).map_err(LtseqError::Runtime)?;
+        let boundaries = compute_partition_boundaries(&column).map_err(SeqFrameError::Runtime)?;
         Some(build_partition_ids(&boundaries))
     } else {
         None
@@ -901,7 +901,7 @@ pub fn search_pattern_impl(
 
     // 7. If no matches, return empty table with original schema
     if matching_indices.is_empty() {
-        return LTSeqTable::empty(
+        return SeqFrameTable::empty(
             Arc::clone(&table.session),
             Arc::clone(schema),
             table.sort_specs.clone(),
@@ -912,7 +912,7 @@ pub fn search_pattern_impl(
     //    execution
     let result_batch = take_rows(&batches, &matching_indices)?;
 
-    LTSeqTable::from_batches(
+    SeqFrameTable::from_batches(
         Arc::clone(&table.session),
         vec![result_batch],
         batch_schema,
@@ -921,12 +921,12 @@ pub fn search_pattern_impl(
 }
 
 /// A column of every batch, joined into one array.
-fn concat_column(batches: &[RecordBatch], idx: usize) -> Result<ArrayRef, LtseqError> {
+fn concat_column(batches: &[RecordBatch], idx: usize) -> Result<ArrayRef, SeqFrameError> {
     if let [batch] = batches {
         return Ok(Arc::clone(batch.column(idx)));
     }
     let parts: Vec<&dyn Array> = batches.iter().map(|b| b.column(idx).as_ref()).collect();
-    concat(&parts).map_err(|e| LtseqError::Runtime(format!("concat failed: {}", e)))
+    concat(&parts).map_err(|e| SeqFrameError::Runtime(format!("concat failed: {}", e)))
 }
 
 /// A step predicate's mask over the rows of all `batches`, in order: the
@@ -935,17 +935,17 @@ fn step_mask(
     expr: &PyExpr,
     batches: &[RecordBatch],
     name_to_idx: &std::collections::HashMap<String, usize>,
-) -> Result<BooleanArray, LtseqError> {
+) -> Result<BooleanArray, SeqFrameError> {
     let masks = batches
         .iter()
-        .map(|batch| eval_predicate(expr, batch, name_to_idx).map_err(LtseqError::Runtime))
+        .map(|batch| eval_predicate(expr, batch, name_to_idx).map_err(SeqFrameError::Runtime))
         .collect::<Result<Vec<_>, _>>()?;
     if masks.len() == 1 {
         return Ok(masks.into_iter().next().expect("one mask"));
     }
     let parts: Vec<&dyn Array> = masks.iter().map(|m| m as &dyn Array).collect();
     let joined =
-        concat(&parts).map_err(|e| LtseqError::Runtime(format!("concat failed: {}", e)))?;
+        concat(&parts).map_err(|e| SeqFrameError::Runtime(format!("concat failed: {}", e)))?;
     Ok(joined
         .as_any()
         .downcast_ref::<BooleanArray>()
@@ -956,7 +956,7 @@ fn step_mask(
 /// The rows at ascending positions `rows` of the batches read as one
 /// sequence, every column, as one batch. Each row is taken from the batch
 /// that holds it; the batches are not joined first.
-fn take_rows(batches: &[RecordBatch], rows: &[usize]) -> Result<RecordBatch, LtseqError> {
+fn take_rows(batches: &[RecordBatch], rows: &[usize]) -> Result<RecordBatch, SeqFrameError> {
     let mut positions = Vec::with_capacity(rows.len());
     let (mut batch_idx, mut batch_start) = (0, 0);
     for &row in rows {
@@ -972,7 +972,7 @@ fn take_rows(batches: &[RecordBatch], rows: &[usize]) -> Result<RecordBatch, Lts
         .map(|c| {
             let parts: Vec<&dyn Array> = batches.iter().map(|b| b.column(c).as_ref()).collect();
             interleave(&parts, &positions)
-                .map_err(|e| LtseqError::Runtime(format!("take failed: {}", e)))
+                .map_err(|e| SeqFrameError::Runtime(format!("take failed: {}", e)))
         })
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -981,7 +981,7 @@ fn take_rows(batches: &[RecordBatch], rows: &[usize]) -> Result<RecordBatch, Lts
         columns,
         &RecordBatchOptions::new().with_row_count(Some(rows.len())),
     )
-    .map_err(|e| LtseqError::Runtime(format!("RecordBatch creation failed: {}", e)))
+    .map_err(|e| SeqFrameError::Runtime(format!("RecordBatch creation failed: {}", e)))
 }
 
 /// Optimized version: return just the count of matching patterns.
@@ -990,14 +990,14 @@ fn take_rows(batches: &[RecordBatch], rows: &[usize]) -> Result<RecordBatch, Lts
 /// Runs with the GIL released: `lib.rs::search_pattern_count` deserializes
 /// the predicates under the GIL and wraps this call in `gil::detached`.
 pub fn search_pattern_count_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     py_exprs: &[PyExpr],
     partition_by: Option<String>,
-) -> Result<usize, LtseqError> {
+) -> Result<usize, SeqFrameError> {
     let num_steps = py_exprs.len();
 
     if num_steps == 0 {
-        return Err(LtseqError::Validation(
+        return Err(SeqFrameError::Validation(
             "search_pattern requires at least one step predicate".into(),
         ));
     }
@@ -1048,7 +1048,7 @@ pub fn search_pattern_count_impl(
 
     let batch_schema = batches[0].schema();
     let combined = concat_batches(&batch_schema, &batches)
-        .map_err(|e| LtseqError::Runtime(format!("concat_batches failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("concat_batches failed: {}", e)))?;
 
     let n = combined.num_rows();
     if n < num_steps {
@@ -1064,10 +1064,10 @@ pub fn search_pattern_count_impl(
     // 6. Compute partition boundaries if needed
     let partition_ids = if let Some(ref part_col) = partition_by {
         let idx = name_to_idx.get(part_col).ok_or_else(|| {
-            LtseqError::Validation(format!("partition_by column '{}' not found", part_col))
+            SeqFrameError::Validation(format!("partition_by column '{}' not found", part_col))
         })?;
         let boundaries =
-            compute_partition_boundaries(combined.column(*idx)).map_err(LtseqError::Runtime)?;
+            compute_partition_boundaries(combined.column(*idx)).map_err(SeqFrameError::Runtime)?;
         Some(build_partition_ids(&boundaries))
     } else {
         None
@@ -1075,7 +1075,7 @@ pub fn search_pattern_count_impl(
 
     // 7. Evaluate step 1 predicate vectorized (fast rejection filter)
     let step1_mask =
-        eval_predicate(&py_exprs[0], &combined, &name_to_idx).map_err(LtseqError::Runtime)?;
+        eval_predicate(&py_exprs[0], &combined, &name_to_idx).map_err(SeqFrameError::Runtime)?;
 
     // 8. Single-pass scan — count only, with lazy per-row evaluation for steps 2..N
     let max_start = n.saturating_sub(num_steps - 1);
@@ -1120,7 +1120,7 @@ pub fn search_pattern_count_impl(
             let step_masks: Vec<BooleanArray> = py_exprs
                 .iter()
                 .map(|expr| {
-                    eval_predicate(expr, &combined, &name_to_idx).map_err(LtseqError::Runtime)
+                    eval_predicate(expr, &combined, &name_to_idx).map_err(SeqFrameError::Runtime)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
 
@@ -1157,7 +1157,7 @@ fn collect_projected_sorted(
     referenced_cols: &HashSet<String>,
     schema: &Arc<datafusion::arrow::datatypes::Schema>,
     sort_keys: &[crate::SortSpec],
-) -> Result<Vec<RecordBatch>, LtseqError> {
+) -> Result<Vec<RecordBatch>, SeqFrameError> {
     let select_exprs: Vec<Expr> = referenced_cols
         .iter()
         .filter(|col_name| {
@@ -1170,7 +1170,7 @@ fn collect_projected_sorted(
         .collect();
 
     if select_exprs.is_empty() {
-        return Err(LtseqError::Validation(
+        return Err(SeqFrameError::Validation(
             "No valid columns found in step predicates".into(),
         ));
     }
@@ -1178,19 +1178,19 @@ fn collect_projected_sorted(
     let proj = (**df)
         .clone()
         .select(select_exprs)
-        .map_err(|e| LtseqError::Runtime(format!("Projection failed: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Projection failed: {}", e)))?;
 
     let projected_df = if !sort_keys.is_empty() {
         let sort_exprs = build_sort_exprs(sort_keys);
         proj.sort(sort_exprs)
-            .map_err(|e| LtseqError::Runtime(format!("Sort failed: {}", e)))?
+            .map_err(|e| SeqFrameError::Runtime(format!("Sort failed: {}", e)))?
     } else {
         proj
     };
 
     RUNTIME
         .block_on(projected_df.collect())
-        .map_err(LtseqError::collect)
+        .map_err(SeqFrameError::collect)
 }
 
 #[cfg(test)]
@@ -1638,7 +1638,7 @@ mod tests {
     fn counting_table(
         batches: &[&[(i64, i64, i64, i64)]],
         sort_by_k: bool,
-    ) -> (LTSeqTable, Arc<std::sync::atomic::AtomicUsize>) {
+    ) -> (SeqFrameTable, Arc<std::sync::atomic::AtomicUsize>) {
         use datafusion::catalog::streaming::StreamingTable;
         let schema = Arc::new(Schema::new(vec![
             Field::new("k", DataType::Int64, false),
@@ -1690,11 +1690,11 @@ mod tests {
         } else {
             Vec::new()
         };
-        let table = LTSeqTable::from_df_with_schema(session, df, schema, sort_specs, None);
+        let table = SeqFrameTable::from_df_with_schema(session, df, schema, sort_specs, None);
         (table, executions)
     }
 
-    fn column_values(table: &LTSeqTable, name: &str) -> Vec<i64> {
+    fn column_values(table: &SeqFrameTable, name: &str) -> Vec<i64> {
         let batches = RUNTIME
             .block_on(table.ordered_df().expect("plan").collect())
             .expect("collect");

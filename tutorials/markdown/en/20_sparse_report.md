@@ -26,9 +26,9 @@ This is an adjacent-row comparison problem: each value relates only to its
 **previous row**.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-shops = LTSeq.from_rows([
+shops = SeqFrame.from_rows([
     {"region": "east", "city": "shanghai", "sales": 120},
     {"region": "east", "city": "nanjing", "sales": 80},
     {"region": "east", "city": "suzhou", "sales": 60},
@@ -71,7 +71,7 @@ previous, its comparison is NULL, the equality fails, the original value
 survives — NULL semantics land exactly right here.
 
 ```python
-from ltseq import if_else
+from seqframe import if_else
 
 sparse1 = shops.derive(
     region_show=lambda r: if_else(

@@ -2,18 +2,18 @@
 
 - 状态：已采纳（Accepted）
 - 决策日期：2026-07-07（设计规格） · 记录日期：2026-07-26
-- Issue：[#117](https://github.com/Lychee-Technology/ltseq/issues/117)
+- Issue：[#117](https://github.com/seqframe/seqframe/issues/117)
 
 [English](0013-window-over-unification.md)
 
 ## 背景
 
-LTSeq 曾有两套窗口范式，用户要分别记两套规则：
+SeqFrame 曾有两套窗口范式，用户要分别记两套规则：
 
 1. **序列窗口**（`shift`/`rolling`/`diff`/`cum_sum`/`cum_max`/`cum_min`）：依赖前置 `sort()`（表序），分区用 `partition_by=` kwarg。
 2. **排名窗口**（`row_number`/`rank`/`dense_rank`/`ntile`）：用 `.over(partition_by=, order_by=, desc=)`。
 
-对序列窗口调用 `.over()` 会抛 `NotImplementedError`。关键前提：Rust 窗口 planner（`src/transpiler/window_native.rs`）**早已**为全部序列窗口实现了 `partition_by`（`extract_partition_by`/`finalize_window_expr`，由 `py-ltseq/tests/test_window_partition_by.py` 覆盖），因此这是纯 API 统一，**不新增任何计算能力**。
+对序列窗口调用 `.over()` 会抛 `NotImplementedError`。关键前提：Rust 窗口 planner（`src/transpiler/window_native.rs`）**早已**为全部序列窗口实现了 `partition_by`（`extract_partition_by`/`finalize_window_expr`，由 `py-seqframe/tests/test_window_partition_by.py` 覆盖），因此这是纯 API 统一，**不新增任何计算能力**。
 
 ## 决策
 
@@ -25,7 +25,7 @@ LTSeq 曾有两套窗口范式，用户要分别记两套规则：
 - **支持维度**：序列窗口的 `.over()` 支持 `partition_by` **和** `order_by`(+`desc`)；`order_by` 覆盖表序。
 - **非窗口守卫**：对真正的非窗口表达式（如 `r.age.over(...)`）调用 `.over()` 仍然报错，现改为普通 `ValueError`，并删去旧的「#117 未实现」话术。
 - **线格式不变**：现有 `{"type":"Window", expr, partition_by, order_by, descending}` 序列化已能携带全部信息，不涉及跨边界协议变更。
-- 业界对照：PySpark 的 `.over(Window.partitionBy(...).orderBy(...))` 与 Polars 的 `.over()`；本决策让 LTSeq 两套窗口收敛为一致的心智模型。
+- 业界对照：PySpark 的 `.over(Window.partitionBy(...).orderBy(...))` 与 Polars 的 `.over()`；本决策让 SeqFrame 两套窗口收敛为一致的心智模型。
 
 ## 备选方案
 
@@ -43,5 +43,5 @@ LTSeq 曾有两套窗口范式，用户要分别记两套规则：
 
 - `docs/superpowers/specs/2026-07-07-window-over-unification-design.md`: 完整设计（决策、方案 A/B、实现注记、测试计划、非目标）
 - `docs/api.cn.md`: §3.1（统一 `.over()` 规则、rolling/shift 语义）
-- `src/transpiler/window_native.rs`、`py-ltseq/ltseq/expr/types.py`
-- `py-ltseq/tests/test_window_over.py`、`test_window_partition_by.py`
+- `src/transpiler/window_native.rs`、`py-seqframe/seqframe/expr/types.py`
+- `py-seqframe/tests/test_window_over.py`、`test_window_partition_by.py`

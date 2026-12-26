@@ -1,7 +1,7 @@
 """The foundation suite (#599): one workload per execution shape the harness must handle.
 
 It exists to exercise the harness and to give a first comparison of two
-builds, not to cover LTSeq's operators; BENCH-02 to BENCH-05 add those as
+builds, not to cover SeqFrame's operators; BENCH-02 to BENCH-05 add those as
 suites of their own. Any edit to this file changes the suite's digest, and
 runs of different digests are not compared.
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from crossver.api import SCALAR, SUM_TOLERANCE, Adapter, Dataset, Suite, Workload
+from crossver.api import SCALAR, SUM_TOLERANCE, Adapter, Dataset, Suite, Workload, table_class
 
 SESSION_GAP = 1800
 
@@ -67,16 +67,16 @@ def _events(dataset_id: str, rows: int, row_group_rows: int, *, sha256: str, con
 # --- Adapters -----------------------------------------------------------------
 
 
-def scan(ltseq: Any, path: str) -> Any:
-    return ltseq.LTSeq.read_parquet(path)
+def scan(package: Any, path: str) -> Any:
+    return table_class(package).read_parquet(path)
 
 
-def scan_by_id(ltseq: Any, path: str) -> Any:
-    return scan(ltseq, path).assume_sorted("id")
+def scan_by_id(package: Any, path: str) -> Any:
+    return scan(package, path).assume_sorted("id")
 
 
-def scan_by_session(ltseq: Any, path: str) -> Any:
-    return scan(ltseq, path).assume_sorted("user", "ts")
+def scan_by_session(package: Any, path: str) -> Any:
+    return scan(package, path).assume_sorted("user", "ts")
 
 
 def tail_from_count(t: Any) -> Any:
@@ -90,12 +90,12 @@ def pattern_count(t: Any) -> Any:
     )
 
 
-def matches_without_an_order(ltseq: Any) -> bool:
+def matches_without_an_order(package: Any) -> bool:
     """Whether ``search_pattern_count`` runs on a table that declares no order (it raises since #573)."""
-    t = ltseq.LTSeq.from_dict({"user": [1, 1, 1], "category": ["A", "B", "C"]})
+    t = table_class(package).from_dict({"user": [1, 1, 1], "category": ["A", "B", "C"]})
     try:
         pattern_count(t)()
-    except ltseq.SortRequiredError:
+    except package.SortRequiredError:
         return False
     return True
 

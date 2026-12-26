@@ -19,7 +19,7 @@ history before the retirement (`65c5924`).
 
 | Path | Does |
 |---|---|
-| `runner.py` | Runs `bench_vs.py` (ClickBench rounds, LTSeq against DuckDB, each round validated against DuckDB) and optionally `bench_core.py`; with `--profile`, writes flamegraphs and a hotspot report. Run directories go to `results/` (gitignored) or `--output-dir`. |
+| `runner.py` | Runs `bench_vs.py` (ClickBench rounds, SeqFrame against DuckDB, each round validated against DuckDB) and optionally `bench_core.py`; with `--profile`, writes flamegraphs and a hotspot report. Run directories go to `results/` (gitignored) or `--output-dir`. |
 | `profiler.py`, `analyzer.py`, `hypothesis.py`, `report.py`, `tracker.py` | Profiling with py-spy or perf + inferno, hotspot extraction from the SVGs, a static list of known optimization patterns matched against hotspots, the Markdown report, and run history. Used by `runner.py`. |
 | `pilot/common.py` | Target definitions (`TARGETS`), the shared capture step, summary and diff builders. |
 | `pilot/scripts/benchmark_baseline.py`, `benchmark_candidate.py` | Build the release extension, run the target's rounds through `runner.py`, and write `benchmark-summary.json` plus a Markdown table. |
@@ -156,7 +156,7 @@ read as noise limits.
 - The default is 3 timed iterations. p95 over three samples is 0.9 of the way
   from the second-slowest to the slowest, so it is close to a single sample.
   The median is the middle of three.
-- `bench_vs.py` runs LTSeq and DuckDB in one process and records its memory
+- `bench_vs.py` runs SeqFrame and DuckDB in one process and records its memory
   figure as an RSS difference, not a peak (#331). The gate does not use memory.
 
 Calibrating a target, before relying on its decisions:

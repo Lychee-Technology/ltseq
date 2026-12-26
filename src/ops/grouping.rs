@@ -1,4 +1,4 @@
-//! Grouping operations for LTSeqTable
+//! Grouping operations for SeqFrameTable
 //!
 //! Provides consecutive group identification and first/last row selection.
 //!
@@ -29,7 +29,7 @@
 //! (PARTITION BY __group_id__).
 
 use crate::engine::RUNTIME;
-use crate::error::LtseqError;
+use crate::error::SeqFrameError;
 use crate::ops::common::{column, free_names, select_windowed};
 use crate::ops::group_window::{original_column_exprs, original_order};
 use crate::ops::linear_scan::{can_linear_scan, linear_scan_group_id};
@@ -37,7 +37,7 @@ use crate::transpiler::contains_window_function;
 use crate::transpiler::pyexpr_to_datafusion;
 use crate::transpiler::window_native::{finalize_window_expr, pyexpr_to_window_expr};
 use crate::types::{dict_to_py_expr, PyExpr};
-use crate::LTSeqTable;
+use crate::SeqFrameTable;
 use datafusion::arrow::datatypes::{DataType, Schema as ArrowSchema};
 use datafusion::functions_window::expr_fn::{lag, row_number};
 use datafusion::logical_expr::expr::Sort;
@@ -111,11 +111,11 @@ impl GroupColumns {
 /// Runs with the GIL released: `lib.rs::group_ordered_count` deserializes the
 /// predicate under the GIL and wraps this call in `gil::detached`. Both paths
 /// below (the rayon Parquet scan and the general linear scan) are pure Rust
-/// and report `LtseqError`.
+/// and report `SeqFrameError`.
 pub fn group_ordered_count_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     py_expr: &PyExpr,
-) -> Result<Option<usize>, LtseqError> {
+) -> Result<Option<usize>, SeqFrameError> {
     // Only works for linear scan predicates (shift-based boundary detection)
     // whose result the kernel computes as DataFusion would.
     if !can_linear_scan(py_expr, table.require_schema()?) {
@@ -159,13 +159,13 @@ pub fn group_ordered_count_impl(
             datafusion::common::ScalarValue::Int64(Some(1)),
             None,
         )))
-        .map_err(|e| LtseqError::with_context("Failed to plan the group count", e))?;
-    // A failed execution is the `LtseqError::collect` every terminal raises,
+        .map_err(|e| SeqFrameError::with_context("Failed to plan the group count", e))?;
+    // A failed execution is the `SeqFrameError::collect` every terminal raises,
     // so this count and the materialized first rows raise one class.
     RUNTIME
         .block_on(filtered.count())
         .map(Some)
-        .map_err(LtseqError::collect)
+        .map_err(SeqFrameError::collect)
 }
 
 /// Add __group_id__, __group_count__, and __rn__ columns to identify consecutive groups.
@@ -182,14 +182,14 @@ pub fn group_ordered_count_impl(
 /// The four working columns take names no column of the table has and none
 /// of `avoid` (#346); the result comes with the names of the three it keeps.
 pub fn group_id_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     grouping_expr: Bound<'_, PyDict>,
     avoid: &[String],
-) -> PyResult<(LTSeqTable, GroupColumns)> {
+) -> PyResult<(SeqFrameTable, GroupColumns)> {
     // A never-loaded table yields another never-loaded table
     if table.dataframe.is_none() {
         return Ok((
-            LTSeqTable::unloaded(Arc::clone(&table.session)),
+            SeqFrameTable::unloaded(Arc::clone(&table.session)),
             GroupColumns::default(),
         ));
     }
@@ -229,13 +229,13 @@ struct WorkingColumns<'a> {
 /// [`group_id_impl`] once its expression is deserialized and its working
 /// columns named.
 fn group_id_parsed(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     df: &Arc<DataFrame>,
     schema: &ArrowSchema,
     py_expr: PyExpr,
     working: WorkingColumns<'_>,
     names: &GroupColumns,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     let WorkingColumns { boundary, pos } = working;
     // NOTE: no linear-scan branch here. linear_scan_group_id returns a
     // METADATA-ONLY table (__group_id__/__group_count__/__rn__ without the
@@ -260,7 +260,7 @@ fn group_id_parsed(
     let (plain_df, plain_schema) = without_views(df, schema)?;
     let df = &plain_df;
     let schema = plain_schema.as_ref().unwrap_or(schema);
-    let read_as_input = |expr: Expr| -> Result<Expr, LtseqError> {
+    let read_as_input = |expr: Expr| -> Result<Expr, SeqFrameError> {
         if plain_schema.is_some() {
             reading_views(expr, input_schema)
         } else {
@@ -313,7 +313,7 @@ fn group_id_parsed(
     let pos_expr = row_number()
         .order_by(order_by.clone())
         .build()
-        .map_err(|e| LtseqError::Runtime(format!("Failed to build row_number window: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to build row_number window: {}", e)))?;
     select_exprs.push(pos_expr.alias(pos));
     let mut total_order = order_by.clone();
     total_order.push(column(pos).sort(true, false));
@@ -321,7 +321,7 @@ fn group_id_parsed(
     // Each window function is staged under a name no input column has
     // (`select_windowed`, #346).
     let df_with_boundary = select_windowed((**df).clone(), select_exprs)
-        .map_err(|e| LtseqError::Runtime(format!("Failed to add __boundary__ column: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to add __boundary__ column: {}", e)))?;
 
     // ── Step 3: Native window expressions — no materialization ─────
     // From __boundary__ (boolean), build:
@@ -376,7 +376,7 @@ fn group_id_parsed(
             },
         })),
         _ => {
-            return Err(LtseqError::Runtime(
+            return Err(SeqFrameError::Runtime(
                 "Expected AggregateFunction from sum()".into(),
             ));
         }
@@ -392,7 +392,7 @@ fn group_id_parsed(
     step3a_exprs.push(group_id_expr.alias(&names.id));
 
     let df_with_group_id = select_windowed(df_with_boundary, step3a_exprs)
-        .map_err(|e| LtseqError::Runtime(format!("Failed to add __group_id__ column: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to add __group_id__ column: {}", e)))?;
 
     // Build __group_count__: COUNT(*) OVER (PARTITION BY __group_id__)
     let group_id_col = column(&names.id);
@@ -415,7 +415,7 @@ fn group_id_parsed(
             },
         })),
         _ => {
-            return Err(LtseqError::Runtime(
+            return Err(SeqFrameError::Runtime(
                 "Expected AggregateFunction from count()".into(),
             ));
         }
@@ -428,7 +428,7 @@ fn group_id_parsed(
         .partition_by(vec![group_id_col])
         .order_by(total_order)
         .build()
-        .map_err(|e| LtseqError::Runtime(format!("Failed to build row_number window: {}", e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to build row_number window: {}", e)))?;
 
     // Build final select: original columns + __group_id__ + __group_count__ + __rn__
     let mut final_exprs: Vec<Expr> = schema
@@ -446,7 +446,7 @@ fn group_id_parsed(
     // declared order (`with_plan_in_order` below), as the group window
     // operations end with.
     let windowed = select_windowed(df_with_group_id, final_exprs).map_err(|e| {
-        LtseqError::Runtime(format!(
+        SeqFrameError::Runtime(format!(
             "Failed to add __group_count__ and __rn__ columns: {}",
             e
         ))
@@ -460,7 +460,7 @@ fn group_id_parsed(
     };
     let result_df = windowed
         .sort(original_order(names))
-        .map_err(|e| LtseqError::with_context("Failed to order the groups", e))?;
+        .map_err(|e| SeqFrameError::with_context("Failed to order the groups", e))?;
 
     // Build result schema with internal columns
     let mut result_fields: Vec<datafusion::arrow::datatypes::Field> = input_schema
@@ -485,7 +485,7 @@ fn group_id_parsed(
     ));
     let result_schema = Arc::new(ArrowSchema::new(result_fields));
 
-    Ok(LTSeqTable::from_df_with_schema(
+    Ok(SeqFrameTable::from_df_with_schema(
         Arc::clone(&table.session),
         result_df,
         result_schema,
@@ -520,7 +520,7 @@ fn plain_type(data_type: &DataType) -> Option<DataType> {
 fn without_views(
     df: &Arc<DataFrame>,
     schema: &ArrowSchema,
-) -> Result<(Arc<DataFrame>, Option<ArrowSchema>), LtseqError> {
+) -> Result<(Arc<DataFrame>, Option<ArrowSchema>), SeqFrameError> {
     if !schema
         .fields()
         .iter()
@@ -542,7 +542,7 @@ fn without_views(
     let plain = (**df)
         .clone()
         .select(exprs)
-        .map_err(|e| LtseqError::with_context("Failed to cast view columns", e))?;
+        .map_err(|e| SeqFrameError::with_context("Failed to cast view columns", e))?;
     let plain_schema = plain.schema().as_arrow().clone();
     Ok((Arc::new(plain), Some(plain_schema)))
 }
@@ -556,7 +556,7 @@ fn without_views(
 /// other keys, and other groups, than `derive` computes from the same
 /// lambda. The casts are evaluated inside each operator, so the views they
 /// make do not travel from one operator to the next.
-fn reading_views(expr: Expr, schema: &ArrowSchema) -> Result<Expr, LtseqError> {
+fn reading_views(expr: Expr, schema: &ArrowSchema) -> Result<Expr, SeqFrameError> {
     use datafusion::common::tree_node::{Transformed, TreeNode};
     expr.transform_up(|e| match &e {
         Expr::Column(c) => match schema.field_with_name(&c.name) {
@@ -568,12 +568,12 @@ fn reading_views(expr: Expr, schema: &ArrowSchema) -> Result<Expr, LtseqError> {
         _ => Ok(Transformed::no(e)),
     })
     .map(|t| t.data)
-    .map_err(|e| LtseqError::with_context("Failed to read the view columns", e))
+    .map_err(|e| SeqFrameError::with_context("Failed to read the view columns", e))
 }
 
 /// `df`, whose leading columns are those of `schema` with `without_views`
 /// applied, with those columns cast back to the types of `schema`.
-fn with_views(df: DataFrame, schema: &ArrowSchema) -> Result<DataFrame, LtseqError> {
+fn with_views(df: DataFrame, schema: &ArrowSchema) -> Result<DataFrame, SeqFrameError> {
     let exprs = df
         .schema()
         .fields()
@@ -589,7 +589,7 @@ fn with_views(df: DataFrame, schema: &ArrowSchema) -> Result<DataFrame, LtseqErr
         })
         .collect::<Vec<_>>();
     df.select(exprs)
-        .map_err(|e| LtseqError::with_context("Failed to cast view columns back", e))
+        .map_err(|e| SeqFrameError::with_context("Failed to cast view columns back", e))
 }
 
 /// Get only the first row of each group of a `group_id_impl` product whose
@@ -597,31 +597,37 @@ fn with_views(df: DataFrame, schema: &ArrowSchema) -> Result<DataFrame, LtseqErr
 ///
 /// It clones a plan that may hold deep expressions, so `lib.rs` runs it
 /// through `stack::planned` (#335).
-pub fn first_row_impl(table: &LTSeqTable, names: &GroupColumns) -> Result<LTSeqTable, LtseqError> {
+pub fn first_row_impl(
+    table: &SeqFrameTable,
+    names: &GroupColumns,
+) -> Result<SeqFrameTable, SeqFrameError> {
     first_or_last_row_impl(table, true, names)
 }
 
 /// Get only the last row of each group, as [`first_row_impl`] the first
-pub fn last_row_impl(table: &LTSeqTable, names: &GroupColumns) -> Result<LTSeqTable, LtseqError> {
+pub fn last_row_impl(
+    table: &SeqFrameTable,
+    names: &GroupColumns,
+) -> Result<SeqFrameTable, SeqFrameError> {
     first_or_last_row_impl(table, false, names)
 }
 
 /// Shared implementation for first_row and last_row
 fn first_or_last_row_impl(
-    table: &LTSeqTable,
+    table: &SeqFrameTable,
     is_first: bool,
     names: &GroupColumns,
-) -> Result<LTSeqTable, LtseqError> {
+) -> Result<SeqFrameTable, SeqFrameError> {
     // A never-loaded table yields another never-loaded table
     if table.dataframe.is_none() {
-        return Ok(LTSeqTable::unloaded(Arc::clone(&table.session)));
+        return Ok(SeqFrameTable::unloaded(Arc::clone(&table.session)));
     }
     let (df, schema) = table.require_df_and_schema()?;
 
     let has = |name: &str| schema.fields().iter().any(|f| f.name() == name);
     // Verify the group id column exists
     if !has(&names.id) {
-        return Err(LtseqError::Validation(format!(
+        return Err(SeqFrameError::Validation(format!(
             "{} column not found. Call flatten() first.",
             names.id
         )));
@@ -638,7 +644,7 @@ fn first_or_last_row_impl(
         (true, true, _) => (column(&names.rn).eq(lit(1i64)), "first"),
         (false, true, true) => (column(&names.rn).eq(column(&names.count)), "last"),
         _ => {
-            return Err(LtseqError::Validation(
+            return Err(SeqFrameError::Validation(
                 "first_row/last_row require __rn__ and __group_count__ from flatten(); \
                  legacy group_id tables without them are no longer supported"
                     .into(),
@@ -649,7 +655,7 @@ fn first_or_last_row_impl(
     let picked = (**df)
         .clone()
         .filter(predicate)
-        .map_err(|e| LtseqError::Runtime(format!("Failed to filter {} rows: {}", which, e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to filter {} rows: {}", which, e)))?;
 
     // Drop the grouping columns by exact name (issue #214): a user column
     // such as `__rn_x` is not one of them, nor is a user column `__rn__`
@@ -660,10 +666,10 @@ fn first_or_last_row_impl(
     // return the filtered DF in group order: count() still works on it, and
     // it holds no column to declare an order by.
     if keep_cols.is_empty() {
-        let result = picked
-            .sort(original_order(names))
-            .map_err(|e| LtseqError::Runtime(format!("Failed to order {} rows: {}", which, e)))?;
-        return Ok(LTSeqTable::from_df(
+        let result = picked.sort(original_order(names)).map_err(|e| {
+            SeqFrameError::Runtime(format!("Failed to order {} rows: {}", which, e))
+        })?;
+        return Ok(SeqFrameTable::from_df(
             Arc::clone(&table.session),
             result,
             Vec::new(),
@@ -694,9 +700,9 @@ fn first_or_last_row_impl(
         .select(positioned)
         .and_then(|df| df.sort(order))
         .and_then(|df| df.select(keep_cols))
-        .map_err(|e| LtseqError::Runtime(format!("Failed to order {} rows: {}", which, e)))?;
+        .map_err(|e| SeqFrameError::Runtime(format!("Failed to order {} rows: {}", which, e)))?;
 
-    Ok(LTSeqTable::from_df(
+    Ok(SeqFrameTable::from_df(
         Arc::clone(&table.session),
         result,
         table.sort_specs.clone(),
@@ -714,7 +720,7 @@ mod tests {
     /// A table with the columns of a `flatten()` product, its rows in reverse
     /// group order: groups 3, 2 and 1, each in row order. `v` is ten times
     /// the group id plus the row number.
-    fn flattened_in_reverse_group_order() -> LTSeqTable {
+    fn flattened_in_reverse_group_order() -> SeqFrameTable {
         let groups: Vec<i64> = vec![3, 3, 2, 1, 1, 1];
         let counts: Vec<i64> = vec![2, 2, 1, 3, 3, 3];
         let rns: Vec<i64> = vec![1, 2, 1, 1, 2, 3];
@@ -732,12 +738,12 @@ mod tests {
                 .collect(),
         )
         .expect("valid batch");
-        LTSeqTable::from_batches(create_session_context(), vec![batch], schema, Vec::new())
+        SeqFrameTable::from_batches(create_session_context(), vec![batch], schema, Vec::new())
             .expect("table")
     }
 
     /// `v` of the rows a terminal reads from `table`, in the order it reads them.
-    fn values(table: &LTSeqTable) -> Vec<i64> {
+    fn values(table: &SeqFrameTable) -> Vec<i64> {
         let df = table.ordered_df().expect("plan");
         RUNTIME
             .block_on(df.collect())

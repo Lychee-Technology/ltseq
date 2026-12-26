@@ -25,9 +25,9 @@ Two days of GMV leaderboards in `sales(day, product, gmv)`. Goals:
 3. Think ahead: how would you find products that dropped **off** the board?
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-sales = LTSeq.from_rows([
+sales = SeqFrame.from_rows([
     {"day": "d1", "product": "A", "gmv": 900},
     {"day": "d1", "product": "B", "gmv": 700},
     {"day": "d1", "product": "C", "gmv": 500},
@@ -76,7 +76,7 @@ position. `show(12)` prints all 12 rows; the default is 10.
 `descending=True` orders by GMV largest-first.
 
 ```python
-from ltseq import rank
+from seqframe import rank
 
 ranked = sales.derive(
     rk=lambda r: rank().over(
@@ -181,7 +181,7 @@ Check NULL first (newcomer), then classify by delta sign — same `when`-chain
 discipline as case 14.
 
 ```python
-from ltseq import when
+from seqframe import when
 
 labeled = mig.derive(
     move=lambda r: when(r.prev_rank.is_null(), "new")

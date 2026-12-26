@@ -1,4 +1,4 @@
-# Linking Guide (LTSeq.link)
+# Linking Guide (SeqFrame.link)
 
 Related documents:
 
@@ -10,7 +10,7 @@ Related documents:
 
 ## Overview
 
-`LTSeq.link()` expresses a foreign-key relationship as a deferred,
+`SeqFrame.link()` expresses a foreign-key relationship as a deferred,
 prefix-aliased equi-join. It records the join condition and the target's
 alias and computes the joined schema up front, but executes nothing until
 you materialize the result. This is a lazy join, not a pointer/take
@@ -20,15 +20,15 @@ In short:
 - Lazy: no join execution until data access (collect / to_pandas / len / ...)
 - Prefix-aliased: target columns become `{alias}_{col}`; source columns keep their names
 - All four join types (INNER, LEFT, RIGHT, FULL)
-- Transforms return a plain `LTSeq`, and their rows follow the join
+- Transforms return a plain `SeqFrame`, and their rows follow the join
 
 ## Quick Start
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
-orders = LTSeq.read_csv("orders.csv")          # id, product_id, quantity
-products = LTSeq.read_csv("products.csv")      # product_id, name, price
+orders = SeqFrame.read_csv("orders.csv")          # id, product_id, quantity
+products = SeqFrame.read_csv("products.csv")      # product_id, name, price
 
 # Create a link (no join yet, just the condition + schema)
 linked = orders.link(
@@ -40,7 +40,7 @@ linked = orders.link(
 # View the joined data (executes the join for display)
 linked.show()
 
-# Get the lazy joined table as a plain LTSeq
+# Get the lazy joined table as a plain SeqFrame
 joined = linked.to_ltseq()
 
 # Or execute and cache the result in memory
@@ -55,16 +55,16 @@ result = linked.collect()
 | 2  | 102        | 3        | 102             | Gadget    | 75         |
 ```
 
-### Transforms return an LTSeq
+### Transforms return a SeqFrame
 
 Every transform on a `LinkedTable` builds the lazy join plan and runs on top
-of it, returning a plain `LTSeq`:
+of it, returning a plain `SeqFrame`:
 
 ```python
 # Filter can reference source columns (original names) and linked
 # columns ({alias}_col). Both live in the joined schema.
-cheap = linked.filter(lambda r: r.prod_price < 10)   # -> LTSeq
-picked = linked.select("id", "quantity", "prod_name")  # -> LTSeq
+cheap = linked.filter(lambda r: r.prod_price < 10)   # -> SeqFrame
+picked = linked.select("id", "quantity", "prod_name")  # -> SeqFrame
 ```
 
 Because a transform applies **after** the join, its rows follow the join:
@@ -98,8 +98,8 @@ differ in the column-naming convention and ergonomics:
 - **`link()`** namespaces the *whole* target table as `{alias}_col`, which
   keeps chained multi-hop joins unambiguous, and exposes `LinkedTable`
   chaining sugar. Use it for fact-to-dimension enrichment.
-- **`join()`** uses Polars-style conflict-only suffixes and returns an
-  `LTSeq` directly. Use it for a one-off relational join.
+- **`join()`** uses Polars-style conflict-only suffixes and returns a
+  `SeqFrame` directly. Use it for a one-off relational join.
 
 Neither materializes until the result is consumed.
 
@@ -133,10 +133,10 @@ linked.select("id", "quantity", "prod_name")
 
 ### to_ltseq() and collect()
 
-- `to_ltseq()` returns the **lazy** joined table as a plain `LTSeq` (no
-  execution); use it to keep composing with the full `LTSeq` API.
-- `collect()` **executes** the join and returns an in-memory `LTSeq`
-  (same semantics as `LTSeq.collect`).
+- `to_ltseq()` returns the **lazy** joined table as a plain `SeqFrame` (no
+  execution); use it to keep composing with the full `SeqFrame` API.
+- `collect()` **executes** the join and returns an in-memory `SeqFrame`
+  (same semantics as `SeqFrame.collect`).
 
 The lazy plan is built once and cached, so repeated transforms reuse one
 join node.
@@ -149,7 +149,7 @@ join node.
 linked = orders.link(
     products, on=lambda o, p: o.product_id == p.product_id, as_="prod"
 )
-expensive = linked.filter(lambda r: r.prod_price > 500)  # -> LTSeq
+expensive = linked.filter(lambda r: r.prod_price > 500)  # -> SeqFrame
 expensive.show()
 ```
 
@@ -163,7 +163,7 @@ chained = (
     orders.link(products, on=lambda o, p: o.product_id == p.product_id, as_="prod")
           .link(customers, on=lambda r, c: r.prod_customer_id == c.id, as_="cust")
 )
-high_value = chained.filter(lambda r: r.prod_price > 100)  # -> LTSeq
+high_value = chained.filter(lambda r: r.prod_price > 100)  # -> SeqFrame
 high_value.show()
 ```
 
@@ -193,11 +193,11 @@ linked.show()
 
 ## API Reference
 
-### `LTSeq.link()`
+### `SeqFrame.link()`
 
 ```python
 linked = table.link(
-    target,              # target table (LTSeq)
+    target,              # target table (SeqFrame)
     on,                  # join condition (two-param lambda, equality only)
     as_,                 # alias prefixing every target column (str)
     join_type="inner",   # "inner" | "left" | "right" | "full"
@@ -208,15 +208,15 @@ linked = table.link(
 
 ### LinkedTable methods
 
-- `to_ltseq() -> LTSeq`: the lazy joined table (no execution).
-- `collect() -> LTSeq`: execute the join, return an in-memory LTSeq.
+- `to_ltseq() -> SeqFrame`: the lazy joined table (no execution).
+- `collect() -> SeqFrame`: execute the join, return an in-memory SeqFrame.
 - `show(n=10)`: display up to `n` joined rows.
-- `filter(predicate) -> LTSeq`: filter over the joined rows.
-- `select(*cols) -> LTSeq`: project columns from the joined table.
-- `derive(*args, **kwargs) -> LTSeq`: add columns (may reference linked columns).
-- `sort(*keys, **kwargs) -> LTSeq`: sort the joined rows.
-- `slice(offset, length) -> LTSeq`: slice the joined rows.
-- `distinct(key_fn=None) -> LTSeq`: deduplicate the joined rows.
+- `filter(predicate) -> SeqFrame`: filter over the joined rows.
+- `select(*cols) -> SeqFrame`: project columns from the joined table.
+- `derive(*args, **kwargs) -> SeqFrame`: add columns (may reference linked columns).
+- `sort(*keys, **kwargs) -> SeqFrame`: sort the joined rows.
+- `slice(offset, length) -> SeqFrame`: slice the joined rows.
+- `distinct(key_fn=None) -> SeqFrame`: deduplicate the joined rows.
 - `link(target, on, as_, join_type="inner") -> LinkedTable`: chain another link.
 
 ## Troubleshooting
@@ -248,7 +248,7 @@ print(linked.to_ltseq().columns)   # id, ..., prod_name, prod_price, ...
    query optimizer's job: write the transform you mean and it runs over the
    joined plan. There is no "filter the source first for speed" shortcut
    anymore, because it produced wrong rows for unmatched/fan-out joins.
-2. Materialize late. Keep composing on the lazy `LTSeq` from `to_ltseq()`,
+2. Materialize late. Keep composing on the lazy `SeqFrame` from `to_ltseq()`,
    and call `collect()` only when you want the result cached in memory.
 3. Choose the right join type: INNER for matches only, LEFT to keep all
    source rows, and so on. The join type is baked into the plan, so it
@@ -258,9 +258,9 @@ print(linked.to_ltseq().columns)   # id, ..., prod_name, prod_price, ...
 
 ## Summary
 
-`LTSeq.link()` provides:
+`SeqFrame.link()` provides:
 - Lazy, prefix-aliased equi-joins
 - All four join types (INNER, LEFT, RIGHT, FULL) and composite keys
-- Transforms that return a plain `LTSeq`, with rows following the join
+- Transforms that return a plain `SeqFrame`, with rows following the join
 - Multi-hop chaining, where each hop builds on the previous join's real plan
 - `to_ltseq()` (lazy) and `collect()` (execute) to leave the LinkedTable surface

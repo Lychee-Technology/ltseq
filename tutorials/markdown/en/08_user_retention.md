@@ -22,7 +22,7 @@ A login table `logins(user, date)` over 7 days. Tasks:
 3. For any chosen day, list retained and **churned** users.
 
 ```python
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 daily = {
     "D1": ["u1", "u2", "u3", "u4"],
@@ -34,7 +34,7 @@ daily = {
     "D7": ["u2", "u3", "u7"],
 }
 rows = [{"user": u, "date": d} for d, users in daily.items() for u in users]
-logins = LTSeq.from_rows(rows).sort("date", "user")
+logins = SeqFrame.from_rows(rows).sort("date", "user")
 print(len(logins), "login rows")
 ```
 
@@ -70,7 +70,7 @@ dau.sort("date").show()
 
 ## Step 2 · Next-day retention: intersect per day pair
 
-Retention = the **intersection** of two daily active sets. LTSeq's
+Retention = the **intersection** of two daily active sets. SeqFrame's
 `intersect(other, on=key)` says it directly:
 
 ```python
@@ -89,7 +89,7 @@ for d_prev, d_next in zip(days, days[1:]):
         "rate":     round(len(kept) / len(prev_u), 3),
     })
 
-LTSeq.from_rows(retention).show()
+SeqFrame.from_rows(retention).show()
 ```
 
 > **Expected output**
@@ -114,7 +114,7 @@ LTSeq.from_rows(retention).show()
 - Each loop iteration builds **independent lazy plans** — repeated full scans,
   fine at analysis scale; for very large tables rewrite as one self-join plus
   conditional aggregation (see exercises).
-- `len(kept)` is `kept.count()` — LTSeq implements `__len__`.
+- `len(kept)` is `kept.count()` — SeqFrame implements `__len__`.
 - The `date` column is the **retention observation day**; `active` is the
   previous day's size.
 
@@ -176,7 +176,7 @@ d6.anti_join(d7, on=lambda a, b: a.user == b.user).sort("user").show()
    filter".
 3. **Loop + lazy**: building a fresh plan per day in a Python loop is clear;
    performance-critical versions collapse into one join + aggregation — both
-   styles are first-class in LTSeq.
+   styles are first-class in SeqFrame.
 4. **Where order matters**: set operations ignore order; windows don't.
    Knowing which operators consume order is part of sequence thinking.
    Grouping and joins don't produce a defined order either, which is why the

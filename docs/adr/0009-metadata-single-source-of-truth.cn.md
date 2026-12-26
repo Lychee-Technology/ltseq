@@ -14,11 +14,11 @@
 
 **Rust 内核拥有权威元数据**：Arrow schema 与声明排序（`sort_specs`）随计划存放。Python 侧不维护平行状态：
 
-- `LTSeq._schema` 是对 `_inner.get_schema_dict()` 的**逐实例惰性缓存**（`core.py`）；setter 仅为迁移期兼容外部代码而保留。
-- `LTSeq._sort_keys` 是对 `_inner.get_sort_keys()` 的**不缓存 FFI 读取**；读取很少发生，调用只需微秒级。
+- `SeqFrame._schema` 是对 `_inner.get_schema_dict()` 的**逐实例惰性缓存**（`core.py`）；setter 仅为迁移期兼容外部代码而保留。
+- `SeqFrame._sort_keys` 是对 `_inner.get_sort_keys()` 的**不缓存 FFI 读取**；读取很少发生，调用只需微秒级。
 - 面向用户的 `schema` 与 `python_schema` 属性是同一份数据的两种视图（`python_schema` 把 Arrow 类型名映射为 Python 类型名），不是两个来源。
 
-回归守卫是 `py-ltseq/tests/test_schema_source_of_truth.py`，其存在就是为了防止旧的双轨跟踪回归。
+回归守卫是 `py-seqframe/tests/test_schema_source_of_truth.py`，其存在就是为了防止旧的双轨跟踪回归。
 
 ## 演进：被取代的双 schema 模型
 
@@ -32,7 +32,7 @@
 
 ## 来源
 
-- `py-ltseq/ltseq/core.py`: `_schema` 缓存、`_sort_keys` FFI 读取（issue #93 注释）
-- `py-ltseq/tests/test_schema_source_of_truth.py`
+- `py-seqframe/seqframe/core.py`: `_schema` 缓存、`_sort_keys` FFI 读取（issue #93 注释）
+- `py-seqframe/tests/test_schema_source_of_truth.py`
 - `docs/ARCHITECTURE.md`: Schema Management（已过时：描述的是被取代的双模型）
 - `docs/DESIGN_SUMMARY.cn.md`: §1.5、§7.2（双模型为何必须退场的理由）

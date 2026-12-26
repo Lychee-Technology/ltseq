@@ -4,10 +4,10 @@ import csv
 import tempfile
 from pathlib import Path
 
-from ltseq import LTSeq
+from seqframe import SeqFrame
 
 
-def most_official_language_countries(lang_table: LTSeq, t_country) -> any:
+def most_official_language_countries(lang_table: SeqFrame, t_country) -> any:
     """Return countries with the most official languages and their populations."""
     official_langs = lang_table.filter(lambda r: r.IsOfficial == "T")
 
@@ -208,11 +208,11 @@ def most_official_language_countries_language_list(lang_table, t_country) -> any
     return results
 
 def main():
-    """Demonstrate LTSeq filtering and selection capabilities."""
+    """Demonstrate SeqFrame filtering and selection capabilities."""
     # Load language table relative to this script so cwd doesn't matter
     data_dir = Path(__file__).resolve().parent
-    t_lang = LTSeq.read_csv(str(data_dir / "countrylanguage.csv"))
-    t_country = LTSeq.read_csv(str(data_dir / "country.csv"))
+    t_lang = SeqFrame.read_csv(str(data_dir / "countrylanguage.csv"))
+    t_country = SeqFrame.read_csv(str(data_dir / "country.csv"))
 
     summary = most_official_language_countries(t_lang, t_country)
     summary.show()

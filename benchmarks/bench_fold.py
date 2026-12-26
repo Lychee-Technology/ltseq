@@ -3,7 +3,7 @@
 fold() row-conversion benchmark (issue #552).
 
 ``fold`` runs a Python callback per row. This compares ways of turning its
-Arrow snapshot into Python rows, by swapping ``ltseq.transforms._fold_rows``:
+Arrow snapshot into Python rows, by swapping ``seqframe.transforms._fold_rows``:
 
 - ``fold``: the checkout's own ``fold``, unpatched; run it on two commits to
   compare them
@@ -41,7 +41,7 @@ import time
 import tracemalloc
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "py-ltseq"))
+sys.path.insert(0, str(Path(__file__).parent.parent / "py-seqframe"))
 
 ARMS = ["fold", "whole", "single", "twice", "keep"]
 WORKLOADS = [
@@ -117,7 +117,7 @@ def install(arm: str, batch_rows: int | None) -> None:
     """Make ``fold`` read its rows the way ``arm`` does."""
     import pyarrow as pa
 
-    from ltseq import transforms
+    from seqframe import transforms
 
     if batch_rows is not None:
         transforms._FOLD_BATCH_ROWS = batch_rows
@@ -176,7 +176,7 @@ def _maxrss_mb() -> float:
 def run_worker(args: argparse.Namespace) -> dict:
     import pyarrow.parquet as pq
 
-    from ltseq import LTSeq, transforms
+    from seqframe import SeqFrame, transforms
 
     install(args.arm, args.batch_rows)
     # fold had no such step before #552: it converted the whole table.
@@ -195,7 +195,7 @@ def run_worker(args: argparse.Namespace) -> dict:
             pq.write_table(build_table(workload, rows), path)
 
             def action():
-                t = LTSeq.read_parquet(path).sort("i")
+                t = SeqFrame.read_parquet(path).sort("i")
                 return t.fold(add, init=0.0, into="f").count()
 
         elif workload == "fragmented_conversion":
@@ -211,7 +211,7 @@ def run_worker(args: argparse.Namespace) -> dict:
                 return state
 
         else:
-            t = LTSeq.from_arrow(build_table(workload, rows)).assume_sorted("i")
+            t = SeqFrame.from_arrow(build_table(workload, rows)).assume_sorted("i")
             chunks = t.to_arrow().column(0).num_chunks
             by = "k" if workload == "partitioned" else None
 
