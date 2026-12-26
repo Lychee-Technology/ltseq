@@ -401,6 +401,15 @@ def test_a_build_record_copied_over_another_is_refused(two_builds):
     assert resolve(f"commit:{built[0]['commit']}")["commit"] == built[0]["commit"]
 
 
+def test_missing_wheel_names_the_record_to_remove(two_builds):
+    resolve, built, (one, _), _ = two_builds
+    wheel = only(one.parents[1] / "wheels" / built[0]["wheel_sha256"], "*.whl")
+    wheel.unlink()
+    with pytest.raises(subjects.InvalidInput, match="delete this record") as error:
+        resolve(f"commit:{built[0]['commit']}")
+    assert str(one) in str(error.value)
+
+
 def test_another_builds_record_that_appears_during_a_build_is_refused(two_builds):
     resolve, built, (one, other), after_compiling = two_builds
     one.unlink()
@@ -443,6 +452,9 @@ def test_an_environment_is_made_by_one_process_at_a_time(tmp_path, monkeypatch):
         assert others[0].result(60) == python
     assert python.exists()
     assert [c[0] for c in commands] == ["venv", "pip", "pip", "pip"]
+    python.unlink()
+    assert subjects.environment(store, digest).is_file()
+    assert [c[0] for c in commands] == ["venv", "pip", "pip", "pip"] * 2
 
 
 def test_every_build_compiles_the_commits_own_sources(repo, tmp_path, monkeypatch):
@@ -843,6 +855,21 @@ def test_a_catalog_dataset_is_prepared_by_one_process_at_a_time(repo, manifest, 
         again, same, replayed = others[0].result(60)
     assert (again, same) == (path, described)
     assert (how["from_prepared_cache"], replayed["from_prepared_cache"]) == (False, True)
+
+
+def test_an_incomplete_catalog_tree_is_not_a_cache_hit(repo, manifest, tmp_path, monkeypatch):
+    dataset = commit_catalog(repo, manifest)
+    store = subjects.Store(tmp_path / "store")
+    # A commit object alone can pass cat-file -e even though none of its trees exist.
+    repository = store.root / "catalog.git"
+    subjects.run(["git", "init", "--bare", repository])
+    commit = subprocess.check_output(["git", "-C", repo[0], "cat-file", "commit", dataset.commit])
+    oid = subprocess.check_output(["git", "-C", repository, "hash-object", "-w", "-t", "commit", "--stdin"], input=commit)
+    assert oid.decode().strip() == dataset.commit
+    monkeypatch.setenv("GIT_DIR", str(repo[0] / ".git"))
+    with pytest.raises(subjects.InvalidInput, match="incomplete catalog tree") as error:
+        catalog.pinned_repository(store, dataset, None, True)
+    assert str(repository) in str(error.value)
 
 
 def test_a_released_file_is_checked_and_its_sources_are_not_claimed(repo, manifest, prepare, tmp_path):

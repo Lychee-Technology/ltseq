@@ -95,10 +95,12 @@ def wheel_filename(version: str, tags: list[str], build: str | None) -> str:
     return f"ltseq-{version}-{build + '-' if build else ''}{suffix}.whl"
 
 
-def read_wheel(path: Path) -> dict[str, Any]:
+def read_wheel(path: Path, data: bytes | None = None) -> dict[str, Any]:
     """The wheel's identity, after checking every member against its RECORD."""
     try:
-        with zipfile.ZipFile(path) as wheel:
+        if data is None:
+            data = path.read_bytes()
+        with zipfile.ZipFile(io.BytesIO(data)) as wheel:
             names = [n for n in wheel.namelist() if not n.endswith("/")]
             info = next((n.rsplit("/", 1)[0] for n in names if n.endswith(".dist-info/METADATA")), None)
             if info is None:
@@ -130,7 +132,7 @@ def read_wheel(path: Path) -> dict[str, Any]:
     return {
         "version": metadata["Version"],
         "wheel": wheel_filename(metadata["Version"], tags.get_all("Tag", []), tags["Build"]),
-        "wheel_sha256": sha256_file(path),
+        "wheel_sha256": hashlib.sha256(data).hexdigest(),
         "wheel_tags": tags.get_all("Tag"),
         "wheel_generator": tags["Generator"],
         "extension": extensions[0],
@@ -148,11 +150,9 @@ class Store:
 
     def add_wheel(self, path: Path) -> dict[str, Any]:
         """Copy a wheel in by digest and return its identity."""
-        identity = read_wheel(path)
-        kept = self.root / "wheels" / identity["wheel_sha256"] / identity["wheel"]
         data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != identity["wheel_sha256"]:
-            raise InvalidInput(f"{path} changed while it was being stored")
+        identity = read_wheel(path, data)
+        kept = self.root / "wheels" / identity["wheel_sha256"] / identity["wheel"]
         keep(kept, data)
         return identity
 
@@ -161,19 +161,25 @@ class Store:
 
     def wheel_path(self, digest: str) -> Path:
         """The stored wheel, checked against the digest that names it."""
+        return self.stored_wheel(digest)[0]
+
+    def stored_wheel(self, digest: str) -> tuple[Path, dict[str, Any]]:
+        """Use the same bytes for the digest, install name and file inventory."""
         if not re.fullmatch("[a-f0-9]{64}", digest):
             raise InvalidInput(f"invalid wheel digest {digest}")
         found = sorted((self.root / "wheels" / digest).glob("*.whl"))
         if not found:
             raise InvalidInput(f"the store holds no wheel {digest}; add it again")
         for path in found:
-            if sha256_file(path) == digest:
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() == digest:
                 # An older store may hold only a renamed copy. Install from a
                 # canonical name even in that case, leaving old files alone.
-                canonical = path.with_name(read_wheel(path)["wheel"])
+                identity = read_wheel(path, data)
+                canonical = path.with_name(identity["wheel"])
                 if canonical != path:
-                    keep(canonical, path.read_bytes())
-                return canonical
+                    keep(canonical, data)
+                return canonical, identity
         raise InvalidInput(f"the stored wheel {digest} was changed; delete it and add it again")
 
     def build_of(self, digest: str) -> dict[str, Any] | None:
@@ -222,8 +228,8 @@ def resolve_commit(repo: Path, kind: str, value: str) -> dict[str, Any]:
 def cargo_configuration(source: Path) -> dict[str, Any]:
     """The settings of cargo's configuration files that can change the compiled code.
 
-    Only the ``build``, ``target`` and ``profile`` tables and the names under
-    ``env`` are kept: the files may hold registry credentials.
+    Keep the ``build``, ``target`` and ``profile`` tables, and the names and
+    combined digest of ``env``. The files may hold credentials.
     """
     home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
     merged: dict[str, Any] = {}
@@ -395,7 +401,7 @@ def _resolve(
     if resolved:
         record: dict[str, Any] | None = build(store, repo, resolved, log)
         assert record is not None
-        identity = read_wheel(store.wheel_path(record["wheel_sha256"]))
+        _, identity = store.stored_wheel(record["wheel_sha256"])
     else:
         if kind == "wheel":
             path = Path(value).expanduser()
@@ -404,7 +410,7 @@ def _resolve(
             identity = store.add_wheel(path)
             identity["wheel"] = path.name  # The run identifies the supplied file, including an alias.
         else:
-            identity = read_wheel(store.wheel_path(value))
+            _, identity = store.stored_wheel(value)
         record = store.build_of(identity["wheel_sha256"])
     return {
         "label": label,

@@ -144,7 +144,7 @@ def tool(store: Store, repository: Path, commit: str, offline: bool) -> tuple[Pa
         archive.unlink()
         partial.replace(source)
     root = store.root / "envs" / f"catalog-{commit[:16]}-py{PYTHON}"
-    if not (root / "complete").exists():
+    if not (root / "complete").exists() or not (root / "bin" / "python").is_file():
         shutil.rmtree(root, ignore_errors=True)
         sync = ["uv", "sync", "--frozen", "--no-dev", "--no-install-project", "--python", PYTHON, "--project", source]
         run([*sync, *(["--offline"] if offline else [])], env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(root)})

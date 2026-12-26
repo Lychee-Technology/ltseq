@@ -49,7 +49,9 @@ def load_suite(name: str, root: Path = HERE) -> api.Suite:
     path = root / "suites" / f"{name}.py"
     if not name.isidentifier() or not path.is_file():
         raise InvalidInput(f"there is no suite {name}")
-    suite = runpy.run_path(str(path))["SUITE"]
+    suite = runpy.run_path(str(path)).get("SUITE")
+    if not isinstance(suite, api.Suite):
+        raise InvalidInput(f"there is no suite {name}")
     api.check_suite(suite)
     return suite
 
@@ -83,7 +85,7 @@ class Session:
         if not suite_name.isidentifier():
             raise InvalidInput(f"there is no suite {suite_name}")
         self.store, self.timeout = store, timeout
-        paths = {Path.home(): "~", repo.expanduser().resolve(): "$REPO", store.root: "$STORE"}
+        paths = {Path.home(): "~", Path.home().resolve(): "~", repo.expanduser().resolve(): "$REPO", store.root: "$STORE"}
         self.prefixes = [
             (re.compile(r"(?<![\w./-])" + re.escape(str(path)) + r"(?=$|/|[\s'\":,;)\]])"), name)
             for path, name in sorted(paths.items(), key=lambda pair: -len(str(pair[0])))

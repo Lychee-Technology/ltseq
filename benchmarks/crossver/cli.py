@@ -76,7 +76,7 @@ def write_diff(diff: dict[str, Any], stem: Path) -> None:
 def make_plan(args: argparse.Namespace, suite: api.Suite) -> dict[str, Any]:
     names = [w.name for w in suite.workloads if any(fnmatch.fnmatch(w.name, p) for p in args.workload or ["*"])]
     if not names:
-        raise subjects.InvalidInput(f"no workload of {args.suite} matches {args.workload}")
+        raise subjects.InvalidInput(f"no workload of {suite.id} matches {args.workload}")
     return {
         "lanes": list(dict.fromkeys(args.lane or record.LANES)),
         "workloads": names,
