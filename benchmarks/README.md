@@ -16,6 +16,7 @@ This directory holds LTSeq's performance benchmarks: core-operation micro-benchm
 | `boundary_inputs.py` | 有序边界内核（#557）基准的输入：均匀、交替、偏斜、含 NULL 与碎片化五种数据及其已知的段起点；只生成数据，不计时（#597、#158） / Inputs for benchmarks of the ordered boundary kernel (#557): uniform, alternating, skewed, nullable and fragmented data with the known starts of their runs; builds data and times nothing (#597, #158) | 否（内部生成）/ No |
 | `bench_materialization.py` | #155 改动的算子：`show(10)`、`pivot` 的构建与读取、位置操作（`rvs`/`step`/带键 `distinct`）的快照与 `asof_join`；在一个提交上运行，两个提交的结果用 `--compare` 对比；每项在独立子进程中测耗时中位数与峰值 RSS 增量 / The operations #155 changes: `show(10)`, building and reading a `pivot`, the snapshot of the positional operations (`rvs`, `step`, keyed `distinct`) and `asof_join`; run on one commit, compare two with `--compare`; median time and peak RSS growth, in fresh subprocesses | 否（内部生成）/ No |
 | `bench_writer_fsync.py` | 写出器在重命名前刷盘（`fsync`，macOS 为 `F_FULLFSYNC`）的开销，三档输出大小，中位数与 p95；Linux 下 `--shim` 在写出器内部计时并给出不刷盘的对照（#259） / Cost of the writers' flush before the rename at three output sizes, median and p95; on Linux `--shim` times it inside the writer and gives a no-flush baseline | 否（内部生成）/ No |
+| `crossver/` | 跨版本对比（#599）：把标签、提交或 wheel 解析为不可变的发布构建，在相互隔离的环境与进程中交错运行同一套件，独立校验结果后才给出比值；不设阈值。说明见 `docs/BENCHMARK_CROSS_VERSION.md`，已提交的示例在 `crossver/results/` / Comparison of LTSeq builds (#599): resolves tags, commits and wheels to immutable release builds, runs one suite over them interleaved in isolated environments and processes, and gives a ratio only between independently validated results; no threshold. See `docs/BENCHMARK_CROSS_VERSION.md`; committed examples are in `crossver/results/` | 否（内部生成，或按固定提交与摘要取自 `ltseq-benchmark-datasets`）/ No (generated, or taken from `ltseq-benchmark-datasets` at a pinned commit and digest) |
 | `bench_vs.py` | LTSeq vs DuckDB 的 ClickBench 三轮对比（Top URLs / Sessionization / Funnel）；R2/R3 的 LTSeq 耗时来自只对特定查询形状生效的快路径 / R2 and R3 LTSeq timings come from shape-specific fast paths | 是 / Yes |
 | `prepare_data.py` | 下载 ClickBench `hits.parquet`（约 14GB）并生成预排序数据集与 1M 采样 | — |
 | `verify_parquet_order.py` | 校验 parquet 文件是否按指定列物理有序 | 传入的 parquet |
@@ -103,5 +104,6 @@ uv run --group bench python benchmarks/verify_parquet_order.py \
 ## 延伸阅读 / See also
 
 - [`docs/BENCHMARK.md`](../docs/BENCHMARK.md) — 完整运行说明、可复现性约定、各轮次细节、核心基准的分组与计时口径、R2/R3 快路径的适用条件
+- [`docs/BENCHMARK_CROSS_VERSION.md`](../docs/BENCHMARK_CROSS_VERSION.md) — 跨版本对比：构建身份、套件接口、指标、状态与基线 / Cross-version comparison: build identity, suite interface, metrics, statuses and baselines
 - [`docs/BENCHMARK_AUTORESEARCH.md`](../docs/BENCHMARK_AUTORESEARCH.md) — baseline/candidate 对比流程、评估契约、阈值的局限与校准方法 / Comparison workflow, evaluation contract, the thresholds' limits and how to calibrate them
 - [`CLICKBENCH_MAPPING.md`](CLICKBENCH_MAPPING.md) — 三轮设计原理与和标准 ClickBench 的对应
