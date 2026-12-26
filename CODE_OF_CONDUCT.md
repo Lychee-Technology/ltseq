@@ -61,7 +61,7 @@ representative at an online or offline event.
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement, privately,
 through the repository's
-[private reporting form](https://github.com/Lychee-Technology/ltseq/security/advisories/new),
+[private reporting form](https://github.com/seqframe/seqframe/security/advisories/new),
 the same form that takes vulnerability reports. Start the title with
 "Code of conduct:", describe the incident, and leave the vulnerability fields
 (package, severity, CVE, CWE) empty. The report is not public: the repository's

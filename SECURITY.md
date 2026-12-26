@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Report a vulnerability privately through GitHub's private vulnerability reporting: open the repository's **Security** tab and choose **Report a vulnerability**, or go straight to the [advisory form](https://github.com/Lychee-Technology/ltseq/security/advisories/new). Only the maintainers can see the report, and the discussion about it and its fix stays in the private advisory.
+Report a vulnerability privately through GitHub's private vulnerability reporting: open the repository's **Security** tab and choose **Report a vulnerability**, or go straight to the [advisory form](https://github.com/seqframe/seqframe/security/advisories/new). Only the maintainers can see the report, and the discussion about it and its fix stays in the private advisory.
 
 Do not report a vulnerability in a public issue, a Discussion or a pull request: those are visible to everyone as soon as they are posted. If you are not sure whether a problem is a vulnerability, report it privately; one that turns out not to be can move to a public issue afterwards.
 
@@ -16,7 +16,7 @@ A vulnerability in a dependency, such as Apache Arrow, DataFusion or PyO3, belon
 
 ## Reporting a code-of-conduct breach
 
-The same [advisory form](https://github.com/Lychee-Technology/ltseq/security/advisories/new) also takes reports of a breach of the [Code of Conduct](CODE_OF_CONDUCT.md), so it is the right channel for those as well. Start the title with "Code of conduct:", describe the incident, and leave the vulnerability fields (package, severity, CVE, CWE) empty. The repository's administrators can read the report; it is closed by hand, never published and never given a CVE.
+The same [advisory form](https://github.com/seqframe/seqframe/security/advisories/new) also takes reports of a breach of the [Code of Conduct](CODE_OF_CONDUCT.md), so it is the right channel for those as well. Start the title with "Code of conduct:", describe the incident, and leave the vulnerability fields (package, severity, CVE, CWE) empty. The repository's administrators can read the report; it is closed by hand, never published and never given a CVE.
 
 ## Supported versions
 
