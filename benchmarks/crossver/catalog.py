@@ -54,8 +54,15 @@ def pinned_repository(store: Store, dataset: CatalogDataset, clone: Path | None,
     if not (repository / "HEAD").exists():
         run(["git", "init", "--quiet", "--bare", repository])
     git = ["git", "-C", repository]
-    held = subprocess.run([*git, "cat-file", "-e", f"{dataset.commit}^{{commit}}"], capture_output=True, check=False)
-    if held.returncode == 0:
+    try:
+        run([*git, "cat-file", "-e", f"{dataset.commit}^{{commit}}"])
+    except InvalidInput:
+        pass
+    else:
+        try:
+            run([*git, "ls-tree", "-r", dataset.commit])
+        except InvalidInput as error:
+            raise InvalidInput(f"incomplete catalog tree; move {repository} away and fetch again") from error
         return repository
     if clone is None and offline:
         raise InvalidInput(

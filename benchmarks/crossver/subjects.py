@@ -18,9 +18,9 @@ one environment per wheel and dependency lock, and datasets by digest.
 
 from __future__ import annotations
 
-import csv
 import base64
 import binascii
+import csv
 import hashlib
 import io
 import json
@@ -46,7 +46,10 @@ PYTHON = "3.13"
 REQUIREMENTS = Path(__file__).with_name("requirements.txt")
 # Variables that change what cargo builds. They are not passed on, so that a
 # build depends on the commit and on what its record states.
-BUILD_VARIABLES = re.compile(r"RUSTFLAGS|RUSTC|CARGO_(BUILD|PROFILE|TARGET|ENCODED|INCREMENTAL)|MATURIN|CFLAGS|CXXFLAGS")
+BUILD_VARIABLES = re.compile(
+    r"RUSTFLAGS|RUSTC|CARGO_(BUILD|PROFILE|TARGET|ENCODED|INCREMENTAL)|MATURIN|CFLAGS|CXXFLAGS"
+    r"|(?:^|_)(?:CC|CXX|AR|RANLIB|LDFLAGS|CPPFLAGS)(?:_|$)"
+)
 
 
 class InvalidInput(Exception):
@@ -63,7 +66,11 @@ def sha256_file(path: Path) -> str:
 
 
 def run(command: list[str | Path], **options: Any) -> str:
-    done = subprocess.run(command, capture_output=True, text=True, check=False, **options)
+    if command[0] == "git":
+        # Hooks export the invoking repository's location, even for git -C.
+        options["env"] = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        options["env"]["GIT_NO_REPLACE_OBJECTS"] = "1"
+    done = subprocess.run(command, capture_output=True, text=True, errors="replace", check=False, **options)
     if done.returncode:
         name = " ".join(str(part) for part in command[:4])
         raise InvalidInput(f"{name} failed ({done.returncode}):\n{(done.stderr or done.stdout).strip()[-3000:]}")
@@ -71,6 +78,21 @@ def run(command: list[str | Path], **options: Any) -> str:
 
 
 # --- Wheels -------------------------------------------------------------------
+
+
+def wheel_filename(version: str, tags: list[str], build: str | None) -> str:
+    """Reconstruct a PEP 427 name without trusting any caller-supplied path."""
+    if not re.fullmatch(r"[0-9][a-zA-Z0-9.+!_]*", version) or (
+        build is not None and not re.fullmatch(r"[0-9][a-zA-Z0-9_.]*", build)
+    ):
+        raise InvalidInput("invalid wheel version or build tag")
+    if not tags or not all(re.fullmatch(r"\w+-\w+-\w+", t, re.ASCII) for t in tags):
+        raise InvalidInput("missing or invalid wheel compatibility tags")
+    groups = [sorted(set(parts)) for parts in zip(*(t.split("-") for t in tags), strict=True)]
+    if len(set(tags)) != len(groups[0]) * len(groups[1]) * len(groups[2]):
+        raise InvalidInput("wheel tags cannot be represented by a single filename")
+    suffix = "-".join(".".join(group) for group in groups)
+    return f"ltseq-{version}-{build + '-' if build else ''}{suffix}.whl"
 
 
 def read_wheel(path: Path) -> dict[str, Any]:
@@ -85,7 +107,7 @@ def read_wheel(path: Path) -> dict[str, Any]:
             tags = Parser().parsestr(wheel.read(f"{info}/WHEEL").decode())
             record = {row[0]: row[1] for row in csv.reader(io.StringIO(wheel.read(f"{info}/RECORD").decode())) if row}
             digests = {name: hashlib.sha256(wheel.read(name)) for name in names}
-    except (OSError, KeyError, zipfile.BadZipFile, zipfile.LargeZipFile, UnicodeDecodeError) as error:
+    except (OSError, KeyError, IndexError, csv.Error, zipfile.BadZipFile, zipfile.LargeZipFile, UnicodeDecodeError) as error:
         raise InvalidInput(f"{path.name} is not a readable wheel: {error}") from error
     if metadata["Name"] != "ltseq":
         raise InvalidInput(f"{path.name} is the distribution {metadata['Name']}, not ltseq")
@@ -107,7 +129,7 @@ def read_wheel(path: Path) -> dict[str, Any]:
         raise InvalidInput(f"{path.name} holds {len(extensions)} ltseq_core extensions, not one")
     return {
         "version": metadata["Version"],
-        "wheel": path.name,
+        "wheel": wheel_filename(metadata["Version"], tags.get_all("Tag", []), tags["Build"]),
         "wheel_sha256": sha256_file(path),
         "wheel_tags": tags.get_all("Tag"),
         "wheel_generator": tags["Generator"],
@@ -127,18 +149,32 @@ class Store:
     def add_wheel(self, path: Path) -> dict[str, Any]:
         """Copy a wheel in by digest and return its identity."""
         identity = read_wheel(path)
-        kept = self.root / "wheels" / identity["wheel_sha256"] / path.name
-        keep(kept, path.read_bytes())
+        kept = self.root / "wheels" / identity["wheel_sha256"] / identity["wheel"]
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != identity["wheel_sha256"]:
+            raise InvalidInput(f"{path} changed while it was being stored")
+        keep(kept, data)
         return identity
+
+    def has_wheel(self, digest: str) -> bool:
+        return bool(re.fullmatch("[a-f0-9]{64}", digest)) and any((self.root / "wheels" / digest).glob("*.whl"))
 
     def wheel_path(self, digest: str) -> Path:
         """The stored wheel, checked against the digest that names it."""
+        if not re.fullmatch("[a-f0-9]{64}", digest):
+            raise InvalidInput(f"invalid wheel digest {digest}")
         found = sorted((self.root / "wheels" / digest).glob("*.whl"))
-        if len(digest) != 64 or not found:
-            raise InvalidInput(f"the store holds no wheel {digest}")
-        if sha256_file(found[0]) != digest:
-            raise InvalidInput(f"the stored wheel {digest} was changed; delete it and add it again")
-        return found[0]
+        if not found:
+            raise InvalidInput(f"the store holds no wheel {digest}; add it again")
+        for path in found:
+            if sha256_file(path) == digest:
+                # An older store may hold only a renamed copy. Install from a
+                # canonical name even in that case, leaving old files alone.
+                canonical = path.with_name(read_wheel(path)["wheel"])
+                if canonical != path:
+                    keep(canonical, path.read_bytes())
+                return canonical
+        raise InvalidInput(f"the stored wheel {digest} was changed; delete it and add it again")
 
     def build_of(self, digest: str) -> dict[str, Any] | None:
         """The record of the build that made this wheel here, if one did.
@@ -147,7 +183,8 @@ class Store:
         have taken the place of this wheel's own.
         """
         records = [read_build(path) for path in sorted((self.root / "builds").glob("*.json"))]
-        return next((record for record in records if record["wheel_sha256"] == digest), None)
+        matches = [r for r in records if r["wheel_sha256"] == digest]
+        return matches[0] if len(matches) == 1 else None
 
     def making(self, name: str) -> AbstractContextManager[None]:
         """Held by whoever makes, or looks for, something that every process makes in the same place."""
@@ -163,12 +200,15 @@ def resolve_commit(repo: Path, kind: str, value: str) -> dict[str, Any]:
     The name is read once and the rest follows from the object it gave: a
     branch or tag that moves meanwhile cannot mix two commits in one identity.
     """
-    if value.startswith("-"):
+    if value.startswith(("-", "^")):
         raise InvalidInput(f"{value} is not a revision")
     name = f"refs/tags/{value}" if kind == "tag" else value
 
     def parse(revision: str) -> str:
-        return run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", "--end-of-options", revision])
+        oid = run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", "--end-of-options", revision])
+        if not re.fullmatch("[0-9a-f]{40}", oid):
+            raise InvalidInput(f"{revision} did not resolve to one object")
+        return oid
 
     try:
         tag = {"tag_object": parse(name)} if kind == "tag" else {}
@@ -188,15 +228,18 @@ def cargo_configuration(source: Path) -> dict[str, Any]:
     home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
     merged: dict[str, Any] = {}
     for directory in dict.fromkeys([*(d / ".cargo" for d in (source, *source.parents)), home]):
-        path = next((p for p in (directory / "config.toml", directory / "config") if p.is_file()), None)
+        path = next((p for p in (directory / "config", directory / "config.toml") if p.is_file()), None)
         if path is None:
             continue
         config = tomllib.loads(path.read_text())
+        if "include" in config:
+            raise InvalidInput(f"{path}: cannot record Cargo configuration includes; use a standalone configuration")
         for table in ("build", "target", "profile"):
             if table in config:
                 merged.setdefault(table, []).append(config[table])
         if "env" in config:
             merged.setdefault("env_names", []).extend(sorted(config["env"]))
+            merged.setdefault("env_sha256", []).append(recipe_key(config["env"]))
     return merged
 
 
@@ -282,6 +325,8 @@ def build_export(store: Store, source: Path, out: Path, resolved: dict[str, Any]
 def recorded_build(store: Store, path: Path) -> dict[str, Any]:
     """The record of the finished build that ``path`` names, whose wheel the store still holds unchanged."""
     record = read_build(path)
+    if not store.has_wheel(record["wheel_sha256"]):
+        raise InvalidInput(f"missing wheel for {path}; restore the wheel or delete this record to rebuild")
     store.wheel_path(record["wheel_sha256"])
     return record
 
@@ -289,22 +334,22 @@ def recorded_build(store: Store, path: Path) -> dict[str, Any]:
 # --- Environments -------------------------------------------------------------
 
 
-def environment(store: Store, wheel_sha256: str | None) -> Path:
+def environment(store: Store, wheel_sha256: str | None, requirements: Path = REQUIREMENTS) -> Path:
     """The interpreter of an environment with the locked dependencies and at most this one wheel."""
-    lock = sha256_file(REQUIREMENTS)
+    lock = sha256_file(requirements)
     name = f"{(wheel_sha256 or 'reference')[:16]}-{lock[:16]}-py{PYTHON}"
     root = store.root / "envs" / name
     python = root / "bin" / "python"
     # Made in place, since an environment holds its own path.
     with store.making(name):
-        if (root / "complete").exists():
+        if (root / "complete").exists() and python.is_file():
             return python
         shutil.rmtree(root, ignore_errors=True)
         root.parent.mkdir(parents=True, exist_ok=True)
         options = {"cwd": store.root}
         run(["uv", "venv", "--no-project", "--python", PYTHON, root], **options)
         pip = ["uv", "pip"]
-        run([*pip, "install", "--python", python, "--require-hashes", "-r", REQUIREMENTS], **options)
+        run([*pip, "install", "--python", python, "--require-hashes", "-r", requirements], **options)
         if wheel_sha256 is not None:
             try:
                 run([*pip, "install", "--python", python, "--no-deps", store.wheel_path(wheel_sha256)], **options)
@@ -329,19 +374,35 @@ def parse(text: str) -> tuple[str, str, str]:
 
 def resolve(store: Store, repo: Path, text: str, log: Any) -> dict[str, Any]:
     """The immutable identity of a subject, building its wheel when it is a revision."""
-    label, kind, value = parse(text)
+    return resolve_all(store, repo, [text], log)[0]
+
+
+def resolve_all(store: Store, repo: Path, texts: list[str], log: Any) -> list[dict[str, Any]]:
+    """Freeze all revision names before the first build, reading repeated names just once."""
+    parsed = [parse(text) for text in texts]
+    revisions = dict.fromkeys((kind, value) for _, kind, value in parsed if kind in ("commit", "tag"))
+    pinned = {key: resolve_commit(repo, *key) for key in revisions}
+    return [
+        _resolve(store, repo, label, kind, value, pinned.get((kind, value)), log)
+        for label, kind, value in parsed
+    ]
+
+
+def _resolve(
+    store: Store, repo: Path, label: str, kind: str, value: str, resolved: dict[str, Any] | None, log: Any
+) -> dict[str, Any]:
     requested = {"kind": kind, "value": Path(value).name if kind == "wheel" else value}
-    resolved: dict[str, Any] = {}
-    if kind in ("commit", "tag"):
-        resolved = resolve_commit(repo, kind, value)
+    if resolved:
         record: dict[str, Any] | None = build(store, repo, resolved, log)
         assert record is not None
         identity = read_wheel(store.wheel_path(record["wheel_sha256"]))
     else:
         if kind == "wheel":
-            if not Path(value).is_file():
+            path = Path(value).expanduser()
+            if not path.is_file():
                 raise InvalidInput(f"there is no wheel {value}")
-            identity = store.add_wheel(Path(value))
+            identity = store.add_wheel(path)
+            identity["wheel"] = path.name  # The run identifies the supplied file, including an alias.
         else:
             identity = read_wheel(store.wheel_path(value))
         record = store.build_of(identity["wheel_sha256"])
@@ -349,8 +410,8 @@ def resolve(store: Store, repo: Path, text: str, log: Any) -> dict[str, Any]:
         "label": label,
         "requested": requested,
         "commit": record["commit"] if record else None,
-        "tag_object": resolved.get("tag_object"),
+        "tag_object": resolved and resolved.get("tag_object"),
         **identity,
         "build": record,
-        "build_note": None if record else "not built by this harness: its commit and compiler flags are not recorded",
+        "build_note": None if record else "no unique build record: commit and compiler flags are not recorded",
     }

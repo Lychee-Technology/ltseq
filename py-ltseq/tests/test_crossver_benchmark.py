@@ -98,6 +98,30 @@ def test_a_wheel_this_store_built_has_its_commit(tmp_path):
     record = {**recipe, "wheel_sha256": subjects.sha256_file(good)}
     output.keep(store.root / "builds" / f"{subjects.recipe_key(recipe)}.json", output.to_json(record))
     assert subjects.resolve(store, tmp_path, f"a=wheel:{good}", print)["commit"] == "c" * 40
+    other = {"commit": "d" * 40}
+    output.keep(store.root / "builds" / f"{subjects.recipe_key(other)}.json", output.to_json({**record, **other}))
+    assert subjects.resolve(store, tmp_path, f"a=wheel:{good}", print)["commit"] is None
+
+
+def test_renaming_a_wheel_never_changes_the_install_path(tmp_path):
+    store = subjects.Store(tmp_path / "store")
+    alias = make_wheel(tmp_path / "base.whl")
+    subject = subjects.resolve(store, tmp_path, f"a=wheel:{alias}", print)
+    digest = subject["wheel_sha256"]
+    assert subject["requested"]["value"] == subject["wheel"] == "base.whl"
+    path = store.wheel_path(digest)
+    assert path.name == WHEEL
+    path.rename(path.with_name(alias.name))  # An old store with only the alias.
+    assert store.wheel_path(digest) == path
+    assert store.add_wheel(alias.rename(tmp_path / WHEEL))["wheel_sha256"] == digest
+    assert store.wheel_path(digest).read_bytes() == (tmp_path / WHEEL).read_bytes()
+
+
+def test_wheel_names_preserve_compatibility_and_cannot_escape_the_store():
+    assert subjects.wheel_filename("1.0", ["py3-none-any", "py2-none-any"], "1") == "ltseq-1.0-1-py2.py3-none-any.whl"
+    for tags in ([], ["py3-none-../../x"], ["cp313-cp313-any", "cp314-cp314-any"]):
+        with pytest.raises(subjects.InvalidInput):
+            subjects.wheel_filename("1.0", tags, None)
 
 
 def test_an_edited_stored_wheel_is_refused(tmp_path):
@@ -208,10 +232,38 @@ def test_a_revision_that_moves_while_it_is_read_keeps_one_identity(repo, monkeyp
     assert git("rev-parse", f"{named}^{{tree}}") != before["tree"]
 
 
-@pytest.mark.parametrize("kind, value", [("tag", "only-a-branch"), ("commit", "nowhere"), ("commit", "--all")])
+@pytest.mark.parametrize("kind, value", [("tag", "only-a-branch"), ("commit", "nowhere"), ("commit", "--all"), ("commit", "^HEAD")])
 def test_unknown_revisions_are_refused(repo, kind, value):
     with pytest.raises(subjects.InvalidInput):
         subjects.resolve_commit(repo[0], kind, value)
+
+
+def test_all_revisions_are_pinned_before_any_build(repo, tmp_path, monkeypatch):
+    root, git = repo
+    before = git("rev-parse", "HEAD")
+    first = git("rev-parse", "v1^{commit}")
+    store = subjects.Store(tmp_path / "store")
+    wheel = store.add_wheel(make_wheel(tmp_path / WHEEL))
+
+    def build(store, repo, resolved, log):
+        git("commit", "-q", "--allow-empty", "-m", "next")
+        git("tag", "-f", "v1")
+        return {**resolved, "wheel_sha256": wheel["wheel_sha256"]}
+
+    monkeypatch.setattr(subjects, "build", build)
+    runs = subjects.resolve_all(store, root, ["a=commit:HEAD", "b=commit:HEAD", "c=tag:v1"], print)
+    assert [s["commit"] for s in runs] == [before, before, first]
+
+
+def test_git_uses_the_requested_repository_and_original_objects(repo, tmp_path, monkeypatch):
+    root, git = repo
+    before = subjects.resolve_commit(root, "commit", "HEAD")
+    (root / "new").touch()
+    git("add", "new")
+    git("commit", "-qm", "new")
+    git("replace", before["commit"], "HEAD")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "absent"))
+    assert subjects.resolve_commit(root, "commit", before["commit"]) == before
 
 
 def test_no_two_builds_share_a_target_directory(repo, tmp_path, monkeypatch):
@@ -233,11 +285,13 @@ def test_no_two_builds_share_a_target_directory(repo, tmp_path, monkeypatch):
             target.mkdir(parents=True)
             targets.append(target)
             assert "RUSTFLAGS" not in options["env"]
+            assert "CC" not in options["env"]
             make_wheel(Path(command[-1]) / WHEEL)
         return "stated"
 
     monkeypatch.setattr(subjects, "run", run)
     monkeypatch.setenv("RUSTFLAGS", "-Ctarget-cpu=native")
+    monkeypatch.setenv("CC", "another-compiler")
     store = subjects.Store(tmp_path / "store")
     for revision in ("HEAD", "HEAD~1", "HEAD"):
         subject = subjects.resolve(store, root, f"a=commit:{revision}", lambda message: None)
@@ -458,6 +512,14 @@ def test_cargo_configuration_keeps_flags_and_drops_the_rest(tmp_path, monkeypatc
     assert {"rustflags": ["-Ctarget-cpu=native"]} in kept["build"]
     assert "SECRET" in kept["env_names"]
     assert "hidden" not in json.dumps(kept)
+    config = tmp_path / "home" / "config"
+    config.write_text('[env]\nSECRET = "other"\n')
+    changed = subjects.cargo_configuration(tmp_path / "source")
+    assert "build" not in changed and changed["env_sha256"] != kept["env_sha256"]
+    assert "other" not in json.dumps(changed)
+    config.write_text('include = ["more.toml"]\n')
+    with pytest.raises(subjects.InvalidInput, match="includes"):
+        subjects.cargo_configuration(tmp_path / "source")
 
 
 # --- Identity of the import ---------------------------------------------------
