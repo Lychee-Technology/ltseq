@@ -38,11 +38,22 @@ def _directory(root: Path, name: str) -> Path:
 
 def history(root: Path, name: str) -> list[dict[str, Any]]:
     path = _directory(root, name) / "history.json"
-    return json.loads(path.read_text()) if path.exists() else []
+    if not path.exists():
+        return []
+    entries = json.loads(path.read_text())
+    if not isinstance(entries, list) or not all(
+        isinstance(e, dict) and isinstance(e.get("subject"), str)
+        and isinstance(e.get("run_sha256"), str) and re.fullmatch("[a-f0-9]{64}", e["run_sha256"])
+        for e in entries
+    ):
+        raise InvalidInput(f"malformed baseline history: {path}")
+    return entries
 
 
 def save(root: Path, name: str, run_path: Path, label: str, *, reason: str, replace: bool) -> dict[str, Any]:
     """Make a subject of a run the current baseline of ``name``."""
+    if not reason.strip():
+        raise InvalidInput("give a nonempty --reason")
     run = read_run(run_path)
     subject = run.subject(label)
     if EQUIVALENT not in run["plan"]["lanes"]:

@@ -15,9 +15,9 @@ except where the variant is about that:
 
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
-import sys
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -82,5 +82,13 @@ def make(good: Path, out: Path) -> dict[str, Path]:
 
 
 if __name__ == "__main__":
-    for variant, path in make(Path(sys.argv[1]), Path(sys.argv[2])).items():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("good", type=Path)
+    parser.add_argument("out", type=Path)
+    args = parser.parse_args()
+    try:
+        variants = make(args.good, args.out)
+    except (OSError, ValueError, StopIteration, zipfile.BadZipFile) as error:
+        parser.error(str(error) or "missing required wheel member")
+    for variant, path in variants.items():
         print(f"{variant}: {path}")

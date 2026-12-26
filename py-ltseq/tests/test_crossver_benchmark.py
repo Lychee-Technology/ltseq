@@ -19,19 +19,19 @@ import sys
 import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import closing
 from pathlib import Path
 
+import ltseq
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-
-import ltseq
 
 BENCHMARKS = Path(__file__).resolve().parents[2] / "benchmarks"
 if str(BENCHMARKS) not in sys.path:
     sys.path.insert(0, str(BENCHMARKS))
 
-from crossver import (  # noqa: E402
+from crossver import (
     api,
     baselines,
     catalog,
@@ -936,14 +936,17 @@ def test_nothing_is_measured_when_the_catalog_is_refused(repo, manifest, prepare
     path, _, _ = prepare(dataset)
     path.write_bytes(b"other bytes")
     workload = dataclasses.replace(SMALL_PUBLIC[0], dataset=dataset.id)
-    monkeypatch.setattr(runner, "load_suite", lambda name: api.Suite("s", 1, (dataset,), (workload,)))
-    monkeypatch.setattr(runner, "environment", lambda store, wheel: Path("python"))
+    monkeypatch.setattr(runner, "load_suite", lambda *args: api.Suite("s", 1, (dataset,), (workload,)))
+    monkeypatch.setattr(runner, "environment", lambda *args: Path("python"))
     monkeypatch.setattr(runner.Session, "call", lambda *args: pytest.fail("a process was started"))
     plan = {"lanes": ["equivalent"], "workloads": [workload.name], "blocks": 1, "warmups": 1, "trials": 1}
     options = runner.DataOptions(cache=tmp_path / "cache", offline=True)
     subject = {"label": "a", "wheel_sha256": "0" * 64}
-    with pytest.raises(subjects.InvalidInput, match="the prepared file"):
-        runner.execute("public", [subject], plan, subjects.Store(tmp_path / "store"), tmp_path, 9, print, options)
+    with (
+        pytest.raises(subjects.InvalidInput, match="the prepared file"),
+        closing(runner.Session("public", subjects.Store(tmp_path / "store"), tmp_path, 9)) as session,
+    ):
+        runner.execute(session, [subject], plan, print, options)
 
 
 # --- Content ------------------------------------------------------------------
@@ -1836,10 +1839,12 @@ def execute(run, tmp_path, monkeypatch):
     ran = {"adapter": workload.adapters[0].name, "contract": workload.contract}
     calls = []
 
-    def start(answer=lambda response: None, frame=lambda subject: None):
+    def start(answer=lambda response: None, frame=lambda subject: None, reference_error=None):
         def call(self, python, script, request):
             calls.append(script)
             if script == "reference.py":
+                if reference_error:
+                    return {"status": "execution_failure", "reason": reference_error}
                 return {"verdicts": [["valid", None]] * len(request["results"])}
             made = observation("a", "equivalent" if request["pin"] else "defaults", 0, 0.1, status="measured", **ran)
             made["results"] = [{"sha256": "e" * 64, "trials": [0, 1]}]
@@ -1848,8 +1853,8 @@ def execute(run, tmp_path, monkeypatch):
             answer(response)
             return response
 
-        monkeypatch.setattr(runner, "load_suite", lambda name: suite)
-        monkeypatch.setattr(runner, "environment", lambda store, wheel: Path("python"))
+        monkeypatch.setattr(runner, "load_suite", lambda *args: suite)
+        monkeypatch.setattr(runner, "environment", lambda *args: Path("python"))
         monkeypatch.setattr(runner, "prepare", lambda *args: ({"d": data}, {"d": described}, {}))
         monkeypatch.setattr(runner.Session, "call", call)
         measured = [{**make_subject(label, digest), "files": {}} for label, digest in (("a", "a"), ("b", "b"))]
@@ -1858,7 +1863,8 @@ def execute(run, tmp_path, monkeypatch):
             frame(subject)
         plan = {**run["plan"], "workloads": [workload.name]}
         store = subjects.Store(tmp_path / "store")
-        return runner.execute("foundation", measured, plan, store, tmp_path / "repo", 9, lambda message: None)
+        with closing(runner.Session("foundation", store, tmp_path / "repo", 9)) as session:
+            return runner.execute(session, measured, plan, lambda message: None)
 
     return start, calls, tmp_path / "store" / "refused"
 
@@ -1870,6 +1876,47 @@ def test_the_harness_makes_a_run_it_can_read(execute, tmp_path):
     assert baselines.read_run(tmp_path / "run.json").sha256 == made.sha256
     assert compare.compare(made, "a", made, "b")["lanes"]["equivalent"][0]["status"] == "comparable"
     assert not refused.exists()
+    assert (tmp_path / "store" / "runs" / f"{made.sha256}.json").read_bytes() == made.data
+
+
+def test_late_reference_failure_preserves_only_unvalidated_measurements(execute, tmp_path):
+    with pytest.raises(subjects.InvalidInput, match="no answer"):
+        execute[0](reference_error="no answer within 9 s")
+    checkpoint = only(tmp_path / "store", "*.json")
+    pending = json.loads(checkpoint.read_bytes())
+    assert len(pending["observations"]) == 8
+    assert all(o["samples"]["wall_s"] and "export" not in o for o in pending["observations"])
+    with pytest.raises(record.IncompatibleRun):
+        baselines.read_run(checkpoint)
+
+
+def test_changing_checkout_cannot_relabel_the_lock(execute, monkeypatch, tmp_path):
+    lock = tmp_path / "requirements.txt"
+    lock.write_bytes(b"original")
+    monkeypatch.setattr(runner, "REQUIREMENTS", lock)
+    made = execute[0](answer=lambda response: lock.unlink(missing_ok=True))
+    assert made["requirements_sha256"] == sha(b"original")
+
+
+@pytest.mark.parametrize("home", ["/", "用户"])
+def test_local_paths_are_redacted_only_at_boundaries_in_values(tmp_path, monkeypatch, home):
+    home = tmp_path / home
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    store = subjects.Store(tmp_path / "store")
+    with closing(runner.Session("foundation", store, Path("."), 1)) as session:
+        value = {str(tmp_path): [0.25, "v0.1.0", f"error: '{store.root}/file'", f"{tmp_path}/a", f"{tmp_path}2/b"]}
+        assert session.scrub(value) == {str(tmp_path): [0.25, "v0.1.0", "error: '$STORE/file'", "$REPO/a", f"{tmp_path}2/b"]}
+        if home != Path("/"):
+            assert session.scrub(f"--file={home}/name") == "--file=~/name"
+        assert session.scrub("https://example.org/path") == "https://example.org/path"
+
+
+def test_worker_crash_with_non_utf8_stderr_is_an_observation(tmp_path):
+    with closing(runner.Session("foundation", subjects.Store(tmp_path), tmp_path, 9)) as session:
+        (session.directory / "crossver" / "die.py").write_text("import os\nos.write(2, b'bad\\xff')\nexit(1)")
+        result = session.call(Path(sys.executable), "die.py", {})
+        assert result["status"] == "execution_failure" and "bad\ufffd" in result["reason"]
 
 
 @pytest.mark.parametrize("name", [n for n in record.MEASURED if n not in record.PLACE])
@@ -2105,7 +2152,7 @@ def test_a_refused_save_lets_the_next_one_in(run, tmp_path):
     with pytest.raises(subjects.InvalidInput, match="--replace"):
         baselines.save(tmp_path, "main", path, "new", reason="refused", replace=False)
     command = [sys.executable, "-c", ANOTHER_SAVE, BENCHMARKS, tmp_path, path, "new", "next", "True"]
-    assert subprocess.run(command, capture_output=True, text=True, timeout=60).stdout == "saved\n"
+    assert subprocess.run(command, capture_output=True, text=True, timeout=60, check=True).stdout == "saved\n"
 
 
 def test_an_invalid_result_is_no_baseline(run, tmp_path):
@@ -2174,7 +2221,7 @@ def test_a_diff_is_not_half_written_when_its_markdown_exists(run, tmp_path, dang
 
 
 def test_a_run_refuses_an_existing_diff_before_it_measures(tmp_path, monkeypatch):
-    monkeypatch.setattr(subjects, "resolve", lambda store, repo, text, log: {"label": text.partition("=")[0]})
+    monkeypatch.setattr(subjects, "resolve_all", lambda *args: pytest.fail("built"))
     monkeypatch.setattr(cli.runner, "execute", lambda *a, **k: pytest.fail("measured"))
     kept = tmp_path / "diff-new.json"
     kept.write_text("a saved run")
@@ -2183,11 +2230,80 @@ def test_a_run_refuses_an_existing_diff_before_it_measures(tmp_path, monkeypatch
     assert kept.read_text() == "a saved run" and not (tmp_path / "run.json").exists()
 
 
+def test_preflight_before_building(run, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(subjects, "resolve_all", lambda *args: pytest.fail("built"))
+    path = saved(run, tmp_path / "file")
+    command = ["--store", str(tmp_path / "store"), "run", "--subject", "a=commit:HEAD"]
+    assert cli.main([*command, "--out", str(path)]) == 2
+    assert cli.main([*command, "--subject", "a=tag:v1", "--out", str(tmp_path)]) == 2
+    monkeypatch.setattr(output, "temporary", lambda *args: (_ for _ in ()).throw(PermissionError("denied")))
+    assert cli.main([*command, "--out", str(tmp_path)]) == 2
+    assert "denied" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("seconds", ["0", "-1", "nan", "inf"])
+def test_invalid_timeouts_are_usage_errors(tmp_path, seconds):
+    with pytest.raises(SystemExit) as error:
+        cli.main(["run", "--subject", "a=commit:HEAD", "--timeout", seconds, "--out", str(tmp_path)])
+    assert error.value.code == 2
+
+
+def test_unavailable_cpus_are_refused_for_new_and_replayed_plans(run, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(os, "sched_setaffinity", lambda *args: None, raising=False)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 2}, raising=False)
+    monkeypatch.setattr(subjects, "resolve_all", lambda *args: pytest.fail("built"))
+    run["plan"]["cpus"] = [0, 1]
+    path = saved(run, tmp_path / "saved")
+    command = ["--store", str(tmp_path), "run", "--out", str(tmp_path)]
+    for options in (["--like", str(path)], ["--subject", "a=tag:a", "--cpus", "0-1"]):
+        assert cli.main(command + options) == 2
+        assert "outside the allowed set" in capsys.readouterr().err
+
+
+def test_cli_does_not_silently_ignore_options_or_bad_input(run, tmp_path, monkeypatch):
+    path = str(saved(run, tmp_path / "saved"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    like = ["--store", str(tmp_path), "run", "--like", path, "--out", str(tmp_path)]
+    for opt, value in [("trials", "5"), ("blocks", "1"), ("workload", "*"), ("suite", "s"), ("lane", "defaults")]:
+        assert cli.main([*like, f"--{opt}", value]) == 2
+    cmd = ["compare", path, "--base", "old", "--candidate", "new"]
+    assert cli.main([*cmd, "--baseline", "release"]) == 2
+    assert cli.main([*cmd, "--out", path, "--check", path]) == 2
+    assert cli.main([*cmd, "--check", str(tmp_path / "absent")]) == 2
+    history = ["baseline", "history", "release", "--root=~/b"]
+    save = ["baseline", "save", "release", path, "--subject", "old", "--root=~/b", "--reason"]
+    assert cli.main(history) == cli.main([*save, "  "]) == 2
+    assert cli.main([*save, "first"]) == cli.main(history) == 0
+    assert (tmp_path / "b" / "release" / "history.json").exists()
+
+
+def test_like_uses_the_exact_cached_wheel_before_considering_a_build(run, tmp_path, monkeypatch):
+    store = subjects.Store(tmp_path / "store")
+    wheel = store.add_wheel(make_wheel(tmp_path / "renamed.whl"))
+    run["suite"]["id"] = "foundation"
+    run["plan"]["workloads"] = ["filter_project"]
+    run["suite"]["workloads"]["filter_project"] = run["suite"]["workloads"].pop("w")
+    for o in run["observations"]:
+        o["workload"] = "filter_project"
+    for s in run["subjects"].values():
+        s.update({k: v for k, v in wheel.items() if k != "files"})
+        build_here(s)
+    path = saved(run, tmp_path / "saved")
+    monkeypatch.setattr(subjects, "build", lambda *args: pytest.fail("built"))
+
+    def execute(session, resolved, plan, log, data):
+        assert [s["wheel_sha256"] for s in resolved] == [wheel["wheel_sha256"]] * 2
+        return read(run)
+
+    monkeypatch.setattr(runner, "execute", execute)
+    assert cli.main(["--store", str(store.root), "run", "--like", str(path), "--out", str(tmp_path)]) == 0
+
+
 @pytest.fixture
 def measured(run, monkeypatch):
     """``cli.main(["run", ...])`` for the subjects old and new, whose measurement gives ``run``."""
     result = record.Run(json.dumps(run).encode())
-    monkeypatch.setattr(subjects, "resolve", lambda store, repo, text, log: {"label": text.partition("=")[0]})
+    monkeypatch.setattr(subjects, "resolve_all", lambda *args: list(run["subjects"].values()))
 
     def start(directory, during=lambda: None):
         monkeypatch.setattr(runner, "execute", lambda *a, **k: (during(), result)[1])
@@ -2221,7 +2337,7 @@ def test_a_file_that_appears_during_the_measurement_is_kept(measured, tmp_path, 
     path = tmp_path / "out" / name
 
     def appear():
-        path.parent.mkdir()
+        assert path.parent.is_dir()
         path.symlink_to(tmp_path / "elsewhere") if dangling else path.write_text("someone's")
 
     assert measured(tmp_path, appear) == 2
@@ -2282,7 +2398,8 @@ def test_no_command_writes_a_file_that_may_exist(run, measured, tmp_path, monkey
     subjects.Store(tmp_path / "store").add_wheel(make_wheel_unwatched(tmp_path / WHEEL, monkeypatch))
     monkeypatch.setattr(sys.modules[__name__], "WRITES", None)
     ours = [(how, Path(path)) for how, path in seen if str(path).startswith(str(tmp_path))]
-    assert len([path for how, path in ours if how == "created"]) == 9  # 3 of run, 2 of compare, 3 of save, 1 wheel.
+    # In addition to the nine published objects: output probe, staged files, suite and lock.
+    assert len([path for how, path in ours if how == "created"]) == 9 + 1 + len(runner.STAGED) + 2
     history, lock = (tmp_path / "root" / "main" / name for name in ("history.json", ".lock"))
     assert {(how, path) for how, path in ours if how != "created"} == {("replaced", history), ("opened", lock)}
     assert lock.read_bytes() == b""

@@ -9,6 +9,18 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .subjects import InvalidInput
+
+
+def check_cpus(cpus: list[int] | None) -> None:
+    """Linux may silently intersect a request with the process's cpuset."""
+    if cpus is None:
+        return
+    if not hasattr(os, "sched_setaffinity") or not hasattr(os, "sched_getaffinity"):
+        raise InvalidInput("--cpus needs CPU affinity, which this platform lacks")
+    if missing := set(cpus) - os.sched_getaffinity(0):
+        raise InvalidInput(f"--cpus includes CPUs outside the allowed set: {sorted(missing)}")
+
 
 def _sysctl(name: str) -> str | None:
     done = subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, check=False)

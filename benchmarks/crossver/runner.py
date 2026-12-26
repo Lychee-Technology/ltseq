@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import importlib
 import json
 import os
+import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -18,8 +19,24 @@ from typing import Any
 
 from . import api, catalog, host
 from .output import keep
-from .record import EQUIVALENT, RUN_SCHEMA, VALID, IncompatibleRun, Run, check_answer, check_frame, order
-from .subjects import REQUIREMENTS, EnvironmentMismatch, InvalidInput, Store, environment, sha256_file
+from .record import (
+    EQUIVALENT,
+    RUN_SCHEMA,
+    VALID,
+    IncompatibleRun,
+    Run,
+    check_answer,
+    check_frame,
+    order,
+)
+from .subjects import (
+    REQUIREMENTS,
+    EnvironmentMismatch,
+    InvalidInput,
+    Store,
+    environment,
+    sha256_file,
+)
 from .worker import export_path
 
 HERE = Path(__file__).resolve().parent
@@ -28,10 +45,11 @@ HERE = Path(__file__).resolve().parent
 STAGED = ("__init__.py", "api.py", "content.py", "worker.py", "reference.py", "suites/__init__.py")
 
 
-def load_suite(name: str) -> api.Suite:
-    if not name.isidentifier() or not (HERE / "suites" / f"{name}.py").is_file():
+def load_suite(name: str, root: Path = HERE) -> api.Suite:
+    path = root / "suites" / f"{name}.py"
+    if not name.isidentifier() or not path.is_file():
         raise InvalidInput(f"there is no suite {name}")
-    suite = importlib.import_module(f"crossver.suites.{name}").SUITE
+    suite = runpy.run_path(str(path))["SUITE"]
     api.check_suite(suite)
     return suite
 
@@ -43,7 +61,8 @@ def stage(name: str, directory: Path) -> str:
         data = (HERE / relative).read_bytes()
         target = directory / "crossver" / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        with target.open("xb") as file:
+            file.write(data)
         digest.update(f"{relative}\0{len(data)}\0".encode() + data)
     return digest.hexdigest()
 
@@ -61,20 +80,41 @@ class Session:
     """The staged files and scratch space of one run."""
 
     def __init__(self, suite_name: str, store: Store, repo: Path, timeout: float) -> None:
-        self.store, self.repo, self.timeout = store, repo, timeout
+        if not suite_name.isidentifier():
+            raise InvalidInput(f"there is no suite {suite_name}")
+        self.store, self.timeout = store, timeout
+        paths = {Path.home(): "~", repo.expanduser().resolve(): "$REPO", store.root: "$STORE"}
+        self.prefixes = [
+            (re.compile(r"(?<![\w./-])" + re.escape(str(path)) + r"(?=$|/|[\s'\":,;)\]])"), name)
+            for path, name in sorted(paths.items(), key=lambda pair: -len(str(pair[0])))
+            if path != path.parent
+        ]
         (store.root / "tmp").mkdir(exist_ok=True)
         self.directory = Path(tempfile.mkdtemp(prefix="run-", dir=store.root / "tmp"))
         self.cwd = self.directory / "cwd"
-        self.cwd.mkdir()
-        self.suite_module = f"crossver.suites.{suite_name}"
-        self.suite_sha256 = stage(suite_name, self.directory)
+        try:
+            self.cwd.mkdir()
+            self.suite_module = f"crossver.suites.{suite_name}"
+            self.suite_sha256 = stage(suite_name, self.directory)
+            self.suite = load_suite(suite_name, self.directory / "crossver")
+            self.requirements = self.directory / "requirements.txt"
+            with self.requirements.open("xb") as file:
+                file.write(REQUIREMENTS.read_bytes())
+        except BaseException:
+            self.close()
+            raise
         self.calls = 0
 
-    def scrub(self, text: str) -> str:
-        """``text`` without the paths of this machine, since runs are published."""
-        for path, name in ((self.store.root, "$STORE"), (self.repo, "$REPO"), (Path.home(), "~")):
-            text = text.replace(str(path), name)
-        return text
+    def scrub(self, value: Any) -> Any:
+        """Redact local path prefixes in messages and configuration before JSON encoding."""
+        if isinstance(value, dict):
+            return {key: self.scrub(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self.scrub(item) for item in value]
+        if isinstance(value, str):
+            for pattern, name in self.prefixes:
+                value = pattern.sub(name, value)
+        return value
 
     def call(self, python: Path, script: str, request: dict[str, Any]) -> dict[str, Any]:
         """Run a staged script in ``python``; what it answered, or how it died."""
@@ -89,6 +129,7 @@ class Session:
                 env={k: os.environ[k] for k in kept if k in os.environ},
                 capture_output=True,
                 text=True,
+                errors="replace",
                 check=False,
                 timeout=self.timeout,
             )
@@ -186,12 +227,9 @@ def prepare(
 
 
 def execute(
-    suite_name: str,
+    session: Session,
     subjects: list[dict[str, Any]],
     plan: dict[str, Any],
-    store: Store,
-    repo: Path,
-    timeout: float,
     log: Callable[[str], None],
     data: DataOptions = DataOptions(),
 ) -> Run:
@@ -200,17 +238,18 @@ def execute(
     Everything known before the first measured process is checked before it,
     each process when it ends, and the whole once the results are judged.
     """
-    suite = load_suite(suite_name)
-    session = Session(suite_name, store, repo, timeout)
+    suite, store = session.suite, session.store
+    checkpoint = None
     try:
-        reference = environment(store, None)
+        requirements_sha256 = sha256_file(session.requirements)
+        reference = environment(store, None, session.requirements)
         used = {suite.workload(name).dataset for name in plan["workloads"]}
         files, descriptions, preparation = prepare(session, reference, suite, used, data, log)
         pythons: dict[str, Path] = {}
         for subject in subjects:
             subject["status"], subject["reason"] = "ready", None
             try:
-                pythons[subject["label"]] = environment(store, subject["wheel_sha256"])
+                pythons[subject["label"]] = environment(store, subject["wheel_sha256"], session.requirements)
             except EnvironmentMismatch as error:
                 subject["status"], subject["reason"] = "environment_mismatch", str(error)
                 log(f"{subject['label']} cannot be installed; it will not be measured")
@@ -218,21 +257,23 @@ def execute(
         by_label = {s["label"]: s for s in subjects}
         observations: list[dict[str, Any]] = []
 
+        machine = host.describe(plan["cpus"])
+
         def record() -> dict[str, Any]:
             run = {
                 "schema": RUN_SCHEMA,
                 "started": started.isoformat(timespec="seconds"),
                 "suite": {**api.describe(suite, descriptions), "sha256": session.suite_sha256},
                 "preparation": preparation,
-                "requirements_sha256": sha256_file(REQUIREMENTS),
+                "requirements_sha256": requirements_sha256,
                 "controller": {"python": sys.version.split()[0]},
-                "host": host.describe(plan["cpus"]),
+                "host": machine,
                 "plan": plan,
                 "subjects": {s["label"]: {k: v for k, v in s.items() if k != "files"} for s in subjects},
-                "observations": observations,
+                "observations": [{k: v for k, v in o.items() if k != "export"} for o in observations],
             }
             # Paths can be anywhere a message or a cargo configuration is.
-            return json.loads(session.scrub(json.dumps(run)))
+            return session.scrub(run)
 
         started = datetime.datetime.now(datetime.UTC)
         check_frame(record())
@@ -267,15 +308,24 @@ def execute(
             where = {"block": block, "position": position, "lane": lane, "workload": name, "subject": label}
             check_answer({**where, **answer})  # Now, and not after hours of measuring.
             observations.append({**where, **answer, "export": str(export)})
+        # Keep timings even if the reference times out. A checkpoint cannot
+        # pass for a run, even when no worker returned a result to judge.
+        checkpoint = store.root / "pending" / f"{session.directory.name}.json"
+        keep(checkpoint, json.dumps({**record(), "schema": "ltseq-crossver-pending/1"}).encode())
         validate(session, reference, files, [o for o in observations if o["status"] == "measured"])
         for dataset_id, path in files.items():
             if sha256_file(path) != descriptions[dataset_id]["sha256"]:
                 raise InvalidInput(f"{dataset_id} changed during the run")
-        for observation in observations:
-            del observation["export"]
-        return finish(record(), store)
-    finally:
-        session.close()
+        result = finish(record(), store)
+        kept = store.root / "runs" / f"{result.sha256}.json"
+        keep(kept, result.data)
+        log(f"stored run: {kept}")
+        checkpoint.unlink()
+        return result
+    except BaseException:
+        if checkpoint and checkpoint.exists():
+            log(f"unvalidated measurements: {checkpoint}")
+        raise
 
 
 def finish(record: dict[str, Any], store: Store) -> Run:
