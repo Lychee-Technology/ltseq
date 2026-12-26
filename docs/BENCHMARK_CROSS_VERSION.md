@@ -316,6 +316,11 @@ python benchmarks/crossver/cli.py run --like DIR/run.json --out DIR2
 `run` and `compare --out OUT` never overwrite a file. If `run.json`, a diff's
 JSON or its Markdown is already there, they exit 2 and write nothing: the file
 could be the run the diff is computed from. Delete an old diff to write it again.
+A file that appears while they work is not replaced either: `run` then exits 2
+without its `run.json`, or with it but without the diff whose name was taken.
+Runs, diffs, baselines, build records and stored wheels are all written by
+`crossver/output.py`, through a new temporary file with a random name
+(`.*.partial`); of these only a baseline's `history.json` is ever replaced.
 
 `--like` rebuilds a commit where the store lacks it, and needs the store that
 holds the wheel for a build given as a wheel. A rebuilt wheel can differ in

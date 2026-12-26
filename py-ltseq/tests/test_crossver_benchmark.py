@@ -13,6 +13,7 @@ import copy
 import dataclasses
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import zipfile
@@ -36,6 +37,7 @@ from crossver import (  # noqa: E402
     compare,
     content,
     faults,
+    output,
     record,
     reference,
     runner,
@@ -91,7 +93,7 @@ def test_a_wheel_this_store_built_has_its_commit(tmp_path):
     store = subjects.Store(tmp_path / "store")
     good = make_wheel(tmp_path / WHEEL)
     record = {"commit": "c" * 40, "wheel_sha256": subjects.sha256_file(good)}
-    subjects.write_json(store.root / "builds" / "k.json", record)
+    output.keep(store.root / "builds" / "k.json", output.to_json(record))
     assert subjects.resolve(store, tmp_path, f"a=wheel:{good}", print)["commit"] == "c" * 40
 
 
@@ -1589,7 +1591,7 @@ def execute(run, tmp_path, monkeypatch):
 def test_the_harness_makes_a_run_it_can_read(execute, tmp_path):
     start, _, refused = execute
     made = start()
-    runner.save(made, tmp_path / "run.json")
+    output.write_new({tmp_path / "run.json": made.data})
     assert baselines.read_run(tmp_path / "run.json").sha256 == made.sha256
     assert compare.compare(made, "a", made, "b")["lanes"]["equivalent"][0]["status"] == "comparable"
     assert not refused.exists()
@@ -1775,7 +1777,7 @@ def test_a_diff_never_overwrites_a_saved_run(run, tmp_path, monkeypatch, capsys,
     before = target.read_bytes()
     files = sorted(tmp_path.rglob("*"))
     assert cli.main(["compare", str(candidate), *base, "--candidate", "new", "--out", str(out)]) == 2
-    assert "exists; a diff never overwrites a file" in capsys.readouterr().err
+    assert "exists; a file is never overwritten" in capsys.readouterr().err
     assert target.read_bytes() == before
     assert sorted(tmp_path.rglob("*")) == files
 
@@ -1798,6 +1800,112 @@ def test_a_run_refuses_an_existing_diff_before_it_measures(tmp_path, monkeypatch
     command = ["run", "--subject", "old=tag:a", "--subject", "new=tag:b", "--out", str(tmp_path)]
     assert cli.main(["--store", str(tmp_path / "store"), *command]) == 2
     assert kept.read_text() == "a saved run" and not (tmp_path / "run.json").exists()
+
+
+@pytest.fixture
+def measured(run, monkeypatch):
+    """``cli.main(["run", ...])`` for the subjects old and new, whose measurement gives ``run``."""
+    result = record.Run(json.dumps(run).encode())
+    monkeypatch.setattr(subjects, "resolve", lambda store, repo, text, log: {"label": text.partition("=")[0]})
+
+    def start(directory, during=lambda: None):
+        monkeypatch.setattr(runner, "execute", lambda *a, **k: (during(), result)[1])
+        command = ["run", "--subject", "old=tag:a", "--subject", "new=tag:b", "--out", str(directory / "out")]
+        return cli.main(["--store", str(directory / "store"), *command])
+
+    return start
+
+
+def contents(directory):
+    return {p: p.is_symlink() or p.read_bytes() for p in directory.rglob("*") if p.is_symlink() or p.is_file()}
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["file", "link to a saved run"])
+def test_a_run_leaves_an_existing_partial_file_alone(run, measured, tmp_path, linked):
+    """R7-F1: run.json.partial was truncated, or the record it pointed to replaced and published as a link."""
+    kept, partial = saved(run, tmp_path / "kept.json"), tmp_path / "out" / "run.json.partial"
+    partial.parent.mkdir()
+    partial.symlink_to(kept) if linked else partial.write_text("someone's")
+    before = contents(tmp_path)
+    assert measured(tmp_path) == 0
+    after = contents(tmp_path)
+    assert {p: after[p] for p in before} == before
+    assert {p.name for p in after.keys() - before.keys()} == {"run.json", "diff-new.json", "diff-new.md"}
+    assert not (tmp_path / "out" / "run.json").is_symlink()
+
+
+@pytest.mark.parametrize("name", ["run.json", "diff-new.json", "diff-new.md"])
+@pytest.mark.parametrize("dangling", [False, True], ids=["file", "dangling link"])
+def test_a_file_that_appears_during_the_measurement_is_kept(measured, tmp_path, capsys, name, dangling):
+    path = tmp_path / "out" / name
+
+    def appear():
+        path.parent.mkdir()
+        path.symlink_to(tmp_path / "elsewhere") if dangling else path.write_text("someone's")
+
+    assert measured(tmp_path, appear) == 2
+    assert f"{name} exists; a file is never overwritten" in capsys.readouterr().err
+    assert path.is_symlink() and not path.exists() if dangling else path.read_text() == "someone's"
+    assert {p.name for p in path.parent.iterdir()} == {name, "run.json"}
+
+
+@pytest.mark.parametrize("links", [True, False], ids=["hard links", "no hard links"])
+def test_a_name_taken_after_the_check_is_kept(tmp_path, monkeypatch, links):
+    """What decides is the creation itself; a pair of which one name is taken leaves nothing."""
+    if not links:
+        monkeypatch.setattr(output.os, "link", lambda *a: (_ for _ in ()).throw(PermissionError("no hard links")))
+    first, second = tmp_path / "a.json", tmp_path / "a.md"
+    output.write_new({first: b"1", second: b"2"})
+    assert (first.read_bytes(), second.read_bytes()) == (b"1", b"2")
+    first.unlink()
+    monkeypatch.setattr(output, "require_new", lambda paths: None)
+    with pytest.raises(output.OutputExists):
+        output.write_new({first: b"3", second: b"4"})
+    assert contents(tmp_path) == {second: b"2"}
+
+
+def test_a_baseline_is_not_written_through_a_link(run, tmp_path):
+    path = saved(run, tmp_path / "run.json")
+    kept = tmp_path / "root" / "main" / f"{record.Run(path.read_bytes()).sha256}.json"
+    kept.parent.mkdir(parents=True)
+    kept.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(output.OutputExists):
+        baselines.save(tmp_path / "root", "main", path, "old", reason="x", replace=False)
+    assert not (tmp_path / "elsewhere").exists() and baselines.history(tmp_path / "root", "main") == []
+
+
+WRITES: list[tuple[str, str]] | None = None  # What the audit hook saw, while a test listens.
+
+
+def _watch(event, args):
+    if WRITES is None or not isinstance(args[0] if args else None, (str, os.PathLike)):
+        return
+    if event == "open" and isinstance(args[2], int) and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC):
+        WRITES.append(("created" if args[2] & os.O_EXCL else "opened", os.fspath(args[0])))
+    elif event == "os.rename":
+        WRITES.append(("replaced", os.fspath(args[1])))
+
+
+def test_no_command_writes_a_file_that_may_exist(run, measured, tmp_path, monkeypatch):
+    """Whatever call a command writes with: every file is created exclusively, and only a history is replaced."""
+    sys.addaudithook(_watch)  # It cannot be removed, so it is told when to listen.
+    monkeypatch.setattr(sys.modules[__name__], "WRITES", seen := [])
+    out, root = tmp_path / "out" / "run.json", ["--root", str(tmp_path / "root")]
+    save = ["baseline", "save", "main", str(out), "--subject", "old", "--reason", "x", *root]
+    assert measured(tmp_path) == 0
+    assert cli.main(["compare", str(out), "--base", "old", "--candidate", "new", "--out", str(tmp_path / "diff")]) == 0
+    assert cli.main(save) == cli.main([*save, "--replace"]) == 0
+    subjects.Store(tmp_path / "store").add_wheel(make_wheel_unwatched(tmp_path / WHEEL, monkeypatch))
+    monkeypatch.setattr(sys.modules[__name__], "WRITES", None)
+    ours = [(how, Path(path)) for how, path in seen if str(path).startswith(str(tmp_path))]
+    assert len([path for how, path in ours if how == "created"]) == 9  # 3 of run, 2 of compare, 3 of save, 1 wheel.
+    assert {path for how, path in ours if how != "created"} == {tmp_path / "root" / "main" / "history.json"}
+
+
+def make_wheel_unwatched(path, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(sys.modules[__name__], "WRITES", None)
+        return make_wheel(path)
 
 
 def test_unusable_inputs_exit_2(run, tmp_path):

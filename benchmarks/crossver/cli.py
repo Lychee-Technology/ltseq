@@ -29,9 +29,9 @@ if __package__ in (None, ""):
     here = str(Path(__file__).resolve().parent)
     sys.path[:] = [entry for entry in sys.path if entry != here]
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from crossver import baselines, compare, record, runner, subjects
+    from crossver import baselines, compare, output, record, runner, subjects
 else:
-    from . import baselines, compare, record, runner, subjects
+    from . import baselines, compare, output, record, runner, subjects
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -60,24 +60,13 @@ def parse_cpus(text: str) -> list[int]:
     return sorted(cpus)
 
 
-def new_diff_files(stem: Path) -> tuple[Path, Path]:
-    """The two files of a diff, neither of which may exist.
-
-    Any existing file is refused, not only this command's inputs: it can be a
-    run or a saved baseline under any name, path or link, and nothing else
-    holds a run's observations.
-    """
-    files = stem.with_name(stem.name + ".json"), stem.with_name(stem.name + ".md")
-    for path in files:
-        if os.path.lexists(path):
-            raise subjects.InvalidInput(f"{path} exists; a diff never overwrites a file")
-    return files
+def diff_files(stem: Path) -> tuple[Path, Path]:
+    return stem.with_name(stem.name + ".json"), stem.with_name(stem.name + ".md")
 
 
 def write_diff(diff: dict[str, Any], stem: Path) -> None:
-    as_json, as_markdown = new_diff_files(stem)
-    subjects.write_json(as_json, diff)
-    as_markdown.write_text(compare.render(diff))
+    as_json, as_markdown = diff_files(stem)
+    output.write_new({as_json: output.to_json(diff), as_markdown: compare.render(diff).encode()})
 
 
 def make_plan(args: argparse.Namespace) -> dict[str, Any]:
@@ -111,17 +100,16 @@ def run(args: argparse.Namespace) -> int:
     else:
         suite, plan = args.suite, make_plan(args)
     out = args.out / "run.json"
-    if out.exists():
-        raise subjects.InvalidInput(f"{out} exists; a run is never overwritten")
+    output.require_new([out])  # Before the builds and the measurement, not after them.
     resolved = [subjects.resolve(store, args.repo, text, log) for text in texts]
     labels = [s["label"] for s in resolved]
     if not labels or len(set(labels)) != len(labels):
         raise subjects.InvalidInput("give at least one --subject, each with a label of its own")
     for candidate in labels[1:]:
-        new_diff_files(args.out / f"diff-{candidate}")  # Before the measurement, not after it.
+        output.require_new(diff_files(args.out / f"diff-{candidate}"))
     data = runner.DataOptions(args.catalog, args.dataset_cache, args.offline)
     result = runner.execute(suite, resolved, plan, store, args.repo, args.timeout, log, data)
-    runner.save(result, out)
+    output.write_new({out: result.data})
     log(f"run: {out}")
     for candidate in labels[1:]:
         diff = compare.compare(result, labels[0], result, candidate)
@@ -240,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     args.store = args.store.expanduser()
     try:
         return args.action_of(args)
-    except (subjects.InvalidInput, record.IncompatibleRun) as error:
+    except (subjects.InvalidInput, record.IncompatibleRun, output.OutputExists) as error:
         log(f"error: {error}")
         return 2
 

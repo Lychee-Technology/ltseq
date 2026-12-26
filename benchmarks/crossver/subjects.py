@@ -31,11 +31,12 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-import uuid
 import zipfile
 from email.parser import Parser
 from pathlib import Path
 from typing import Any
+
+from .output import keep, to_json
 
 MATURIN = "1.14.1"
 # As release-platform.yml builds the published wheels, but outside its manylinux container.
@@ -66,14 +67,6 @@ def run(command: list[str | Path], **options: Any) -> str:
         name = " ".join(str(part) for part in command[:4])
         raise InvalidInput(f"{name} failed ({done.returncode}):\n{(done.stderr or done.stdout).strip()[-3000:]}")
     return done.stdout.strip()
-
-
-def write_json(path: Path, value: Any, indent: int | None = 1) -> None:
-    """Write ``value`` whole or not at all."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(f"{path.name}.{uuid.uuid4().hex}.partial")
-    partial.write_text(json.dumps(value, indent=indent) + "\n")
-    partial.replace(path)
 
 
 # --- Wheels -------------------------------------------------------------------
@@ -135,11 +128,7 @@ class Store:
         identity = read_wheel(path)
         kept = self.root / "wheels" / identity["wheel_sha256"] / path.name
         if not kept.exists():
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            partial = kept.with_suffix(".partial")
-            shutil.copyfile(path, partial)
-            partial.chmod(0o444)
-            partial.replace(kept)
+            keep(kept, path.read_bytes())
         return identity
 
     def wheel_path(self, digest: str) -> Path:
@@ -252,7 +241,7 @@ def build_export(store: Store, source: Path, resolved: dict[str, Any], log: Any)
     if len(wheels) != 1:
         raise InvalidInput(f"the build of {resolved['commit']} left {len(wheels)} wheels")
     record = {**recipe, "wheel_sha256": store.add_wheel(wheels[0])["wheel_sha256"]}
-    write_json(path, record)
+    keep(path, to_json(record))
     shutil.rmtree(out)
     return record
 

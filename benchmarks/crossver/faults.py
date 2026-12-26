@@ -60,13 +60,13 @@ def rewrite(good: Path, target: Path, suffix: str, edit: Callable[[bytes], bytes
             for line in members[record].decode().splitlines()
         ]
         members[record] = ("\n".join(lines) + "\n").encode()
-    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as wheel:
+    with zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED) as wheel:
         for filename, data in members.items():
             wheel.writestr(filename, data)
 
 
 def make(good: Path, out: Path) -> dict[str, Path]:
-    """Write every variant under ``out`` and return their paths."""
+    """Write every variant under ``out``, where none may exist, and return their paths."""
     paths = {name: out / name / good.name for name in ("behaviour", "dependencies", "record", "truncated")}
     for path in paths.values():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +76,8 @@ def make(good: Path, out: Path) -> dict[str, Path]:
     rewrite(good, paths["dependencies"], metadata, lambda data: data.replace(b"\nRequires-Dist:", needs, 1))
     rewrite(good, paths["record"], package, lambda data: data + b"\n# edited\n", fix_record=False)
     data = good.read_bytes()
-    paths["truncated"].write_bytes(data[: len(data) // 2])
+    with paths["truncated"].open("xb") as file:
+        file.write(data[: len(data) // 2])
     return paths
 
 

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import api, catalog, host
+from .output import keep
 from .record import EQUIVALENT, RUN_SCHEMA, VALID, IncompatibleRun, Run, check_answer, check_frame, order
 from .subjects import REQUIREMENTS, EnvironmentMismatch, InvalidInput, Store, environment, sha256_file
 from .worker import export_path
@@ -290,16 +291,6 @@ def finish(record: dict[str, Any], store: Store) -> Run:
         run.require_whole()
     except IncompatibleRun as error:
         kept = store.root / "refused" / f"{hashlib.sha256(data).hexdigest()}.json"
-        kept.parent.mkdir(exist_ok=True)
-        kept.write_bytes(data)
+        keep(kept, data)
         raise IncompatibleRun(f"{error}. It was measured but is no run; its record is {kept}") from error
     return run
-
-
-def save(run: Run, path: Path) -> None:
-    if path.exists():
-        raise InvalidInput(f"{path} exists; a run is never overwritten")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(f"{path.name}.partial")
-    partial.write_bytes(run.data)
-    partial.replace(path)

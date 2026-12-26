@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from .compare import identity, side
+from .output import keep, replace_json
 from .record import EQUIVALENT, VALID, Run
-from .subjects import InvalidInput, write_json
+from .subjects import InvalidInput
 
 
 def read_run(path: Path) -> Run:
@@ -55,10 +56,7 @@ def save(root: Path, name: str, run_path: Path, label: str, *, reason: str, repl
     if entries and not replace:
         raise InvalidInput(f"the baseline {name} exists; pass --replace with a reason to supersede it")
     kept = _directory(root, name) / f"{run.sha256}.json"
-    if not kept.exists():
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        kept.write_bytes(run.data)
-        kept.chmod(0o444)
+    keep(kept, run.data)
     entry = {
         "run_sha256": run.sha256,
         "subject": label,
@@ -66,7 +64,7 @@ def save(root: Path, name: str, run_path: Path, label: str, *, reason: str, repl
         "reason": reason,
         "saved": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
     }
-    write_json(kept.parent / "history.json", [*entries, entry])
+    replace_json(kept.parent / "history.json", [*entries, entry])
     return entry
 
 
