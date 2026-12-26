@@ -158,7 +158,11 @@ class Store:
 
 
 def resolve_commit(repo: Path, kind: str, value: str) -> dict[str, Any]:
-    """The commit a revision names now, with the tag object it went through."""
+    """The commit a revision names now, with the tag object it went through.
+
+    The name is read once and the rest follows from the object it gave: a
+    branch or tag that moves meanwhile cannot mix two commits in one identity.
+    """
     if value.startswith("-"):
         raise InvalidInput(f"{value} is not a revision")
     name = f"refs/tags/{value}" if kind == "tag" else value
@@ -167,9 +171,9 @@ def resolve_commit(repo: Path, kind: str, value: str) -> dict[str, Any]:
         return run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", "--end-of-options", revision])
 
     try:
-        resolved = {"commit": parse(f"{name}^{{commit}}"), "tree": parse(f"{name}^{{tree}}")}
-        if kind == "tag":
-            resolved["tag_object"] = parse(name)
+        tag = {"tag_object": parse(name)} if kind == "tag" else {}
+        commit = parse(f"{tag.get('tag_object', name)}^{{commit}}")
+        resolved = {"commit": commit, "tree": parse(f"{commit}^{{tree}}"), **tag}
     except InvalidInput as error:
         raise InvalidInput(f"the repository has no {kind} {value}") from error
     return resolved

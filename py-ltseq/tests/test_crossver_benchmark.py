@@ -175,6 +175,39 @@ def test_revisions_resolve_to_commits(repo):
     assert subjects.resolve_commit(root, "commit", "HEAD")["commit"] == git("rev-parse", "HEAD")
 
 
+@pytest.mark.parametrize("kind, value", [("commit", "HEAD"), ("commit", "moving"), ("tag", "moving"), ("tag", "light")])
+def test_a_revision_that_moves_while_it_is_read_keeps_one_identity(repo, monkeypatch, kind, value):
+    root, git = repo
+
+    def commit_and_name(content):
+        (root / "file").write_text(content)
+        git("add", "file")
+        git("commit", "-q", "-m", content)
+        git("branch", "-f", "moving")
+        git("tag", "-f", "-a", "moving", "-m", content)
+        git("tag", "-f", "light")
+
+    commit_and_name("before")
+    # `git rev-parse moving` alone would prefer the tag, as a commit: subject does.
+    named = f"refs/tags/{value}" if kind == "tag" else value
+    before = {"commit": git("rev-parse", "HEAD"), "tree": git("rev-parse", "HEAD^{tree}")}
+    if kind == "tag":
+        before["tag_object"] = git("rev-parse", named)
+    calls = []
+
+    def run_then_move(command, **options):
+        done = run(command, **options)
+        calls.append(command)
+        commit_and_name(f"after {len(calls)}")
+        return done
+
+    run = subjects.run
+    monkeypatch.setattr(subjects, "run", run_then_move)
+    assert subjects.resolve_commit(root, kind, value) == before
+    # The name did move, to another tree.
+    assert git("rev-parse", f"{named}^{{tree}}") != before["tree"]
+
+
 @pytest.mark.parametrize("kind, value", [("tag", "only-a-branch"), ("commit", "nowhere"), ("commit", "--all")])
 def test_unknown_revisions_are_refused(repo, kind, value):
     with pytest.raises(subjects.InvalidInput):
