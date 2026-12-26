@@ -298,8 +298,11 @@ equivalent lane is refused as a baseline.
 locked dependencies or the suite change, after which it would only give
 `environment_mismatch`. Never replace it because a candidate looks slow.
 `--replace` with a `--reason` appends to the history; the old run stays, and
-an edited one is refused. Baselines are kept in the store unless `--root`
-names another directory.
+an edited one is refused. That holds for saving too: if the baseline already has
+a file for this run and its bytes were changed, the save exits 2 and leaves that
+file and the history as they are, so the current baseline stays current. Move the
+changed file away to save the run again. Baselines are kept in the store unless
+`--root` names another directory.
 
 Saves of one name take turns, also between processes: each waits for the lock on
 `.lock` in the baseline's directory. So of several first saves one succeeds and

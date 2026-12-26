@@ -36,7 +36,7 @@ from email.parser import Parser
 from pathlib import Path
 from typing import Any
 
-from .output import keep, to_json
+from .output import OutputExists, keep, to_json, write_new
 
 MATURIN = "1.14.1"
 # As release-platform.yml builds the published wheels, but outside its manylinux container.
@@ -127,8 +127,7 @@ class Store:
         """Copy a wheel in by digest and return its identity."""
         identity = read_wheel(path)
         kept = self.root / "wheels" / identity["wheel_sha256"] / path.name
-        if not kept.exists():
-            keep(kept, path.read_bytes())
+        keep(kept, path.read_bytes())
         return identity
 
     def wheel_path(self, digest: str) -> Path:
@@ -225,9 +224,7 @@ def build_export(store: Store, source: Path, resolved: dict[str, Any], log: Any)
     key = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
     path = store.root / "builds" / f"{key}.json"
     if path.exists():
-        record = json.loads(path.read_text())
-        store.wheel_path(record["wheel_sha256"])
-        return record
+        return recorded_build(store, path)
     log(f"building {resolved['commit'][:12]} in release mode (fat LTO; this takes minutes)")
     out = store.root / "out" / key
     shutil.rmtree(out, ignore_errors=True)
@@ -241,8 +238,21 @@ def build_export(store: Store, source: Path, resolved: dict[str, Any], log: Any)
     if len(wheels) != 1:
         raise InvalidInput(f"the build of {resolved['commit']} left {len(wheels)} wheels")
     record = {**recipe, "wheel_sha256": store.add_wheel(wheels[0])["wheel_sha256"]}
-    keep(path, to_json(record))
+    try:
+        write_new({path: to_json(record)}, mode=0o444)
+    except OutputExists:
+        # The name is the recipe's digest, and one recipe can give two wheels.
+        if not path.exists():
+            raise
+        record = recorded_build(store, path)  # Another process was first.
     shutil.rmtree(out)
+    return record
+
+
+def recorded_build(store: Store, path: Path) -> dict[str, Any]:
+    """A finished build's record, whose wheel the store still holds unchanged."""
+    record = json.loads(path.read_text())
+    store.wheel_path(record["wheel_sha256"])
     return record
 
 

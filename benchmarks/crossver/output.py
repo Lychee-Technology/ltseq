@@ -2,9 +2,10 @@
 
 What else it leaves in the store (datasets, sources, environments) can be made again.
 
-``write_new`` publishes runs and diffs and ``keep`` stores content under a name
-made from its digest. Neither can replace a file: the kernel refuses an existing
-name, whatever is there and whenever it appeared. ``replace_json`` is for a
+``write_new`` publishes what has a name of its own and ``keep`` stores content
+under a name made from its digest. Neither can replace a file: the kernel refuses
+an existing name, whatever is there and whenever it appeared. ``keep`` accepts one
+that holds the same bytes, and no other. ``replace_json`` is for a
 baseline's history, the only file that is meant to change. It keeps readers from
 half a history, not writers from each other: who reads, decides and replaces does
 all three while holding ``locked``.
@@ -105,14 +106,23 @@ def write_new(files: dict[Path, bytes], mode: int | None = None) -> None:
 
 
 def keep(path: Path, data: bytes) -> None:
-    """Store ``data`` read-only under a name that identifies it; a file already there stays."""
-    if path.exists():
-        return
+    """Store ``data`` read-only under a name made from its digest, so that ``path`` holds it on return.
+
+    A file already there stays. The name alone does not say that it holds
+    ``data``: it may have been changed since, and is then refused.
+    """
     try:
         write_new({path: data}, mode=0o444)
-    except OutputExists:
-        if not path.exists():  # A dangling link, not another process that kept the same.
-            raise
+    except OutputExists as error:
+        try:
+            held = path.read_bytes()
+        except OSError:  # A dangling link, for one.
+            held = None
+        if held != data:
+            raise OutputExists(
+                f"{path} exists but is not what its name says: it was changed and is not overwritten; "
+                "move it away to store the original again"
+            ) from error
 
 
 @contextmanager

@@ -107,6 +107,18 @@ def test_an_edited_stored_wheel_is_refused(tmp_path):
         store.wheel_path(digest)
 
 
+def test_a_changed_stored_wheel_is_not_taken_for_the_added_one(tmp_path):
+    store = subjects.Store(tmp_path / "store")
+    good = make_wheel(tmp_path / WHEEL)
+    stored = store.wheel_path(store.add_wheel(good)["wheel_sha256"])
+    store.add_wheel(good)  # The same bytes again are no conflict.
+    stored.chmod(0o644)
+    stored.write_bytes(changed := good.read_bytes() + b"x")
+    with pytest.raises(output.OutputExists, match="not what its name says"):
+        store.add_wheel(good)
+    assert stored.read_bytes() == changed
+
+
 @pytest.mark.parametrize("variant, message", [("record", "does not match the wheel's RECORD"), ("truncated", "not a readable wheel")])
 def test_broken_wheels_are_refused(tmp_path, variant, message):
     paths = faults.make(make_wheel(tmp_path / WHEEL), tmp_path / "faults")
@@ -195,6 +207,33 @@ def test_no_two_builds_share_a_target_directory(repo, tmp_path, monkeypatch):
         subject = subjects.resolve(store, root, f"a=commit:{revision}", lambda message: None)
         assert subject["commit"] == git("rev-parse", revision)
     assert len(set(targets)) == len(targets) == 2  # The third is the first's, from its record.
+
+
+def test_the_first_of_two_builds_of_one_recipe_is_recorded(tmp_path, repo, monkeypatch):
+    """The builds may differ in their bytes; both then stand for the recorded wheel."""
+    root, git = repo
+    (root / "Cargo.toml").write_text("[profile.release]\n")
+    git("add", "Cargo.toml")
+    git("commit", "-q", "-m", "three")
+    store, execute = subjects.Store(tmp_path / "store"), subjects.run
+    other = store.add_wheel(make_wheel(tmp_path / WHEEL, extensions=("ltseq_core.other.so",)))["wheel_sha256"]
+
+    def run(command, **options):
+        if command[0] == "git" or command[0] == "tar":
+            return execute(command, **options)
+        if "maturin" in command:
+            out = Path(command[-1])
+            out.mkdir(parents=True)
+            make_wheel(out / WHEEL)
+            # Meanwhile another process finishes the same recipe.
+            path = store.root / "builds" / f"{out.name}.json"
+            output.write_new({path: output.to_json({"commit": git("rev-parse", "HEAD"), "wheel_sha256": other})})
+        return "stated"
+
+    monkeypatch.setattr(subjects, "run", run)
+    built = subjects.build(store, root, subjects.resolve_commit(root, "commit", "HEAD"), lambda message: None)
+    assert built["wheel_sha256"] == other
+    assert [json.loads(p.read_text()) for p in (store.root / "builds").iterdir()] == [built]
 
 
 def test_every_build_compiles_the_commits_own_sources(repo, tmp_path, monkeypatch):
@@ -1725,6 +1764,37 @@ def test_a_baseline_is_replaced_and_never_edited(run, tmp_path):
     current.write_text(current.read_text() + " ")
     with pytest.raises(subjects.InvalidInput, match="was edited"):
         baselines.load(root, "main")
+
+
+@pytest.mark.parametrize("damage", [lambda data: data + b" ", lambda data: data[:-9], lambda data: b""], ids=["edited", "cut", "empty"])
+@pytest.mark.parametrize("current", ["another run", "the same run", "none"])
+def test_a_baseline_does_not_become_a_changed_stored_run(run, tmp_path, capsys, current, damage):
+    """R9-F1: a stored run was taken for the intended one by its name, and the save that chose it succeeded."""
+    root, first = tmp_path / "root", saved(run, tmp_path / "1.json")
+    stored = root / "main" / f"{record.Run(first.read_bytes()).sha256}.json"
+    baselines.save(root, "main", first, "old", reason="first", replace=False)
+    if current == "another run":
+        run["started"] = "2027-01-01T00:00:00+00:00"
+        baselines.save(root, "main", saved(run, tmp_path / "2.json"), "new", reason="second", replace=True)
+    elif current == "none":
+        (root / "main" / "history.json").unlink()
+    stored.chmod(0o644)
+    stored.write_bytes(damage(first.read_bytes()))
+    before = contents(root)
+    save = ["baseline", "save", "main", str(first), "--subject", "new", "--reason", "third", "--root", str(root)]
+    if current != "none":
+        save.append("--replace")
+    assert cli.main(save) == 2
+    assert f"{stored} exists but is not what its name says" in capsys.readouterr().err
+    assert contents(root) == before
+    if current == "another run":
+        loaded, label = baselines.load(root, "main")
+        assert (loaded["started"], label) == (run["started"], "new")
+
+    stored.unlink()  # As the refusal says.
+    assert cli.main(save) == 0
+    loaded, label = baselines.load(root, "main")
+    assert (loaded.data, label) == (first.read_bytes(), "new")
 
 
 # Another process that saves a baseline. Its first line is what became of the save, or that it has to wait.
