@@ -2,7 +2,7 @@
 
     <reference env>/bin/python -I .../crossver/reference.py REQUEST.json RESPONSE.json
 
-It runs in an environment without LTSeq, so no answer can come from a build
+It runs in an environment without SeqFrame, so no answer can come from a build
 under test.
 """
 
@@ -74,8 +74,11 @@ def validate(suite: Any, request: dict[str, Any]) -> dict[str, Any]:
 
 
 def main(argv: Sequence[str]) -> int:
-    if importlib.util.find_spec("ltseq") is not None:
-        raise SystemExit("the reference environment holds an ltseq")
+    from crossver.api import PACKAGES
+
+    for package in PACKAGES:
+        if importlib.util.find_spec(package) is not None:
+            raise SystemExit(f"the reference environment holds {package}")
     request = json.loads(Path(argv[0]).read_text())
     suite = importlib.import_module(request["suite_module"]).SUITE
     action = {"dataset": write_dataset, "validate": validate}[request["action"]]

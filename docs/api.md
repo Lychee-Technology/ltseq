@@ -71,7 +71,7 @@ Older documents cite it as `docs/api.md` by section or by line: ADRs (`docs/api.
 [api.cn.md](api.cn.md) is the Chinese version of this page. The pre-v0.5 reference also has a Chinese version, [archive/pre-v0.5-api.cn.md](archive/pre-v0.5-api.cn.md). The installed-API reference, the support matrix and the known limitations are in English only.
 
 [index]: proposals/v0.5/README.md
-[review-status]: proposals/v0.5/README.md#seqframe-v05-api-review
+[review-status]: proposals/v0.5/README.md#ltseq-v05-api-review
 [section-map]: proposals/v0.5/README.md#section-map
 [rule-ownership]: proposals/v0.5/README.md#rule-ownership
 [review-modules]: proposals/v0.5/README.md#review-modules

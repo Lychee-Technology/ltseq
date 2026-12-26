@@ -71,7 +71,7 @@
 [api.md](api.md) 是本页的英文版。v0.5 之前的 API 参考也有英文版：[archive/pre-v0.5-api.md](archive/pre-v0.5-api.md)。已安装 API 参考、支持矩阵和已知限制只有英文版。
 
 [index]: proposals/v0.5/README.md
-[review-status]: proposals/v0.5/README.md#seqframe-v05-api-review
+[review-status]: proposals/v0.5/README.md#ltseq-v05-api-review
 [section-map]: proposals/v0.5/README.md#section-map
 [rule-ownership]: proposals/v0.5/README.md#rule-ownership
 [review-modules]: proposals/v0.5/README.md#review-modules

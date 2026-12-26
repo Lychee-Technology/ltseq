@@ -17,16 +17,18 @@ import os
 import subprocess
 import sys
 import threading
+import types
 import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 from pathlib import Path
 
-import seqframe
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+
+import seqframe
 
 BENCHMARKS = Path(__file__).resolve().parents[2] / "benchmarks"
 if str(BENCHMARKS) not in sys.path:
@@ -58,9 +60,11 @@ SMALL = [w for w in SUITE.workloads if w.dataset == "events-10k"]
 # --- Inputs -------------------------------------------------------------------
 
 
-def make_wheel(path: Path, *, name: str = "seqframe", extensions: tuple[str, ...] = ("seqframe_core.abi3.so",)) -> Path:
-    """A wheel with the shape of SeqFrame's and nothing that runs."""
-    files = {"seqframe/__init__.py": b"class SeqFrame: pass\n", **{f"seqframe/{e}": b"\x7fELF " + e.encode() for e in extensions}}
+def make_wheel(path: Path, *, name: str = "seqframe", extensions: tuple[str, ...] | None = None) -> Path:
+    """A wheel with the shape of SeqFrame's, or of an earlier build's, and nothing that runs."""
+    table = api.PACKAGES.get(name, "SeqFrame")
+    extensions = (f"{name}_core.abi3.so",) if extensions is None else extensions
+    files = {f"{name}/__init__.py": f"class {table}: pass\n".encode(), **{f"{name}/{e}": b"\x7fELF " + e.encode() for e in extensions}}
     info = f"{name}-9.9.dist-info"
     files[f"{info}/METADATA"] = f"Metadata-Version: 2.4\nName: {name}\nVersion: 9.9\nRequires-Dist: pyarrow>=1\n".encode()
     files[f"{info}/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: maturin (1.14.1)\nTag: cp313-abi3-linux_x86_64\n"
@@ -120,10 +124,10 @@ def test_renaming_a_wheel_never_changes_the_install_path(tmp_path):
 
 
 def test_wheel_names_preserve_compatibility_and_cannot_escape_the_store():
-    assert subjects.wheel_filename("1.0", ["py3-none-any", "py2-none-any"], "1") == "seqframe-1.0-1-py2.py3-none-any.whl"
+    assert subjects.wheel_filename("seqframe", "1.0", ["py3-none-any", "py2-none-any"], "1") == "seqframe-1.0-1-py2.py3-none-any.whl"
     for tags in ([], ["py3-none-../../x"], ["cp313-cp313-any", "cp314-cp314-any"]):
         with pytest.raises(subjects.InvalidInput):
-            subjects.wheel_filename("1.0", tags, None)
+            subjects.wheel_filename("seqframe", "1.0", tags, None)
 
 
 def test_an_edited_stored_wheel_is_refused(tmp_path):
@@ -204,8 +208,26 @@ def test_fault_wheels_that_must_install_have_a_true_record(tmp_path):
     assert len(digests) == 3
 
 
+def test_a_build_from_before_the_rename_is_a_subject_too(tmp_path):
+    """v0.1.0 is the distribution `ltseq` (#606), and comparing with it is what the harness is for."""
+    path = make_wheel(tmp_path / "any-name.whl", name="ltseq")
+    identity = subjects.read_wheel(path)
+    assert identity["wheel"] == "ltseq-9.9-cp313-abi3-linux_x86_64.whl"
+    assert identity["extension"] == "ltseq/ltseq_core.abi3.so"
+    site = tmp_path / "site-packages"
+    with zipfile.ZipFile(path) as wheel:
+        wheel.extractall(site)
+    assert worker.package_problems("ltseq", identity["files"], site, [str(site)]) == []
+    assert subjects.read_wheel(faults.make(path, tmp_path / "faults")["behaviour"])["extension"] == identity["extension"]
+    # Each name with its own table class, so an adapter cannot reach for the other's.
+    for name, table in api.PACKAGES.items():
+        package = types.ModuleType(name)
+        setattr(package, table, object())
+        assert api.table_class(package) is getattr(package, table)
+
+
 def test_wheels_of_another_shape_are_refused(tmp_path):
-    with pytest.raises(subjects.InvalidInput, match="not seqframe"):
+    with pytest.raises(subjects.InvalidInput, match="not seqframe or ltseq"):
         subjects.read_wheel(make_wheel(tmp_path / "other.whl", name="other"))
     with pytest.raises(subjects.InvalidInput, match="holds 2 seqframe_core extensions"):
         subjects.read_wheel(make_wheel(tmp_path / WHEEL, extensions=("seqframe_core.abi3.so", "seqframe_core.cpython-313.so")))
@@ -620,7 +642,7 @@ def test_the_wheels_own_files_are_accepted(installed, tmp_path):
     site, files = installed
     (site / "seqframe" / "__pycache__").mkdir()
     (site / "seqframe" / "__pycache__" / "x.pyc").touch()
-    assert worker.package_problems(files, site, [str(tmp_path / "elsewhere"), str(site)]) == []
+    assert worker.package_problems("seqframe", files, site, [str(tmp_path / "elsewhere"), str(site)]) == []
 
 
 def test_a_checkout_on_the_path_is_refused(installed, tmp_path):
@@ -629,7 +651,7 @@ def test_a_checkout_on_the_path_is_refused(installed, tmp_path):
     (checkout / "seqframe").mkdir(parents=True)
     # Refused after site-packages too, where it would not even win the import.
     for path in ([str(checkout), str(site)], [str(site), str(checkout)]):
-        assert "also holds a seqframe" in worker.package_problems(files, site, path)[0]
+        assert "also holds seqframe" in worker.package_problems("seqframe", files, site, path)[0]
 
 
 def test_changed_missing_and_added_files_are_refused(installed):
@@ -637,7 +659,7 @@ def test_changed_missing_and_added_files_are_refused(installed):
     (site / "seqframe" / "seqframe_core.abi3.so").write_bytes(b"another build")
     (site / "seqframe" / "__init__.py").unlink()
     (site / "seqframe" / "extra.py").touch()
-    assert worker.package_problems(files, site, [str(site)]) == [
+    assert worker.package_problems("seqframe", files, site, [str(site)]) == [
         "seqframe/__init__.py is missing from the environment",
         "seqframe/extra.py is not in the wheel",
         "seqframe/seqframe_core.abi3.so differs from the wheel's",
@@ -743,12 +765,12 @@ def test_the_two_lanes_choose_different_adapters():
 
 
 def test_a_build_without_the_api_is_unsupported():
-    class Bare:
-        SeqFrame = object
-
-    adapter, reason = worker.choose_adapter(Bare, SUITE.workload("sort_tail"), None)
-    assert adapter is None
-    assert "SeqFrame.tail" in reason
+    for name, table in api.PACKAGES.items():
+        bare = types.ModuleType(name)
+        setattr(bare, table, object)
+        adapter, reason = worker.choose_adapter(bare, SUITE.workload("sort_tail"), None)
+        assert adapter is None
+        assert f"{table}.tail" in reason
 
 
 def test_suites_that_could_be_misread_are_refused():
@@ -2757,7 +2779,7 @@ def make_wheel_unwatched(path, monkeypatch):
 
 
 def test_unusable_inputs_exit_2(run, tmp_path):
-    path = saved({**run, "schema": "seqframe-crossver-run/0"}, tmp_path / "run.json")
+    path = saved({**run, "schema": "ltseq-crossver-run/0"}, tmp_path / "run.json")
     assert cli.main(["compare", str(path), "--base", "old", "--candidate", "new"]) == 2
     assert cli.main(["compare", str(tmp_path / "none.json"), "--base", "old", "--candidate", "new"]) == 2
     path = saved(run, tmp_path / "run2.json")

@@ -5,6 +5,9 @@ worktree's ``.venv/bin/python`` after ``maturin develop``. Pass the
 worktree's ``py-seqframe`` directory as the build's root and the run stops
 if that interpreter imports seqframe from anywhere else.
 
+A build from before the rename to SeqFrame (#606) works too; its root is that
+worktree's ``py-ltseq``.
+
 Compare builds side by side:
 
     python tools/diffprobe/diffprobe.py compare \\

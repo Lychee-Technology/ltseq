@@ -108,6 +108,9 @@ class InventoryRow:
 
 
 CODE_SPAN = re.compile(r"`([^`]+)`")
+# The inventory was reviewed, and stays, under the project's earlier name; the
+# package was renamed without other changes (#606). `to_ltseq` kept its name.
+PROJECT_NAME = re.compile(r"LTSeq|(?<!to_)ltseq")
 SECTION_REF = re.compile(r"\[(§[^\]]+)\]")
 
 
@@ -132,6 +135,7 @@ def _split_row(line: str) -> list[str]:
 def inventory_rows(text: str | None = None) -> list[InventoryRow]:
     """Every row of the v0.5 inventory's tables, in document order."""
     text = INVENTORY.read_text(encoding="utf-8") if text is None else text
+    text = PROJECT_NAME.sub(lambda m: "SeqFrame" if m[0] == "LTSeq" else "seqframe", text)
     rows: list[InventoryRow] = []
     section = ""
     for line in text.splitlines():

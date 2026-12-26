@@ -31,6 +31,12 @@ The existing commands work as before; see [BENCHMARK.md](BENCHMARK.md) and
 
 ## Which build ran
 
+A build from before the project's rename (#606), such as `v0.1.0`, is the
+distribution `ltseq` with the class `LTSeq`. The harness accepts both names and
+gives each adapter the build's own class, so the example above compares across
+the rename. The store's default path and the schema names in the JSON files keep
+`ltseq`, so that earlier builds, runs and baselines stay usable.
+
 A subject is `LABEL=commit:REV`, `tag:NAME`, `wheel:PATH` or
 `wheel-sha256:DIGEST`, and always ends as the SHA-256 of a wheel.
 
@@ -71,7 +77,7 @@ included, came from. A difference is an environment mismatch, and nothing is
 timed.
 
 **Deleting the store also deletes every baseline and its history under the
-default root.** The store (`--store`, normally `~/.cache/seqframe-bench`) holds
+default root.** The store (`--store`, normally `~/.cache/ltseq-bench`) holds
 `baselines/`, copies of runs and unvalidated measurements, as well as wheels,
 build records, environments and generated datasets. Use the same durable
 `--root` outside the cache for `baseline save`, `baseline history` and
@@ -218,7 +224,7 @@ sum is about 1e-10, so a correct engine that adds in an unlucky order could
 in principle be called wrong; look at the size of the deviation first. `results` in the run says which trials returned what, and
 the verdict.
 
-The report (`seqframe-crossver-diff/3`) shows the trial median and quartiles
+The report (`ltseq-crossver-diff/3`) shows the trial median and quartiles
 for each side, and the highest `other_cpu_cores` seen on each side. For
 interleaved measurements it divides the candidate median by the base median
 **within each block**, then takes the median of those ratios. This pairs
@@ -417,7 +423,7 @@ plan; omit `--suite`, `--workload`, `--lane`, layout and repetition options.
 ## Using the results elsewhere (#230)
 
 `cli.py export DIR/run.json` prints one flat record per subject, lane and
-workload (`seqframe-crossver-flat/2`): identity, data and where it is pinned, contract, adapter, status, the subjects
+workload (`ltseq-crossver-flat/2`): identity, data and where it is pinned, contract, adapter, status, the subjects
 that contradict it (`contradicted_by`), the median of each metric, and under `missing` the reason for each metric that is
 null. The format was designed from the epic's description in
 [ADR 0019](adr/0019-pipeline-compilation.md), not from #230's own

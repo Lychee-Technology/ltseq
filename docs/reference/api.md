@@ -72,8 +72,6 @@ Reached as `import seqframe` or `from seqframe import ...`; the names are `seqfr
 | `LinkedTable` | class | planned removal in v0.5 (REMOVE) | A deferred, prefix-aliased equi-join between a source and a target table. |
 | `ln(x)` | function | planned removal in v0.5 (MERGE → `log()` (§8.4) (in this package)) | Natural logarithm of x. |
 | `log(x, base=None)` | function | kept in v0.5 | Logarithm. If base=None → natural log; base=10 → log10; base=2 → log2; else log(base, x). |
-| `SeqFrame` | class | kept in v0.5 | Python-visible SeqFrame wrapper backed by the native Rust kernel. |
-| `SeqFrameError` | class | kept in v0.5 | Base class for all SeqFrame errors. |
 | `max_if(predicate, column)` | function | planned removal in v0.5 (MERGE → `Expr.max(where=)` (§14.2)) | Maximum column value where predicate is True. |
 | `min_if(predicate, column)` | function | planned removal in v0.5 (MERGE → `Expr.min(where=)` (§14.2)) | Minimum column value where predicate is True. |
 | `NestedTable` | class | kept in v0.5 | Represents a table grouped by consecutive identical values. |
@@ -88,6 +86,8 @@ Reached as `import seqframe` or `from seqframe import ...`; the names are `seqfr
 | `SchemaMismatchError` | class | kept in v0.5 | Two tables have incompatible schemas for the requested operation. |
 | `SchemaProxy` | class | planned removal in v0.5 (REMOVE) | Represents the row proxy ('r') passed into lambda functions. |
 | `seq(start_or_stop, stop=None, step=1)` | function | planned removal in v0.5 (RENAME → `SeqFrame.range()` (§4.7) (not in this package)) | Generate an integer sequence as a single-column SeqFrame. |
+| `SeqFrame` | class | kept in v0.5 | Python-visible SeqFrame wrapper backed by the native Rust kernel. |
+| `SeqFrameError` | class | kept in v0.5 | Base class for all SeqFrame errors. |
 | `sign(x)` | function | kept in v0.5 | Return sign of x: -1, 0, or 1. |
 | `sin(x)` | function | kept in v0.5 | Sine of x (radians). |
 | `skew(col)` | function | planned removal in v0.5 (REMOVE) | Skewness of a column (for use in agg() lambdas). |
@@ -806,7 +806,7 @@ Names starting with `_`, and dunder methods other than operators and container o
 
 | Name | Why it is internal |
 |---|---|
-| `seqframe.seqframe_core` | The native extension module. Its stub types the boundary the Python layer calls (ADR 0012); the inventory renames it `_seqframe_core` in v0.5. |
+| `seqframe.seqframe_core` | The native extension module. Its stub types the boundary the Python layer calls (ADR 0012); the v0.5 inventory makes it private, as `_ltseq_core` under the project's earlier name. |
 | `SeqFrame._repr_html_` | Jupyter's display hook: notebooks call it, users do not. The inventory removes it in v0.5. |
 
 ## Stub mismatches

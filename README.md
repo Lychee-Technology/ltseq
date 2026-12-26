@@ -10,6 +10,11 @@ consecutive runs or search for a sequence of events.
 current API. The [v0.5 API](https://github.com/seqframe/seqframe/tree/main/docs/proposals/v0.5)
 will introduce breaking changes without compatibility shims.
 
+SeqFrame was called **LTSeq** before this release. `ltseq` 0.1.0 stays on PyPI
+under the old name. To move to SeqFrame, import `SeqFrame` from `seqframe`
+instead of `LTSeq` from `ltseq`, and catch `SeqFrameError` instead of
+`LTSeqError`; the old names have no aliases.
+
 SeqFrame captures Python lambdas as expressions rather than calling Python for
 each row. Its Rust core builds lazy query plans with Apache DataFusion, which
 executes them on Apache Arrow batches. In the example below, `to_pandas()`

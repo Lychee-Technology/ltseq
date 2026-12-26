@@ -15,6 +15,7 @@ from __future__ import annotations
 from statistics import median
 from typing import Any
 
+from .api import PACKAGES
 from .record import (
     DEFAULTS,
     EQUIVALENT,
@@ -297,8 +298,10 @@ def _build(name: str, s: dict[str, Any]) -> str:
     commit = f"commit `{s['commit']}`" if s["commit"] else "commit not recorded"
     asked = f"{s['requested']['kind']}:{s['requested']['value']}"
     plan, suite, host = s["plan"], s["suite"], s["host"]
+    # A wheel given by path keeps its file's name, which may say nothing.
+    package = s["wheel"].split("-")[0]
     text = (
-        f"- {name} `{s['label']}` (`{asked}`): ltseq {s['version']}, {commit}, "
+        f"- {name} `{s['label']}` (`{asked}`): {package if package in PACKAGES else 'version'} {s['version']}, {commit}, "
         f"wheel `{s['wheel_sha256'][:16]}`, {s['rustc'] or 'compiler not recorded'}; run `{s['run_sha256'][:16]}`\n"
         f"  - {suite['id']} v{suite['version']} (`{suite['sha256'][:16]}`): "
         f"{plan['blocks']} block{'s' if plan['blocks'] != 1 else ''} of {plan['trials']} trials after {plan['warmups']} warm-ups\n"

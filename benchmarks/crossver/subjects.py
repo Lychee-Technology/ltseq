@@ -38,6 +38,7 @@ from email.parser import Parser
 from pathlib import Path
 from typing import Any
 
+from .api import PACKAGES
 from .output import OutputExists, keep, locked, to_json, write_new
 
 MATURIN = "1.14.1"
@@ -81,7 +82,7 @@ def run(command: list[str | Path], **options: Any) -> str:
 # --- Wheels -------------------------------------------------------------------
 
 
-def wheel_filename(version: str, tags: list[str], build: str | None) -> str:
+def wheel_filename(package: str, version: str, tags: list[str], build: str | None) -> str:
     """Reconstruct a PEP 427 name without trusting any caller-supplied path."""
     if not re.fullmatch(r"[0-9][a-zA-Z0-9.+!_]*", version) or (
         build is not None and not re.fullmatch(r"[0-9][a-zA-Z0-9_.]*", build)
@@ -93,7 +94,7 @@ def wheel_filename(version: str, tags: list[str], build: str | None) -> str:
     if len(set(tags)) != len(groups[0]) * len(groups[1]) * len(groups[2]):
         raise InvalidInput("wheel tags cannot be represented by a single filename")
     suffix = "-".join(".".join(group) for group in groups)
-    return f"ltseq-{version}-{build + '-' if build else ''}{suffix}.whl"
+    return f"{package}-{version}-{build + '-' if build else ''}{suffix}.whl"
 
 
 def read_wheel(path: Path, data: bytes | None = None) -> dict[str, Any]:
@@ -115,8 +116,9 @@ def read_wheel(path: Path, data: bytes | None = None) -> dict[str, Any]:
         csv.Error, zlib.error, zipfile.BadZipFile, zipfile.LargeZipFile,
     ) as error:  # fmt: skip
         raise InvalidInput(f"{path.name} is not a readable wheel: {error}") from error
-    if metadata["Name"] != "ltseq":
-        raise InvalidInput(f"{path.name} is the distribution {metadata['Name']}, not ltseq")
+    package = metadata["Name"]
+    if package not in PACKAGES:
+        raise InvalidInput(f"{path.name} is the distribution {package}, not {' or '.join(PACKAGES)}")
     if not metadata["Version"]:
         raise InvalidInput(f"{path.name} states no version")
     for name, digest in digests.items():
@@ -129,13 +131,13 @@ def read_wheel(path: Path, data: bytes | None = None) -> dict[str, Any]:
             stated = b""
         if algorithm != "sha256" or stated != digest.digest():
             raise InvalidInput(f"{path.name}: {name} does not match the wheel's RECORD")
-    files = {name: digest.hexdigest() for name, digest in digests.items() if name.startswith("ltseq/")}
-    extensions = [name for name in files if re.fullmatch(r"ltseq/ltseq_core\.[^/]*(so|pyd)", name)]
+    files = {name: digest.hexdigest() for name, digest in digests.items() if name.startswith(f"{package}/")}
+    extensions = [name for name in files if re.fullmatch(rf"{package}/{package}_core\.[^/]*(so|pyd)", name)]
     if len(extensions) != 1:
-        raise InvalidInput(f"{path.name} holds {len(extensions)} ltseq_core extensions, not one")
+        raise InvalidInput(f"{path.name} holds {len(extensions)} {package}_core extensions, not one")
     return {
         "version": metadata["Version"],
-        "wheel": wheel_filename(metadata["Version"], tags.get_all("Tag", []), tags["Build"]),
+        "wheel": wheel_filename(package, metadata["Version"], tags.get_all("Tag", []), tags["Build"]),
         "wheel_sha256": hashlib.sha256(data).hexdigest(),
         "wheel_tags": tags.get_all("Tag"),
         "wheel_generator": tags["Generator"],

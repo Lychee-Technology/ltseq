@@ -18,7 +18,17 @@ def main():
     sys.path.insert(0, harness_dir)
     import harness  # noqa: E402  (path set above)
 
-    import seqframe
+    try:
+        import seqframe
+    except ModuleNotFoundError:
+        # A build from before the rename (#606): give the cases, which use the
+        # current names, that build under them.
+        import ltseq as seqframe
+        import ltseq.expr
+
+        seqframe.SeqFrame = seqframe.LTSeq
+        sys.modules["seqframe"] = seqframe
+        sys.modules["seqframe.expr"] = ltseq.expr
 
     print(json.dumps({"_seqframe": seqframe.__file__}), flush=True)
     for record in harness.run_file(case_file, only):
