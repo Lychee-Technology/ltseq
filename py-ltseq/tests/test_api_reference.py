@@ -787,10 +787,14 @@ def test_wheel_tags_and_floors_follow_the_workflow():
             assert p["floor"] == "glibc " + p["manylinux"].replace("_", ".")
 
 
-def test_source_build_cells_are_ci_ymls():
-    ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
-    linux, macos = _matrix_pythons(ci)[0], _matrix_pythons(ci)[1]
-    assert "runs-on: macos-15" in ci
+def test_source_build_cells_are_ci_ymls_and_macos_ymls():
+    # ci.yml tests the source build on Linux, macos.yml on macOS (and on
+    # Linux again, for the skip comparison), each job on the same versions.
+    [linux] = _matrix_pythons((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    macos_yml = (WORKFLOWS / "macos.yml").read_text(encoding="utf-8")
+    reference, macos, compared = _matrix_pythons(macos_yml)
+    assert reference == macos == compared
+    assert "runs-on: macos-15" in macos_yml
     tested = {(c["platform"], c["python"]) for c in SUPPORT["cell"] if c["method"] == "source" and c["status"] == "ci"}
     assert tested == {("linux-x86_64", v) for v in linux} | {("macos-arm64", v) for v in macos}
 
