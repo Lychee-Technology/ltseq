@@ -45,6 +45,18 @@ def _value_bytes(array: pa.Array) -> list[bytes | memoryview]:
         return [np.diff(ends).tobytes(), text]
     if pa.types.is_boolean(array.type):
         array = array.cast(pa.uint8())
+    if pa.types.is_null(array.type):
+        return []
+    if pa.types.is_temporal(array.type) or pa.types.is_decimal(array.type):
+        width = array.type.byte_width
+        raw = array.view(pa.binary(width)).fill_null(bytes(width))
+        return [memoryview(raw.buffers()[1])[raw.offset * width : (raw.offset + len(raw)) * width]]
+    if pa.types.is_floating(array.type):
+        # The reference treats both signs of zero and all NaN payloads alike.
+        values = array.fill_null(0).to_numpy(zero_copy_only=False, writable=True)
+        values[values == 0] = 0
+        values[np.isnan(values)] = np.nan
+        return [values.tobytes()]
     if not (pa.types.is_integer(array.type) or pa.types.is_floating(array.type)):
         raise TypeError(f"no content digest for {array.type}: cast it in the adapter")
     return [array.fill_null(0).to_numpy(zero_copy_only=False).tobytes()]
@@ -58,7 +70,7 @@ def digest(table: pa.Table, *, ordered: bool = True) -> str:
     sha = hashlib.sha256(repr((table.num_rows, [(f.name, str(f.type)) for f in table.schema])).encode())
     for column in table.columns:
         array = column.chunk(0) if column.num_chunks else pa.array([], column.type)
-        sha.update(np.packbits(pc.is_null(array).to_numpy(zero_copy_only=False)).tobytes())
+        sha.update(np.packbits(array.is_null().to_numpy(zero_copy_only=False)).tobytes())
         for part in _value_bytes(array):
             sha.update(part)
     return sha.hexdigest()
@@ -78,12 +90,16 @@ def difference(
         actual, expected = in_any_order(actual), in_any_order(expected)
     for name in expected.column_names:
         a, e = (canonical(t.select([name])).column(0).combine_chunks() for t in (actual, expected))
-        same = pc.fill_null(pc.equal(a, e), False)
-        if float_rel_tol is not None and pa.types.is_floating(e.type):
+        if pa.types.is_floating(e.type):
             x, y = (c.to_numpy(zero_copy_only=False) for c in (a, e))
-            close = np.isclose(x, y, rtol=float_rel_tol, atol=0.0)
-            same = pc.or_(same, pa.array(close))
-        same = pc.or_(same, pc.and_(pc.is_null(a), pc.is_null(e)))
+            same = np.isclose(x, y, rtol=float_rel_tol or 0.0, atol=0.0, equal_nan=True)
+            # numpy maps Arrow nulls to NaNs. They must still be distinguished.
+            same &= a.is_null().to_numpy(zero_copy_only=False) == e.is_null().to_numpy(zero_copy_only=False)
+            same = pa.array(same)
+        else:
+            same = pc.call_function("equal", [a, e]).fill_null(False)
+            both_null = pc.call_function("and", [a.is_null(), e.is_null()])
+            same = pc.call_function("or", [same, both_null])
         wrong = pc.index(same, False).as_py()
         if wrong >= 0:
             return f"column {name}, row {wrong}: {a[wrong].as_py()!r}, expected {e[wrong].as_py()!r}"

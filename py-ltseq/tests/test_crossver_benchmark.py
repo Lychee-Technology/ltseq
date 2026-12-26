@@ -983,6 +983,23 @@ def test_the_difference_names_the_first_wrong_value():
     assert differs([1.0 + 1e-12], [1.0]) is not None
 
 
+def test_floating_equality_distinguishes_null_from_nan():
+    table = pa.table({"x": [float("nan"), None, -0.0]})
+    same = pa.table({"x": [-float("nan"), None, 0.0]})
+    changed = pa.table({"x": [None, float("nan"), 0.0]})
+    assert content.digest(table) == content.digest(same) != content.digest(changed)
+    for tolerance in (None, 1e-9):
+        assert content.difference(table, same, ordered=True, float_rel_tol=tolerance) is None
+        assert content.difference(table, changed, ordered=True, float_rel_tol=tolerance)
+
+
+@pytest.mark.parametrize("kind", [pa.date32(), pa.timestamp("ms"), pa.decimal128(5, 2)], ids=str)
+def test_wrong_column_types_reach_the_reference(kind):
+    table = pa.table({"x": pa.array([1, None], type=kind)})
+    assert content.digest(table) != content.digest(table.slice(1))
+    assert "columns are" in content.difference(table, pa.table({"x": [1, None]}), ordered=True)
+
+
 # --- Comparison ---------------------------------------------------------------
 
 
@@ -2021,6 +2038,42 @@ def test_equal_results_are_exported_once(small_input, tmp_path):
     (result,) = worker.measure(ltseq, workload, adapter, request)["results"]
     assert result["trials"] == [0, 1, 2]
     assert [p.name for p in tmp_path.iterdir()] == ["out.0"]
+
+
+def test_no_digest_until_all_peaks_and_no_truncation_of_counts(tmp_path, monkeypatch):
+    workload = SUITE.workload("session_count_10k")
+    counts = iter([4, 4, 4.9, 4])
+    adapter = api.Adapter("fake", workload.contract, lambda *_: None, lambda _: lambda: next(counts), terminal=api.SCALAR)
+    request = {"dataset": "", "warmups": 0, "trials": 4, "export": str(tmp_path / "out")}
+    events = []
+    digest = content.digest
+    monkeypatch.setattr(worker, "peak_rss", lambda *_: events.append("peak") or 9)
+    monkeypatch.setattr(content, "digest", lambda *a, **kw: events.append("digest") or digest(*a, **kw))
+    answer = worker.measure(ltseq, workload, adapter, request)
+    assert events == ["peak"] * 4 + ["digest"] * 4
+    assert [r["trials"] for r in answer["results"]] == [[0, 1, 3], [2]]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["out.0", "out.1"]
+    with pa.memory_map(str(tmp_path / "out.1")) as source:
+        actual = pa.ipc.open_file(source).read_all()
+        assert actual["count"].to_pylist() == [4.9]
+        assert content.difference(actual, pa.table({"count": [4]}), ordered=True)
+
+
+def test_both_lanes_probe_before_setup_and_record_only_the_defined_layout(monkeypatch):
+    pattern = SUITE.workload("pattern_count")
+    probes = []
+    first, second = pattern.adapters
+    probe = dataclasses.replace(first, probe=lambda _: probes.append("probe") or False)
+    workload = dataclasses.replace(pattern, adapters=(probe, second))
+    for contract in (None, workload.contract):
+        assert worker.choose_adapter(ltseq, workload, contract)[0] == second
+    assert probes == ["probe", "probe"]
+    testing = worker.importlib.import_module("ltseq._testing")
+    original = testing.current_engine_config
+    monkeypatch.setattr(testing, "current_engine_config", lambda: {**original(), "future_key": 42})
+    for pin in (None, {"target_partitions": 1, "batch_size": 100}):
+        _, layout, reason = worker.layout(ltseq, pin)
+        assert not reason and set(layout) == set(ENGINE)
 
 
 def saved(run, path):

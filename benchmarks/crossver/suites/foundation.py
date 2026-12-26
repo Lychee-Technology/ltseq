@@ -106,7 +106,7 @@ def matches_without_an_order(ltseq: Any) -> bool:
 def expect_filter(t: Any) -> Any:
     import pyarrow.compute as pc
 
-    return t.filter(pc.greater(t["value"], 500)).select(["id", "value"])
+    return t.filter(pc.call_function("greater", [t["value"], 500])).select(["id", "value"])
 
 
 def expect_lag(t: Any) -> Any:
@@ -255,13 +255,9 @@ def workloads(dataset: str, suffix: str) -> tuple[Workload, ...]:
                     "group-ordered",
                     "session-count/1",
                     scan_by_session,
-                    lambda t: lambda: (
-                        t.group_ordered(
-                            lambda r: (r.user != r.user.shift(1)) | (r.ts - r.ts.shift(1) > SESSION_GAP)
-                        )
-                        .first()
-                        .count()
-                    ),
+                    lambda t: t.group_ordered(
+                        lambda r: (r.user != r.user.shift(1)) | (r.ts - r.ts.shift(1) > SESSION_GAP)
+                    ).first().count,
                     terminal=SCALAR,
                     requires=("assume_sorted", "group_ordered"),
                 ),

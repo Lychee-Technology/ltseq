@@ -40,7 +40,7 @@ def scan_by_zone(ltseq: Any, path: str) -> Any:
 def expect_long_trips(t: Any) -> Any:
     import pyarrow.compute as pc
 
-    return t.filter(pc.greater(t["trip_distance"], 10.0)).select(["PULocationID", "total_amount"])
+    return t.filter(pc.call_function("greater", [t["trip_distance"], 10.0])).select(["PULocationID", "total_amount"])
 
 
 def expect_zone_totals(t: Any) -> Any:
@@ -113,7 +113,7 @@ def workloads(profile: str) -> tuple[Workload, ...]:
                     "group-ordered",
                     "zone-run-count/1",
                     scan_by_zone,
-                    lambda t: lambda: t.group_ordered(lambda r: r.PULocationID).first().count(),
+                    lambda t: t.group_ordered(lambda r: r.PULocationID).first().count,
                     terminal=SCALAR,
                     requires=("assume_sorted", "group_ordered"),
                 ),

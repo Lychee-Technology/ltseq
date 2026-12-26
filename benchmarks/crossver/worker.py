@@ -145,7 +145,7 @@ def peak_rss(was_reset: bool, first: bool) -> int | None:
         kib = status_field("VmHWM")
         return None if kib is None else kib * 1024
     if not first:
-        return None  # The checks between trials would count.
+        return None  # The process high-water mark still includes earlier trials.
     raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return raw if sys.platform == "darwin" else raw * 1024
 
@@ -183,7 +183,8 @@ def run_once(adapter: Any, state: Any, pa: Any) -> tuple[Any, dict[str, float | 
         value = planned()
         end = time.perf_counter_ns()
         cpu = time.process_time_ns() - cpu
-        result = pa.table({"count": pa.array([value], pa.int64())})
+        # Preserve the answer's type: forcing int64 here truncates fractional counts.
+        result = pa.table({"count": [value]})
     return result, {
         "plan_s": (planned_at - start) / 1e9,
         "execute_s": (end - planned_at) / 1e9,
@@ -220,7 +221,6 @@ def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) ->
         run_once(adapter, state, pa)
 
     samples: dict[str, list[Any]] = {}
-    results: list[dict[str, Any]] = []
     was_reset = False
     wall, busy, own = time.perf_counter(), busy_jiffies(), time.process_time()
     for index in range(request["trials"]):
@@ -234,19 +234,30 @@ def measure(ltseq: Any, workload: Any, adapter: Any, request: dict[str, Any]) ->
         sample["rows"] = result.num_rows
         for name, value in sample.items():
             samples.setdefault(name, []).append(value)
-        # Outside the timed region. A float that depends on addition order can
-        # give each trial a digest of its own; each is then exported and judged.
-        digest = content.digest(result, ordered=workload.ordered)
-        seen = next((r for r in results if r["sha256"] == digest), None)
-        if seen is None:
-            seen = {"sha256": digest, "trials": []}
-            write_result(result, export_path(request["export"], len(results)), pa)
-            results.append(seen)
-        seen["trials"].append(index)
+        # Do not sort or combine chunks here: the allocator can retain that
+        # memory through the next trial's peak reset.
+        write_result(result, export_path(request["export"], index), pa)
     others = None
     if busy is not None and (now := busy_jiffies()) is not None:
         ticks = (now - busy) / os.sysconf("SC_CLK_TCK")
         others = max(ticks - (time.process_time() - own), 0.0) / (time.perf_counter() - wall)
+
+    results: list[dict[str, Any]] = []
+    for index in range(request["trials"]):
+        path = Path(export_path(request["export"], index))
+        with pa.memory_map(str(path)) as source:
+            digest = content.digest(pa.ipc.open_file(source).read_all(), ordered=workload.ordered)
+        seen = next((r for r in results if r["sha256"] == digest), None)
+        if seen is None:
+            # Compact in trial order: every earlier slot is occupied by a
+            # distinct result or was freed when a duplicate was removed.
+            if index != len(results):
+                path.rename(export_path(request["export"], len(results)))
+            seen = {"sha256": digest, "trials": []}
+            results.append(seen)
+        else:
+            path.unlink()
+        seen["trials"].append(index)
 
     return {
         "status": "measured",
@@ -263,12 +274,15 @@ def choose_adapter(ltseq: Any, workload: Any, contract: str | None) -> tuple[Any
     """The first adapter the build supports, of ``contract`` unless it is ``None``."""
     reasons = []
     for adapter in workload.adapters:
+        # Probe in the same order in both lanes so the defaults lane alone
+        # does not initialize the engine before setup is timed.
+        missing = [name for name in adapter.requires if not hasattr(ltseq.LTSeq, name)]
+        supported = not missing and (adapter.probe is None or adapter.probe(ltseq))
         if contract is not None and adapter.contract != contract:
             continue
-        missing = [name for name in adapter.requires if not hasattr(ltseq.LTSeq, name)]
         if missing:
             reasons.append(f"{adapter.name} needs LTSeq.{', LTSeq.'.join(missing)}")
-        elif adapter.probe is not None and not adapter.probe(ltseq):
+        elif not supported:
             reasons.append(f"{adapter.name}'s probe says the build does not behave as it needs")
         else:
             return adapter, ""
@@ -285,10 +299,14 @@ def layout(ltseq: Any, pin: dict[str, int] | None) -> tuple[Any, dict[str, int] 
         pinned = testing.pinned_engine
     except (ImportError, AttributeError):
         return contextlib.nullcontext(), None, "the build has no ltseq._testing.pinned_engine"
+    def recorded(config: dict[str, int]) -> dict[str, int]:
+        # Later builds can report settings outside this interface.
+        return {k: config[k] for k in ("target_partitions", "batch_size", "default_target_partitions", "default_batch_size")}
+
     if pin is None:
-        return contextlib.nullcontext(), read(), ""
+        return contextlib.nullcontext(), recorded(read()), ""
     with pinned(**pin) as effective:
-        effective = dict(effective)
+        effective = recorded(effective)
     if any(effective[name] != value for name, value in pin.items()):
         return contextlib.nullcontext(), effective, f"the engine runs at {effective}, not at {pin}"
     return pinned(**pin), effective, ""
@@ -325,6 +343,8 @@ def main(argv: Sequence[str]) -> int:
     request = json.loads(Path(argv[0]).read_text())
     if request.get("cpus") and hasattr(os, "sched_setaffinity"):
         os.sched_setaffinity(0, request["cpus"])  # Before any thread pool is sized.
+        if os.sched_getaffinity(0) != set(request["cpus"]):
+            raise SystemExit("the effective CPU affinity differs from the requested set")
     Path(argv[1]).write_text(json.dumps(respond(request)))
     return 0
 
