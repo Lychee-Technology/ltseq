@@ -360,15 +360,18 @@ def environment(store: Store, wheel_sha256: str | None, requirements: Path = REQ
     with store.making(name):
         if (root / "complete").exists() and python.is_file():
             return python
+        # Not in the ``try`` below: a wheel missing from the store, or changed
+        # there, is a broken input and not a build that cannot be installed.
+        wheel = None if wheel_sha256 is None else store.wheel_path(wheel_sha256)
         shutil.rmtree(root, ignore_errors=True)
         root.parent.mkdir(parents=True, exist_ok=True)
         options = {"cwd": store.root}
         run(["uv", "venv", "--no-project", "--python", PYTHON, root], **options)
         pip = ["uv", "pip"]
         run([*pip, "install", "--python", python, "--require-hashes", "-r", requirements], **options)
-        if wheel_sha256 is not None:
+        if wheel is not None:
             try:
-                run([*pip, "install", "--python", python, "--no-deps", store.wheel_path(wheel_sha256)], **options)
+                run([*pip, "install", "--python", python, "--no-deps", wheel], **options)
                 run([*pip, "check", "--python", python], **options)
             except InvalidInput as error:
                 shutil.rmtree(root, ignore_errors=True)
@@ -441,8 +444,9 @@ def _resolve(
         assert wheel is not None
         identity = dict(wheel)
         record = store.build_of(identity["wheel_sha256"], commit)
-        if commit and not record:
-            log(f"{label}: the saved run names commit {commit}, but this store has no build record that says so")
+        if commit and (record is None or record["commit"] != commit):
+            known = f"build records here name {record['commit']}" if record else "no unique build record is here"
+            log(f"{label}: the saved run names commit {commit} for this wheel, but {known}")
     return {
         "label": label,
         "requested": requested,

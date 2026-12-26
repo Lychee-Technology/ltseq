@@ -22,16 +22,23 @@ def check_cpus(cpus: list[int] | None) -> None:
         raise InvalidInput(f"--cpus includes CPUs outside the allowed set: {sorted(missing)}")
 
 
-def _sysctl(name: str) -> str | None:
-    done = subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, check=False)
+def _sysctl(*arguments: str) -> str | None:
+    done = subprocess.run(["sysctl", *arguments], capture_output=True, text=True, errors="replace", check=False)
     return done.stdout.strip() if done.returncode == 0 else None
+
+
+def _darwin_flags() -> list[str] | None:
+    """The feature flags macOS states: one list on Intel, a key for each feature on Apple Silicon."""
+    if intel := _sysctl("-n", "machdep.cpu.features"):
+        return sorted(intel.split())
+    keys = (line.partition(":") for line in (_sysctl("hw.optional") or "").splitlines())
+    return sorted(key.removeprefix("hw.optional.") for key, _, value in keys if value.strip() == "1") or None
 
 
 def _cpu() -> tuple[str | None, list[str] | None]:
     """The CPU's model and its feature flags."""
     if sys.platform == "darwin":
-        flags = _sysctl("machdep.cpu.features") or _sysctl("hw.optional.arm.caps")
-        return _sysctl("machdep.cpu.brand_string"), sorted(flags.split()) if flags else None
+        return _sysctl("-n", "machdep.cpu.brand_string") or None, _darwin_flags()
     model = flags = None
     part: dict[str, str] = {}
     for line in Path("/proc/cpuinfo").read_text().splitlines():

@@ -40,6 +40,7 @@ from crossver import (
     compare,
     content,
     faults,
+    host,
     output,
     record,
     reference,
@@ -157,16 +158,20 @@ def test_records_of_one_commit_are_as_good_as_one_and_a_saved_commit_chooses(tmp
         output.keep(path, output.to_json({**recipe, "wheel_sha256": digest}))
 
     def commit(saved=None):
+        logged.clear()
         text = f"a=wheel-sha256:{digest}"
-        return subjects.resolve_all(store, tmp_path, [text], print, {"a": saved})[0]["commit"]
+        return subjects.resolve_all(store, tmp_path, [text], logged.append, {"a": saved})[0]["commit"]
 
+    logged = []
     add("c", "1")
     add("c", "2")
-    assert commit() == "c" * 40
+    assert commit() == commit("c" * 40) == "c" * 40 and not logged
+    assert commit("e" * 40) == "c" * 40  # The same bytes, but not without a word.
+    assert "e" * 40 in logged[0] and "c" * 40 in logged[0]
     add("d", "1")
     assert commit() is None
     assert commit("d" * 40) == "d" * 40
-    assert commit("e" * 40) is None  # Nothing here says so.
+    assert commit("e" * 40) is None and "e" * 40 in logged[0]  # Nothing here says so.
 
 
 def test_a_wheel_with_damaged_compressed_data_is_refused(tmp_path, capsys):
@@ -501,6 +506,24 @@ def test_an_environment_is_made_by_one_process_at_a_time(tmp_path, monkeypatch):
     python.unlink()
     assert subjects.environment(store, digest).is_file()
     assert [c[0] for c in commands] == ["venv", "pip", "pip", "pip"] * 2
+
+
+@pytest.mark.parametrize("damage", [lambda p: p.unlink(), lambda p: (p.chmod(0o644), p.write_bytes(b"x"))], ids=["missing", "changed"])
+def test_a_damaged_store_is_not_a_build_that_cannot_be_installed(tmp_path, monkeypatch, damage):
+    store = subjects.Store(tmp_path / "store")
+    digest = store.add_wheel(make_wheel(tmp_path / WHEEL))["wheel_sha256"]
+
+    def run(command, **options):
+        if "--no-deps" in command:
+            raise subjects.InvalidInput("no matching platform")
+        return ""
+
+    monkeypatch.setattr(subjects, "run", run)
+    with pytest.raises(subjects.EnvironmentMismatch, match="no matching platform"):
+        subjects.environment(store, digest)
+    damage(store.wheel_path(digest))
+    with pytest.raises(subjects.InvalidInput):
+        subjects.environment(store, digest)
 
 
 def test_every_build_compiles_the_commits_own_sources(repo, tmp_path, monkeypatch):
@@ -2026,6 +2049,31 @@ def test_the_harness_makes_a_run_it_can_read(execute, tmp_path):
     assert compare.compare(made, "a", made, "b")["lanes"]["equivalent"][0]["status"] == "comparable"
     assert not refused.exists()
     assert (tmp_path / "store" / "runs" / f"{made.sha256}.json").read_bytes() == made.data
+
+
+def test_two_runs_on_this_machine_are_comparable(execute):
+    """On the real host: whatever it cannot say of itself would keep every baseline from being used."""
+    first = execute[0]()
+    second = read({**json.loads(execute[0]().data), "started": "2027-01-01T00:00:00+00:00"})
+    assert first.sha256 != second.sha256
+    assert None not in first["host"].values()
+    row = compare.compare(first, "a", second, "b")["lanes"]["equivalent"][0]
+    assert (row["status"], row["reasons"]) == ("comparable", [])
+
+
+def test_apple_silicon_names_its_features_by_key(monkeypatch):
+    said = {
+        ("-n", "machdep.cpu.features"): None,
+        ("-n", "machdep.cpu.brand_string"): "Apple M1",
+        ("hw.optional",): "hw.optional.arm.FEAT_AES: 1\nhw.optional.arm.FEAT_SME: 0\nhw.optional.arm.caps: 11\nhw.optional.neon: 1",
+    }
+    monkeypatch.setattr(host.sys, "platform", "darwin")
+    monkeypatch.setattr(host, "_sysctl", lambda *arguments: said[arguments])
+    assert host._cpu() == ("Apple M1", ["arm.FEAT_AES", "neon"])
+    said["-n", "machdep.cpu.features"] = "SSE4.2 FMA"
+    assert host._cpu()[1] == ["FMA", "SSE4.2"]
+    said["-n", "machdep.cpu.features"] = said["hw.optional",] = None
+    assert host._cpu()[1] is None
 
 
 def test_late_reference_failure_preserves_only_unvalidated_measurements(execute, tmp_path):
