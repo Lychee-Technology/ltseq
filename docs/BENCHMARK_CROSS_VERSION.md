@@ -301,6 +301,11 @@ locked dependencies or the suite change, after which it would only give
 an edited one is refused. Baselines are kept in the store unless `--root`
 names another directory.
 
+Saves of one name take turns, also between processes: each waits for the lock on
+`.lock` in the baseline's directory. So of several first saves one succeeds and
+the others need `--replace`, and every save that succeeds is in the history. The
+lock ends with the process that holds it; leave the empty file where it is.
+
 ## Replaying
 
 `run.json` holds everything a diff is computed from, without host names or

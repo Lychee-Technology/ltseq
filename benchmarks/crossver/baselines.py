@@ -3,7 +3,9 @@
 ``<root>/<name>/<sha256>.json`` is the run, byte for byte, and
 ``<root>/<name>/history.json`` lists every run the name has pointed at, the
 last being current. Replacing a baseline appends to that list with a reason
-and leaves the old run in place.
+and leaves the old run in place. One process at a time does so for a name, from
+reading the list to replacing it, so that no entry is lost and a name that got
+its first run meanwhile is not taken for a new one.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .compare import identity, side
-from .output import keep, replace_json
+from .output import keep, locked, replace_json
 from .record import EQUIVALENT, VALID, Run
 from .subjects import InvalidInput
 
@@ -52,19 +54,20 @@ def save(root: Path, name: str, run_path: Path, label: str, *, reason: str, repl
         if others := run.contradicting(label, EQUIVALENT, workload):
             # Its own record is whole, but the run holds evidence that it may be the wrong one.
             raise InvalidInput(f"{workload} of {label} is contradicted by {', '.join(others)}: not a baseline")
-    entries = history(root, name)
-    if entries and not replace:
-        raise InvalidInput(f"the baseline {name} exists; pass --replace with a reason to supersede it")
-    kept = _directory(root, name) / f"{run.sha256}.json"
-    keep(kept, run.data)
-    entry = {
-        "run_sha256": run.sha256,
-        "subject": label,
-        "build": identity(subject),
-        "reason": reason,
-        "saved": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
-    }
-    replace_json(kept.parent / "history.json", [*entries, entry])
+    directory = _directory(root, name)
+    with locked(directory):
+        entries = history(root, name)
+        if entries and not replace:
+            raise InvalidInput(f"the baseline {name} exists; pass --replace with a reason to supersede it")
+        keep(directory / f"{run.sha256}.json", run.data)
+        entry = {
+            "run_sha256": run.sha256,
+            "subject": label,
+            "build": identity(subject),
+            "reason": reason,
+            "saved": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        }
+        replace_json(directory / "history.json", [*entries, entry])
     return entry
 
 

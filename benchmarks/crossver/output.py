@@ -5,7 +5,9 @@ What else it leaves in the store (datasets, sources, environments) can be made a
 ``write_new`` publishes runs and diffs and ``keep`` stores content under a name
 made from its digest. Neither can replace a file: the kernel refuses an existing
 name, whatever is there and whenever it appeared. ``replace_json`` is for a
-baseline's history, the only file that is meant to change.
+baseline's history, the only file that is meant to change. It keeps readers from
+half a history, not writers from each other: who reads, decides and replaces does
+all three while holding ``locked``.
 
 Everything goes through a temporary file that is created exclusively under a
 random name, so that nobody reads half a file and no temporary name is one that
@@ -14,6 +16,7 @@ can already hold something.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import uuid
@@ -110,6 +113,25 @@ def keep(path: Path, data: bytes) -> None:
     except OutputExists:
         if not path.exists():  # A dangling link, not another process that kept the same.
             raise
+
+
+@contextmanager
+def locked(directory: Path) -> Iterator[None]:
+    """Hold ``directory``, made if it is missing, against every other process and thread that asks for it.
+
+    It waits for its turn. The lock is on an open file and not the presence of one,
+    so the kernel lifts it when its holder ends, however that happens. ``.lock``
+    stays empty and is never removed: a waiter would then hold a file that the
+    next one to come does not see.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    # Writable because NFS gives an exclusive lock on nothing less.
+    file = os.open(directory / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o666)
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(file)
 
 
 def replace_json(path: Path, value: Any) -> None:

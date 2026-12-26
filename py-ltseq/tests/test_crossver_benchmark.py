@@ -1727,6 +1727,81 @@ def test_a_baseline_is_replaced_and_never_edited(run, tmp_path):
         baselines.load(root, "main")
 
 
+# Another process that saves a baseline. Its first line is what became of the save, or that it has to wait.
+ANOTHER_SAVE = """
+import fcntl, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from crossver import baselines, subjects
+
+flock = fcntl.flock
+
+def tell(file, how):
+    try:
+        flock(file, how | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("waits", flush=True)
+        flock(file, how)
+
+fcntl.flock = tell
+root, path, label, reason, replace = sys.argv[2:]
+try:
+    baselines.save(Path(root), "main", Path(path), label, reason=reason, replace=replace == "True")
+    print("saved")
+except subjects.InvalidInput as error:
+    print(error)
+"""
+
+
+@pytest.mark.parametrize("replace", [False, True], ids=["first saves", "replacements"])
+def test_concurrent_saves_of_a_baseline_take_turns(run, tmp_path, monkeypatch, replace):
+    """R8-F1: both read the same history, both succeeded, and one entry was lost.
+
+    The others start when this save has read the history, and it goes on when each
+    has finished or has to wait. So the order is the same every time, and does not
+    depend on how long anything takes.
+    """
+    root, path = tmp_path / "root", saved(run, tmp_path / "run.json")
+    if replace:
+        baselines.save(root, "main", path, "old", reason="before", replace=False)
+    others, first_lines, read_history = [], [], baselines.history
+
+    def read_then_let_others_try(*args):
+        entries = read_history(*args)
+        for reason in ("second", "third"):
+            command = [sys.executable, "-c", ANOTHER_SAVE, BENCHMARKS, root, path, "new", reason, str(replace)]
+            others.append(subprocess.Popen(command, stdout=subprocess.PIPE, text=True))
+            first_lines.append(others[-1].stdout.readline().strip())
+        return entries
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(baselines, "history", read_then_let_others_try)
+            baselines.save(root, "main", path, "old", reason="first", replace=replace)
+        ends = [other.communicate(timeout=60)[0].strip() for other in others]
+    finally:
+        for other in others:
+            other.kill()
+            other.wait()
+    assert first_lines == ["waits", "waits"]
+    reasons = [entry["reason"] for entry in baselines.history(root, "main")]
+    if replace:
+        assert ends == ["saved", "saved"]
+        assert reasons[:2] == ["before", "first"] and sorted(reasons[2:]) == ["second", "third"]
+    else:
+        assert all("pass --replace" in end for end in ends)
+        assert reasons == ["first"]
+
+
+def test_a_refused_save_lets_the_next_one_in(run, tmp_path):
+    path = saved(run, tmp_path / "run.json")
+    baselines.save(tmp_path, "main", path, "old", reason="first", replace=False)
+    with pytest.raises(subjects.InvalidInput, match="--replace"):
+        baselines.save(tmp_path, "main", path, "new", reason="refused", replace=False)
+    command = [sys.executable, "-c", ANOTHER_SAVE, BENCHMARKS, tmp_path, path, "new", "next", "True"]
+    assert subprocess.run(command, capture_output=True, text=True, timeout=60).stdout == "saved\n"
+
+
 def test_an_invalid_result_is_no_baseline(run, tmp_path):
     edit(run, "old", status="wrong_result", reason="bad")
     with pytest.raises(subjects.InvalidInput, match="not a baseline"):
@@ -1887,7 +1962,10 @@ def _watch(event, args):
 
 
 def test_no_command_writes_a_file_that_may_exist(run, measured, tmp_path, monkeypatch):
-    """Whatever call a command writes with: every file is created exclusively, and only a history is replaced."""
+    """Whatever call a command writes with: every file is created exclusively, and only a history is replaced.
+
+    A baseline's lock is opened as it is, and nothing is written to it.
+    """
     sys.addaudithook(_watch)  # It cannot be removed, so it is told when to listen.
     monkeypatch.setattr(sys.modules[__name__], "WRITES", seen := [])
     out, root = tmp_path / "out" / "run.json", ["--root", str(tmp_path / "root")]
@@ -1899,7 +1977,9 @@ def test_no_command_writes_a_file_that_may_exist(run, measured, tmp_path, monkey
     monkeypatch.setattr(sys.modules[__name__], "WRITES", None)
     ours = [(how, Path(path)) for how, path in seen if str(path).startswith(str(tmp_path))]
     assert len([path for how, path in ours if how == "created"]) == 9  # 3 of run, 2 of compare, 3 of save, 1 wheel.
-    assert {path for how, path in ours if how != "created"} == {tmp_path / "root" / "main" / "history.json"}
+    history, lock = (tmp_path / "root" / "main" / name for name in ("history.json", ".lock"))
+    assert {(how, path) for how, path in ours if how != "created"} == {("replaced", history), ("opened", lock)}
+    assert lock.read_bytes() == b""
 
 
 def make_wheel_unwatched(path, monkeypatch):
