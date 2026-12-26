@@ -59,7 +59,7 @@ def main():
 
     # Materialize if needed for further processing
     print("\n7. Materializing the link for further processing...")
-    result = linked.to_ltseq()
+    result = linked.derive()
     print(f"   Result type: {type(result).__name__}")
     print(f"   Row count: {len(result)}")
     print("\nMaterialized data (first 3 rows):")

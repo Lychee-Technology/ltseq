@@ -204,7 +204,7 @@ def test_percentile_without_p_is_the_median():
 
 def test_keyword_aggregates_on_a_linked_column(t):
     ids = SeqFrame.from_dict({"id": [1, 2, 3, 4, 5]})
-    linked = ids.link(t, on=lambda a, b: a.id == b.k, as_="r").to_ltseq()
+    linked = ids.link(t, on=lambda a, b: a.id == b.k, as_="r").derive()
     assert linked.agg(out=lambda g: g.r.v.top_k(k=2)).to_dicts() == [{"out": "16;8"}]
 
 

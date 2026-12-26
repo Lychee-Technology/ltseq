@@ -41,7 +41,7 @@ linked = orders.link(
 linked.show()
 
 # Get the lazy joined table as a plain SeqFrame
-joined = linked.to_ltseq()
+joined = linked.derive()
 
 # Or execute and cache the result in memory
 result = linked.collect()
@@ -131,10 +131,12 @@ linked.filter(lambda r: r.prod_price > 100)
 linked.select("id", "quantity", "prod_name")
 ```
 
-### to_ltseq() and collect()
+### derive() without arguments, and collect()
 
-- `to_ltseq()` returns the **lazy** joined table as a plain `SeqFrame` (no
-  execution); use it to keep composing with the full `SeqFrame` API.
+- `derive()` without arguments returns the **lazy** joined table as a plain
+  `SeqFrame` (no execution). Use it for the `SeqFrame` methods a `LinkedTable`
+  lacks, such as `group_by` or `agg`; every other transform here returns a
+  `SeqFrame` already.
 - `collect()` **executes** the join and returns an in-memory `SeqFrame`
   (same semantics as `SeqFrame.collect`).
 
@@ -208,12 +210,12 @@ linked = table.link(
 
 ### LinkedTable methods
 
-- `to_ltseq() -> SeqFrame`: the lazy joined table (no execution).
 - `collect() -> SeqFrame`: execute the join, return an in-memory SeqFrame.
 - `show(n=10)`: display up to `n` joined rows.
 - `filter(predicate) -> SeqFrame`: filter over the joined rows.
 - `select(*cols) -> SeqFrame`: project columns from the joined table.
-- `derive(*args, **kwargs) -> SeqFrame`: add columns (may reference linked columns).
+- `derive(*args, **kwargs) -> SeqFrame`: add columns (may reference linked columns). Without
+  arguments, the lazy joined table itself.
 - `sort(*keys, **kwargs) -> SeqFrame`: sort the joined rows.
 - `slice(offset, length) -> SeqFrame`: slice the joined rows.
 - `distinct(key_fn=None) -> SeqFrame`: deduplicate the joined rows.
@@ -239,7 +241,7 @@ Use only `"inner"`, `"left"`, `"right"`, `"full"` (not `"outer"`).
 Target columns are prefixed with the alias. Inspect the joined schema:
 
 ```python
-print(linked.to_ltseq().columns)   # id, ..., prod_name, prod_price, ...
+print(linked.derive().columns)   # id, ..., prod_name, prod_price, ...
 ```
 
 ## Best Practices
@@ -248,7 +250,7 @@ print(linked.to_ltseq().columns)   # id, ..., prod_name, prod_price, ...
    query optimizer's job: write the transform you mean and it runs over the
    joined plan. There is no "filter the source first for speed" shortcut
    anymore, because it produced wrong rows for unmatched/fan-out joins.
-2. Materialize late. Keep composing on the lazy `SeqFrame` from `to_ltseq()`,
+2. Materialize late. Keep composing on the lazy `SeqFrame` a transform returns,
    and call `collect()` only when you want the result cached in memory.
 3. Choose the right join type: INNER for matches only, LEFT to keep all
    source rows, and so on. The join type is baked into the plan, so it
@@ -263,4 +265,4 @@ print(linked.to_ltseq().columns)   # id, ..., prod_name, prod_price, ...
 - All four join types (INNER, LEFT, RIGHT, FULL) and composite keys
 - Transforms that return a plain `SeqFrame`, with rows following the join
 - Multi-hop chaining, where each hop builds on the previous join's real plan
-- `to_ltseq()` (lazy) and `collect()` (execute) to leave the LinkedTable surface
+- `derive()` without arguments (lazy) and `collect()` (execute) to leave the LinkedTable surface

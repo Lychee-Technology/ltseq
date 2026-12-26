@@ -108,7 +108,7 @@ def main():
     print("• Predicate/projection pushdown is the optimizer's job; there is")
     print("  no 'filter the source first' shortcut (it dropped unmatched /")
     print("  fanned-out rows).")
-    print("• Use to_ltseq() to keep composing lazily, collect() to execute.")
+    print("• Use derive() without arguments to keep composing lazily, collect() to execute.")
 
     print("\n" + "=" * 70)
     print("Filtering example complete!")

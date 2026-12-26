@@ -127,7 +127,7 @@ def phase_9_chained_linking():
     print(f"   Created linked table with schema: {list(linked1._schema.keys())}")
 
     print("\n2. Materialize first link:")
-    mat1 = linked1.to_ltseq()
+    mat1 = linked1.derive()
     print(f"   Materialized to SeqFrame with {len(mat1)} rows")
     print(f"   Schema: {list(mat1._schema.keys())}")
 
@@ -140,7 +140,7 @@ def phase_9_chained_linking():
     linked2 = orders.link(
         products, on=lambda o, p: o.product_id == p.product_id, as_="prod"
     )
-    result = linked2.to_ltseq()
+    result = linked2.derive()
     print(f"   Final result: {len(result)} rows")
     result.show(3)
 
@@ -167,7 +167,7 @@ def phase_13_aggregate_linked_data():
     )
 
     print("\n1. Basic aggregation patterns (transforms return SeqFrame):")
-    print("   linked.to_ltseq().group_by('prod_name')")
+    print("   linked.derive().group_by('prod_name')")
     print("          .agg(total_orders=lambda r: r.id.count())")
 
     print("\n2. Common analytical patterns:")
@@ -196,13 +196,13 @@ def comparison_manual_vs_transparent():
     print("\n1. MANUAL materialization:")
     print("   Before Phase 10-11:")
     print("   linked = orders.link(..., as_='prod')")
-    print("   mat = linked.to_ltseq()")
+    print("   mat = linked.derive()")
     print("   result = mat.filter(lambda r: r.prod_price > 100)")
 
     linked = orders.link(
         products, on=lambda o, p: o.product_id == p.product_id, as_="prod"
     )
-    mat = linked.to_ltseq()
+    mat = linked.derive()
     result = mat.filter(lambda r: r.prod_price > 100)
     print(f"   Result: {len(result)} rows")
 
